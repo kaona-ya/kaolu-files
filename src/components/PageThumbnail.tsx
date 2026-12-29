@@ -8,10 +8,12 @@ import {
   CheckSquare,
   Square,
 } from 'lucide-react';
-import type { LoadedSourceDoc, MagicEnhancementConfig, PageDescriptor } from '../types/pdf';
-import { renderPageToCanvas } from '../utils/pdfEngine';
+import type { LoadedSourceDoc, MagicEnhancementConfig, PageAnnotation, PageDescriptor } from '../types/pdf';
+import { redactionsKey } from '../utils/redactedPages';
+import { renderShownPage } from '../utils/shownPages';
 import { useI18n } from '../i18n/I18nContext';
 import { viewerString } from '../i18n/viewerStrings';
+import { tx } from '../i18n/phrases';
 
 interface PageThumbnailProps {
   index: number;
@@ -21,6 +23,8 @@ interface PageThumbnailProps {
   magic?: MagicEnhancementConfig;
   isActive: boolean;
   isSelected?: boolean;
+  /** Celles du document ou de la page : leurs zones caviardées sont peintes. */
+  annotations: PageAnnotation[];
   annotationCount: number;
   compact?: boolean;
   onSelect: () => void;
@@ -41,6 +45,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
   magic,
   isActive,
   isSelected = false,
+  annotations,
   annotationCount,
   compact = true,
   onSelect,
@@ -87,7 +92,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
     if (!hasEnteredViewport || !sourceDoc || !canvasRef.current) return;
 
     const thumbScale = compact ? 0.22 : 0.35;
-    renderPageToCanvas(sourceDoc, page, canvasRef.current, thumbScale, true, magic).catch(() => {
+    renderShownPage(sourceDoc, page, annotations, canvasRef.current, thumbScale, true, magic).catch(() => {
       if (!cancelled) {
         // ignore transient render cancellation
       }
@@ -105,6 +110,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
     page.cropBox,
     page.deskewAngle,
     page.pageDecor,
+    redactionsKey(annotations, page.id),
     magic,
     compact,
   ]);
@@ -133,7 +139,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
                 onToggleCheck();
               }}
               className="text-[var(--k-muted)] hover:text-[var(--k-accent)] transition shrink-0"
-              title="Sélectionner cette page"
+              title={tx`Sélectionner cette page`}
             >
               {isSelected ? (
                 <CheckSquare className="h-3.5 w-3.5 text-[var(--k-accent)]" />
@@ -153,7 +159,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
           </span>
           {page.isCloned && (
             <span className="text-[9.5px] font-medium px-1.5 py-0.5 rounded bg-white/6 text-[var(--k-dim)] truncate">
-              Clonée
+              {tx`Clonée`}
             </span>
           )}
         </div>
@@ -166,7 +172,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
           )}
           {annotationCount > 0 && (
             <span
-              title={`${annotationCount} élément(s) sur cette page`}
+              title={tx`${annotationCount} élément(s) sur cette page`}
               className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[rgba(var(--k-accent-rgb),0.16)] text-[var(--k-accent)]"
             >
               {annotationCount}
@@ -201,7 +207,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
           type="button"
           onClick={onClone}
           title={t('sidebar.clone')}
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--k-muted)] hover:bg-white/10 hover:text-[var(--k-fg)] transition shrink-0"
+          className="flex items-center gap-1 rounded min-h-6 px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--k-muted)] hover:bg-white/10 hover:text-[var(--k-fg)] transition shrink-0"
         >
           <Copy className="h-3 w-3 text-[var(--k-accent)] shrink-0" />
           <span>{t('sidebar.clone')}</span>
@@ -212,7 +218,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
             type="button"
             onClick={onRotate}
             title={t('sidebar.rotate')}
-            className="rounded p-1 text-[var(--k-dim)] hover:bg-white/10 hover:text-[var(--k-fg)] transition"
+            className="rounded h-6 w-6 inline-flex items-center justify-center text-[var(--k-dim)] hover:bg-white/10 hover:text-[var(--k-fg)] transition"
           >
             <RotateCw className="h-3 w-3" />
           </button>
@@ -221,7 +227,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
             onClick={onMoveUp}
             disabled={index === 0}
             title="↑"
-            className="rounded p-1 text-[var(--k-dim)] hover:bg-white/10 hover:text-[var(--k-fg)] disabled:opacity-20 transition"
+            className="rounded h-6 w-6 inline-flex items-center justify-center text-[var(--k-dim)] hover:bg-white/10 hover:text-[var(--k-fg)] disabled:opacity-20 transition"
           >
             <ArrowUp className="h-3 w-3" />
           </button>
@@ -230,7 +236,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
             onClick={onMoveDown}
             disabled={index === total - 1}
             title="↓"
-            className="rounded p-1 text-[var(--k-dim)] hover:bg-white/10 hover:text-[var(--k-fg)] disabled:opacity-20 transition"
+            className="rounded h-6 w-6 inline-flex items-center justify-center text-[var(--k-dim)] hover:bg-white/10 hover:text-[var(--k-fg)] disabled:opacity-20 transition"
           >
             <ArrowDown className="h-3 w-3" />
           </button>
@@ -239,7 +245,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
             onClick={onDelete}
             disabled={total <= 1}
             title={t('sidebar.delete')}
-            className="rounded p-1 text-[var(--k-dim)] hover:bg-rose-500/20 hover:text-rose-300 disabled:opacity-20 transition"
+            className="rounded h-6 w-6 inline-flex items-center justify-center text-[var(--k-dim)] hover:bg-rose-500/20 hover:text-rose-300 disabled:opacity-20 transition"
           >
             <Trash2 className="h-3 w-3" />
           </button>

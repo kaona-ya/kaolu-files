@@ -9,12 +9,13 @@ import {
   sanitizeScanFileName,
   type ScannedPage,
 } from '../utils/documentScanner';
+import { DialogOverlay } from './DialogOverlay';
 
 interface ScanReadyModalProps {
   pages: ScannedPage[];
   truncated: boolean;
   onClose: () => void;
-  /** Opens the scanned PDF as a new document in Kaona Files. */
+  /** Opens the scanned PDF as a new document in Kaolu Files. */
   onOpenPdf: (bytes: Uint8Array, fileName: string) => void;
   onNotify: (msg: string) => void;
 }
@@ -87,17 +88,12 @@ export const ScanReadyModal: React.FC<ScanReadyModalProps> = ({ pages, truncated
       : '';
 
   return (
-    <div
-      onClick={() => {
-        if (!busy) onClose();
-      }}
+    <DialogOverlay onDismiss={onClose} unsaved={Boolean(busy) || !savedName}
+      onClick={onClose}
       className="fixed inset-0 z-[85] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-md p-3 sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="kaona-scan-ready-title"
         className="k-glass-modal w-full max-w-lg p-5 space-y-4 border border-white/12 shadow-2xl max-h-[88dvh] overflow-y-auto"
         style={{ marginBottom: 'var(--k-safe-bottom, 0px)' }}
       >
@@ -113,10 +109,9 @@ export const ScanReadyModal: React.FC<ScanReadyModalProps> = ({ pages, truncated
               <p className="text-xs text-[var(--k-muted)]">{t('scan.pagesCount', { count: pages.length })}</p>
             </div>
           </div>
-          <button
+          <button data-dialog-close
             type="button"
             onClick={onClose}
-            disabled={Boolean(busy)}
             aria-label={t('scan.cancel')}
             className="p-2 rounded-lg text-white/70 hover:bg-white/10 disabled:opacity-40"
           >
@@ -208,7 +203,7 @@ export const ScanReadyModal: React.FC<ScanReadyModalProps> = ({ pages, truncated
           </button>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };
 

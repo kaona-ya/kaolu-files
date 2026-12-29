@@ -13,6 +13,8 @@ import {
   X,
 } from 'lucide-react';
 import type { PinnedSnippetItem } from '../types/pdf';
+import { tx } from '../i18n/phrases';
+import { dataUrlBytes, saveFile } from '../utils/fileOutput';
 
 interface PinnedSnippetsDockProps {
   snippets: PinnedSnippetItem[];
@@ -44,9 +46,9 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
       setCopiedId(`${snip.id}_img`);
       setTimeout(() => setCopiedId(null), 1800);
-      onToast?.('Image de l’extrait copiée dans le presse-papiers !');
+      onToast?.(tx`Image de l’extrait copiée dans le presse-papiers`);
     } catch {
-      onToast?.('Impossible de copier l’image dans ce contexte navigateur.');
+      onToast?.(tx`Impossible de copier l’image dans ce contexte navigateur.`);
     }
   };
 
@@ -55,7 +57,7 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
       await navigator.clipboard.writeText(snip.extractedText.trim());
       setCopiedId(`${snip.id}_txt`);
       setTimeout(() => setCopiedId(null), 1800);
-      onToast?.('Texte de l’extrait copié !');
+      onToast?.(tx`Texte de l’extrait copié`);
       return;
     }
 
@@ -70,22 +72,19 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
         await navigator.clipboard.writeText(txt);
         setCopiedId(`${snip.id}_txt`);
         setTimeout(() => setCopiedId(null), 1800);
-        onToast?.('Texte extrait par OCR local et copié !');
+        onToast?.(tx`Texte extrait par OCR local et copié`);
       } else {
-        onToast?.('Aucun texte lisible détecté dans cet extrait.');
+        onToast?.(tx`Aucun texte lisible détecté dans cet extrait.`);
       }
     } catch {
-      onToast?.('Échec de la reconnaissance OCR sur cet extrait.');
+      onToast?.(tx`Échec de la reconnaissance OCR sur cet extrait.`);
     } finally {
       setOcrBusyId(null);
     }
   };
 
   const downloadSnippetPng = (snip: PinnedSnippetItem) => {
-    const a = document.createElement('a');
-    a.href = snip.dataUrl;
-    a.download = `Extrait_p${snip.pageNumber}_${snip.id.slice(-4)}.png`;
-    a.click();
+    void saveFile(dataUrlBytes(snip.dataUrl), `Extrait_p${snip.pageNumber}_${snip.id.slice(-4)}.png`, 'image/png');
   };
 
   return (
@@ -98,7 +97,7 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
           className="flex items-center gap-2 text-xs font-bold text-white hover:text-[var(--k-accent)] transition"
         >
           <Pin className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-          <span>Extraits Épinglés ({snippets.length})</span>
+          <span>{tx`Extraits Épinglés (`}{snippets.length})</span>
           {dockCollapsed ? (
             <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
           ) : (
@@ -110,10 +109,10 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
           type="button"
           onClick={onClearAll}
           className="text-[10.5px] text-slate-400 hover:text-rose-300 flex items-center gap-1 transition"
-          title="Tout désépingler"
+          title={tx`Tout désépingler`}
         >
           <Trash2 className="h-3 w-3" />
-          Vider
+          {tx`Vider`}
         </button>
       </div>
 
@@ -130,7 +129,7 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
                   type="button"
                   onClick={() => onJumpToPage(snip.pageNumber)}
                   className="inline-flex items-center gap-1 rounded-full bg-[var(--k-accent)]/20 text-[var(--k-accent)] border border-[var(--k-accent)]/35 px-2 py-0.5 text-[10.5px] font-semibold hover:bg-[var(--k-accent)]/30 transition"
-                  title="Revenir directement à la page source de cet extrait"
+                  title={tx`Revenir directement à la page source de cet extrait`}
                 >
                   <span>Page {snip.pageNumber}</span>
                   <ExternalLink className="h-2.5 w-2.5" />
@@ -142,7 +141,7 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
                   type="button"
                   onClick={() => onRemoveSnippet(snip.id)}
                   className="text-slate-400 hover:text-white p-0.5"
-                  title="Désépingler"
+                  title={tx`Désépingler`}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -169,7 +168,7 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
                   type="button"
                   onClick={() => copySnippetImage(snip)}
                   className="k-btn py-1 px-2 text-[10.5px] flex-1 justify-center"
-                  title="Copier l'image HD dans le presse-papiers"
+                  title={tx`Copier l’image dans le presse-papiers`}
                 >
                   {copiedId === `${snip.id}_img` ? (
                     <Check className="h-3 w-3 text-emerald-400" />
@@ -184,7 +183,7 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
                   disabled={ocrBusyId === snip.id}
                   onClick={() => copyOrOcrSnippetText(snip)}
                   className="k-btn py-1 px-2 text-[10.5px] flex-1 justify-center"
-                  title="Copier le texte (ou lancer l'OCR local si scan)"
+                  title={tx`Copier le texte (ou lancer l'OCR local si scan)`}
                 >
                   {copiedId === `${snip.id}_txt` ? (
                     <Check className="h-3 w-3 text-emerald-400" />
@@ -193,14 +192,14 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
                   ) : (
                     <FileText className="h-3 w-3 text-sky-400" />
                   )}
-                  {ocrBusyId === snip.id ? 'OCR…' : 'Texte'}
+                  {ocrBusyId === snip.id ? 'OCR…' : tx`Texte`}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => downloadSnippetPng(snip)}
                   className="k-btn k-btn--icon py-1 px-2 text-[10.5px]"
-                  title="Enregistrer l'extrait en PNG"
+                  title={tx`Enregistrer l'extrait en PNG`}
                 >
                   <Download className="h-3 w-3" />
                 </button>

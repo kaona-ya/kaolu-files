@@ -8,9 +8,12 @@ import {
   popGraphicsState,
   pushGraphicsState,
 } from 'pdf-lib';
-import type { LoadedSourceDoc, PageDescriptor } from '../types/pdf';
-import { clearPdfjsCache, getPdfjsProxy, renderPageToCanvas } from './pdfEngine';
+import * as pdfjs from 'pdfjs-dist';
+import type { LoadedSourceDoc, PageAnnotation, PageDescriptor } from '../types/pdf';
+import { clearPdfjsCache, getPdfjsProxy } from './pdfEngine';
+import { renderShownPage } from './shownPages';
 import { getLocalTesseractWorkerOptions } from './tesseractConfig';
+import { loadWritablePdf } from './pdfProtection';
 
 export interface OcrLanguageOption {
   code: string;
@@ -18,7 +21,7 @@ export interface OcrLanguageOption {
 }
 
 export const OCR_LANGUAGE_OPTIONS: OcrLanguageOption[] = [
-  { code: 'fra+eng', label: 'Français + English (Bilingue Auto)' },
+  { code: 'fra+eng', label: 'Français + English' },
   { code: 'fra', label: 'Français' },
   { code: 'eng', label: 'English' },
   { code: 'spa', label: 'Español' },
@@ -53,9 +56,44 @@ function sanitizeOcrWordToWinAnsi(input: string): string {
     .trim();
 }
 
+/** True when the page shows nothing: every pixel has the same colour. */
+async function isBlankPage(src: LoadedSourceDoc, page: PageDescriptor): Promise<boolean> {
+  try {
+    const canvas = document.createElement('canvas');
+    await renderShownPage(src, page, [], canvas, 0.25, false, undefined, { whole: true });
+    const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+    canvas.width = 0;
+    return data.every((value, i) => value === data[i % 4]);
+  } catch {
+    return false;
+  }
+}
+
+/** Stamped pages (a picture under a few characters) found before the next short pages count as scans unchecked. */
+const MAX_STAMPED_CHECKS = 3;
+
+/** True when the page paints at least one picture. */
+async function paintsImage(page: pdfjs.PDFPageProxy): Promise<boolean> {
+  const { OPS } = pdfjs;
+  const images = new Set<number>([
+    OPS.paintImageXObject,
+    OPS.paintInlineImageXObject,
+    OPS.paintInlineImageXObjectGroup,
+    OPS.paintImageXObjectRepeat,
+    OPS.paintImageMaskXObject,
+    OPS.paintImageMaskXObjectGroup,
+    OPS.paintImageMaskXObjectRepeat,
+  ]);
+  const { fnArray } = await page.getOperatorList();
+  // Its decoded pictures are not kept.
+  page.cleanup();
+  return fnArray.some((fn) => images.has(fn));
+}
+
 /**
  * Fast inspection across workspace pages to detect image-only / scanned pages
- * that contain fewer than 10 characters of selectable vector text.
+ * that contain fewer than 14 characters of selectable vector text: none at all, or a few beside
+ * a picture (a short page of real text is not a scan). Blank pages alone are not a scan.
  */
 export async function detectWorkspaceScannedStatus(
   sourceDocs: LoadedSourceDoc[],
@@ -75,6 +113,7 @@ export async function detectWorkspaceScannedStatus(
 
   // Check all pages up to 60 (for huge 500p books, sample first 40 + extrapolate/check fast)
   const maxInspect = Math.min(pages.length, 60);
+  let stamped = 0;
   for (let i = 0; i < maxInspect; i++) {
     const p = pages[i];
     const src = sourceDocs.find((s) => s.id === p.sourceDocId);
@@ -95,7 +134,12 @@ export async function detectWorkspaceScannedStatus(
           if (charCount >= 14) break;
         }
       }
-      if (charCount < 14) {
+      let scanned = charCount === 0;
+      if (charCount > 0 && charCount < 14) {
+        scanned = stamped >= MAX_STAMPED_CHECKS || (await paintsImage(pdfPage));
+        if (scanned) stamped++;
+      }
+      if (scanned) {
         scannedPageIndices.push(i);
       } else {
         nativeTextPageIndices.push(i);
@@ -104,6 +148,15 @@ export async function detectWorkspaceScannedStatus(
       // ignore page error
     }
   }
+
+  // Stops at the first page that shows something: a real scan costs one small render.
+  let onlyBlank = true;
+  for (const i of scannedPageIndices) {
+    const src = sourceDocs.find((s) => s.id === pages[i].sourceDocId)!;
+    onlyBlank = await isBlankPage(src, pages[i]);
+    if (!onlyBlank) break;
+  }
+  if (onlyBlank) scannedPageIndices.length = 0;
 
   // If document has > 60 pages and >80% of first 60 are scanned, include remaining pages in scanned list
   if (pages.length > maxInspect && scannedPageIndices.length >= maxInspect * 0.8) {
@@ -173,6 +226,8 @@ export interface SearchableOcrRunResult {
 export async function makeWorkspaceSearchableWithOcr(options: {
   sourceDocs: LoadedSourceDoc[];
   pages: PageDescriptor[];
+  /** Les zones caviardées sont peintes avant la lecture : leur contenu n'est pas reconnu. */
+  annotations: PageAnnotation[];
   targetPageIndices: number[];
   lang: string;
   enhanceContrast?: boolean;
@@ -182,6 +237,7 @@ export async function makeWorkspaceSearchableWithOcr(options: {
   const {
     sourceDocs,
     pages,
+    annotations,
     targetPageIndices,
     lang = 'fra+eng',
     enhanceContrast = true,
@@ -212,10 +268,7 @@ export async function makeWorkspaceSearchableWithOcr(options: {
 
   for (const src of sourceDocs) {
     if (!touchedDocIds.has(src.id)) continue;
-    const pdfDoc = await PDFDocument.load(src.bytes, {
-      ignoreEncryption: true,
-      updateMetadata: false,
-    });
+    const pdfDoc = await loadWritablePdf(src.bytes, { updateMetadata: false });
     const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
     pdfLibDocs.set(src.id, { pdfDoc, font });
   }
@@ -260,6 +313,8 @@ export async function makeWorkspaceSearchableWithOcr(options: {
 
   try {
     const canvas = document.createElement('canvas');
+    // Le libellé d'une zone n'est pas un texte de la page.
+    const unlabelled = annotations.map((a) => (a.type === 'redact' ? { ...a, text: '' } : a));
 
     for (let s = 0; s < validIndices.length; s++) {
       if (signal?.aborted) break;
@@ -282,8 +337,7 @@ export async function makeWorkspaceSearchableWithOcr(options: {
       });
 
       // Render without cropBox so coordinates map 1:1 to full visual page
-      const uncroppedDesc: PageDescriptor = { ...pageDesc, cropBox: undefined, pageDecor: undefined };
-      await renderPageToCanvas(srcDoc, uncroppedDesc, canvas, 2.15, false);
+      await renderShownPage(srcDoc, pageDesc, unlabelled, canvas, 2.15, false, undefined, { whole: true });
       if (enhanceContrast) {
         enhanceCanvasForOcrRecognition(canvas);
       }

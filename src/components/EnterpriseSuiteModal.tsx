@@ -1,3 +1,4 @@
+import { BRAND_SLUG } from '../config/brand.ts';
 import React, { useRef, useState } from 'react';
 import {
   X,
@@ -35,74 +36,64 @@ import {
   type SignPdfPadesOptions,
 } from '../utils/pdfPadesSigner';
 import { KaonaSelect } from './KaonaSelect';
+import { SEAL_STRINGS, sealUi } from '../i18n/sealStrings';
+import type { AppLanguageCode } from '../i18n/translations';
+import type { FileFingerprint } from '../utils/fileFingerprint';
 import { useI18n } from '../i18n/I18nContext';
 import { getKaonaMotion } from '../utils/kaonaKit';
-
-function downloadBytes(bytes: Uint8Array, fileName: string, mimeType: string): void {
-  const buf = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(buf).set(bytes);
-  const blob = new Blob([buf], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
-}
+import { saveFile } from '../utils/fileOutput';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 export type EnterpriseTab = 'crypto-seal' | 'forms' | 'legal-bates';
 
 // Présentation des états de vérification : vert UNIQUEMENT quand l'intégrité a été recalculée.
 const SIGNATURE_STATUS_UI: Record<
-  SignatureCheckStatus,
+  Exclude<SignatureCheckStatus, 'seal-unverified'>,
   { label: string; card: string; badge: string; title: string }
 > = {
   'integrity-ok': {
-    label: 'Intégrité vérifiée — émetteur non vérifié (aucun magasin de confiance)',
+    get label() { return tx`Intégrité vérifiée — émetteur non vérifié (aucun magasin de confiance)`; },
     card: 'border-emerald-500/30',
     badge: 'bg-emerald-500/20 text-emerald-300',
     title: 'text-emerald-300',
   },
   'revision-ok': {
-    label: 'Version signée intacte — le document a été complété après cette signature',
+    get label() { return tx`Version signée intacte — le document a été complété après cette signature`; },
     card: 'border-amber-500/40',
     badge: 'bg-amber-500/20 text-amber-200',
     title: 'text-amber-200',
   },
   modified: {
-    label: 'Document modifié après signature',
+    get label() { return tx`Document modifié après signature`; },
     card: 'border-red-500/45',
     badge: 'bg-red-500/20 text-red-300',
     title: 'text-red-300',
   },
   unreadable: {
-    label: 'Signature illisible ou format non pris en charge',
-    card: 'border-white/15',
-    badge: 'bg-white/10 text-slate-300',
-    title: 'text-slate-300',
-  },
-  'seal-unverified': {
-    label: 'Sceau Kaona détecté, non vérifié',
+    get label() { return tx`Signature illisible ou format non pris en charge`; },
     card: 'border-white/15',
     badge: 'bg-white/10 text-slate-300',
     title: 'text-slate-300',
   },
 };
 
-function summarizeSignatures(signatures: DigitalSignatureEntry[]): {
+function summarizeSignatures(entries: DigitalSignatureEntry[], language: AppLanguageCode): {
   tone: 'ok' | 'bad' | 'neutral' | 'none';
   title: string;
 } {
+  // Le repère d'une page d'empreinte n'est pas une signature.
+  const signatures = entries.filter((s) => s.kind === 'pdf-signature');
   if (signatures.length === 0) {
-    return { tone: 'none', title: 'Aucune signature détectée — Prêt pour scellement Kaona SHA-256' };
+    return { tone: 'none', title: entries.length > 0 ? sealUi(language, 'onlyMark') : tx`Aucune signature détectée` };
   }
   if (signatures.some((s) => s.status === 'modified')) {
-    return { tone: 'bad', title: 'Document modifié après signature' };
+    return { tone: 'bad', title: tx`Document modifié après signature` };
   }
   if (signatures.every((s) => s.status === 'integrity-ok')) {
     return {
       tone: 'ok',
-      title: `${signatures.length} signature(s) : intégrité vérifiée — émetteur non vérifié`,
+      title: tx`${signatures.length} signature(s) : intégrité vérifiée — émetteur non vérifié`,
     };
   }
   // Several signers: earlier signatures cover earlier revisions, the last one covers the whole file.
@@ -112,16 +103,16 @@ function summarizeSignatures(signatures: DigitalSignatureEntry[]): {
   ) {
     return {
       tone: 'ok',
-      title: `${signatures.length} signature(s) : versions signées intactes, la dernière couvre tout le document — émetteurs non vérifiés`,
+      title: tx`${signatures.length} signature(s) : versions signées intactes, la dernière couvre tout le document — émetteurs non vérifiés`,
     };
   }
   if (signatures.some((s) => s.status === 'revision-ok')) {
     return {
       tone: 'neutral',
-      title: 'Document complété après la dernière signature : l’ajout n’est couvert par aucune signature',
+      title: tx`Document complété après la dernière signature : l’ajout n’est couvert par aucune signature`,
     };
   }
-  return { tone: 'neutral', title: `${signatures.length} signature(s) détectée(s), non vérifiée(s)` };
+  return { tone: 'neutral', title: tx`${signatures.length} signature(s) détectée(s), non vérifiée(s)` };
 }
 
 interface EnterpriseSuiteModalProps {
@@ -129,6 +120,8 @@ interface EnterpriseSuiteModalProps {
   initialTab: EnterpriseTab;
   docTitle: string;
   verification: DocumentSignatureVerification | null;
+  /** Le fichier de l'onglet et son empreinte ; `null` s'il n'y en a pas un seul. */
+  fingerprint: FileFingerprint | null;
   formFields: PdfFormFieldItem[];
   cryptoSeal: CryptoSealConfig;
   legalBates: LegalHeaderFooterConfig;
@@ -136,10 +129,11 @@ interface EnterpriseSuiteModalProps {
   onUpdateCryptoSeal: (next: CryptoSealConfig) => void;
   onPlaceVisualCryptoSealOnPage: () => void;
   onExportCryptographicallySealedPdf: () => void;
+  /** False when the signed PDF was not written: no success to announce. */
   onSignWorkspaceWithPades?: (
     options: SignPdfPadesOptions,
     action: 'download' | 'open'
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   onApplyFormFields: (updatedFields: PdfFormFieldItem[], flatten: boolean) => void;
   onUpdateLegalBates: (next: LegalHeaderFooterConfig) => void;
   onExportWithLegalBatesNow: () => void;
@@ -150,6 +144,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
   initialTab,
   docTitle,
   verification,
+  fingerprint,
   formFields,
   cryptoSeal,
   legalBates,
@@ -181,7 +176,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
   const [padesWidgetPos, setPadesWidgetPos] = useState<'bottom-right' | 'bottom-left' | 'top-right'>('bottom-right');
   const [padesShowVisual, setPadesShowVisual] = useState<boolean>(true);
   const [padesBusy, setPadesBusy] = useState<boolean>(false);
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [padesStatusMsg, setPadesStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const handleImportP12File = async (file: File) => {
@@ -196,19 +191,19 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
         setLoadedPades(creds);
         setPadesStatusMsg({
           type: 'ok',
-          text: `Certificat X.509 déverrouillé : ${creds.info.commonName}`,
+          text: tx`Certificat X.509 déverrouillé : ${creds.info.commonName}`,
         });
       } catch {
         setLoadedPades(null);
         setPadesStatusMsg({
           type: 'err',
-          text: `Fichier ${file.name} chargé — saisissez son mot de passe puis cliquez sur Déverrouiller.`,
+          text: tx`Fichier ${file.name} chargé — saisissez son mot de passe puis cliquez sur Déverrouiller.`,
         });
       }
     } catch (err: any) {
       setPadesStatusMsg({
         type: 'err',
-        text: err?.message || 'Impossible de lire le fichier .p12 / .pfx.',
+        text: err?.message || tx`Impossible de lire le fichier .p12 / .pfx.`,
       });
     }
   };
@@ -220,13 +215,13 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
       setLoadedPades(creds);
       setPadesStatusMsg({
         type: 'ok',
-        text: `Certificat X.509 actif : ${creds.info.commonName} (${creds.info.issuerCommonName})`,
+        text: tx`Certificat X.509 actif : ${creds.info.commonName} (${creds.info.issuerCommonName})`,
       });
     } catch (err: any) {
       setLoadedPades(null);
       setPadesStatusMsg({
         type: 'err',
-        text: 'Mot de passe .p12 incorrect ou format PKCS#12 non reconnu.',
+        text: tx`Mot de passe .p12 incorrect ou format PKCS#12 non reconnu.`,
       });
     }
   };
@@ -256,7 +251,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
       const slug = cn
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '') || 'kaona-cert';
+        .replace(/^-|-$/g, '') || `${BRAND_SLUG}-cert`;
       setGeneratedKeystoreBackup({
         p12Bytes: generated.p12Bytes,
         cerBytes: generated.cerBytes,
@@ -264,12 +259,12 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
       });
       setPadesStatusMsg({
         type: 'ok',
-        text: `Certificat RSA-2048 X.509 (5 ans) généré pour « ${cn} ». Prêt à signer (signature PDF PKCS#7 détachée, sans horodatage).`,
+        text: tx`Certificat RSA-2048 X.509 (5 ans) généré pour « ${cn} ». Prêt à signer (signature PDF PKCS#7 détachée, sans horodatage).`,
       });
     } catch (err: any) {
       setPadesStatusMsg({
         type: 'err',
-        text: err?.message || 'Erreur lors de la génération RSA-2048.',
+        text: err?.message || tx`Erreur lors de la génération RSA-2048.`,
       });
     } finally {
       setPadesBusy(false);
@@ -291,19 +286,19 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
             type: 'ok',
             text:
               res.message ||
-              'Certificat approuvé dans le Magasin OS ! Activez la synchronisation des certificats Windows/macOS dans Adobe Acrobat pour le bandeau vert.',
+              tx`Certificat ajouté sur cet ordinateur.`,
           });
         } else {
           setPadesStatusMsg({
             type: 'err',
-            text: res.error || 'Installation annulée.',
+            text: res.error || tx`Installation annulée.`,
           });
         }
       } finally {
         setPadesBusy(false);
       }
     } else {
-      downloadBytes(cerBytes, `${loadedPades.info.commonName.replace(/\s+/g, '_')}.cer`, 'application/x-x509-ca-cert');
+      void saveFile(cerBytes, `${loadedPades.info.commonName.replace(/\s+/g, '_')}.cer`, 'application/x-x509-ca-cert');
     }
   };
 
@@ -314,7 +309,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
     setPadesStatusMsg(null);
     const c = btn ? getKaonaMotion()?.confirm?.(btn, { label: t('motion.working'), sound: true }) ?? null : null;
     try {
-      await onSignWorkspaceWithPades(
+      const signed = await onSignWorkspaceWithPades(
         {
           credentials: loadedPades,
           reason: cryptoSeal.reason || 'Document signé et certifié conforme',
@@ -326,7 +321,9 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
         },
         action
       );
-      if (c) {
+      if (signed === false) {
+        c?.reset();
+      } else if (c) {
         // Let the drawn check show before the panel closes
         c.done(t('motion.signed'));
         window.setTimeout(onClose, 900);
@@ -337,7 +334,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
       c?.fail(t('motion.failed'));
       setPadesStatusMsg({
         type: 'err',
-        text: err?.message || 'Échec lors de la signature du PDF.',
+        text: err?.message || tx`Échec lors de la signature du PDF.`,
       });
     } finally {
       setPadesBusy(false);
@@ -354,10 +351,10 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
 
   if (!isOpen) return null;
 
-  const signatureSummary = summarizeSignatures(verification?.signatures ?? []);
+  const signatureSummary = summarizeSignatures(verification?.signatures ?? [], language);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
+    <DialogOverlay onDismiss={onClose} unsaved={padesBusy || localFields !== formFields || Boolean(generatedKeystoreBackup)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
       <div className="k-glass-modal w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh]">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-white/10 px-4 sm:px-6 py-3.5 sm:py-4 shrink-0">
@@ -365,14 +362,14 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
             <ShieldCheck className="h-5 w-5 text-[var(--k-accent)] shrink-0" />
             <div className="min-w-0">
               <h2 className="text-base font-bold text-white">
-                Signatures, Formulaires &amp; Juridique
+                {tx`Signatures, Formulaires & Juridique`}
               </h2>
               <p className="text-[11px] text-[var(--k-muted)]">
-                Vérification des signatures PDF, empreinte SHA-256, formulaires Cerfa &amp; numérotation Bates
+                {tx`Vérification des signatures PDF, empreinte SHA-256, formulaires Cerfa & numérotation Bates`}
               </p>
             </div>
           </div>
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white transition shrink-0"
@@ -382,25 +379,27 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-white/10 bg-black/30 px-4 pt-2 gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+        <div className="grid grid-cols-3 sm:flex border-b border-white/10 bg-black/30 px-2 sm:px-4 pt-2 gap-1 sm:gap-1.5 shrink-0">
           {[
             {
               id: 'crypto-seal',
-              label: 'Vérification des signatures & empreinte SHA-256',
+              label: tx`Vérification des signatures & empreinte SHA-256`,
               icon: ShieldCheck,
-              badge: verification?.isSigned ? `${verification.signatures.length} sign.` : 'SHA-256',
+              badge: verification?.isSigned
+                ? `${verification.signatures.filter((sig) => sig.kind === 'pdf-signature').length} sign.`
+                : 'SHA-256',
             },
             {
               id: 'forms',
-              label: 'Formulaires Interactifs (Cerfa / AcroForm)',
+              label: tx`Formulaires à remplir (Cerfa / AcroForm)`,
               icon: FileSpreadsheet,
               badge: localFields.length > 0 ? `${localFields.length}` : undefined,
             },
             {
               id: 'legal-bates',
-              label: 'En-têtes, Pieds de page & Bates',
+              label: tx`En-têtes, Pieds de page & Bates`,
               icon: Scale,
-              badge: legalBates.enabled || legalBates.batesEnabled ? 'Actif' : undefined,
+              badge: legalBates.enabled || legalBates.batesEnabled ? tx`Actif` : undefined,
             },
           ].map((t) => {
             const Icon = t.icon;
@@ -410,16 +409,16 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id as EnterpriseTab)}
-                className={`flex items-center gap-2 rounded-t-xl px-4 py-2.5 text-xs font-semibold transition ${
+                className={`flex flex-col sm:flex-row items-center gap-1.5 sm:gap-2 rounded-t-xl px-1.5 sm:px-4 py-2.5 text-[11px] sm:text-xs leading-tight font-semibold min-w-0 transition ${
                   active
                     ? 'bg-white/10 text-[var(--k-accent)] border-b-2 border-[var(--k-accent)]'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <Icon className="h-4 w-4" />
-                <span>{t.label}</span>
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="max-w-full break-words">{t.label}</span>
                 {t.badge && (
-                  <span className="rounded-full bg-[var(--k-accent)]/20 text-[var(--k-accent)] px-2 py-0.5 text-[10px]">
+                  <span className="hidden sm:inline whitespace-nowrap rounded-full bg-[var(--k-accent)]/20 text-[var(--k-accent)] px-2 py-0.5 text-[10px]">
                     {t.badge}
                   </span>
                 )}
@@ -429,7 +428,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-6 overflow-y-auto space-y-5">
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-5">
           {/* TAB 1: OFFICIAL SIGNATURE VERIFIER & CRYPTOGRAPHIC SHA-256 SEAL */}
           {tab === 'crypto-seal' && (
             <div className="space-y-5">
@@ -469,33 +468,33 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                         {signatureSummary.title}
                       </div>
                       <div className="text-[11px] text-slate-400">
-                        Document : <span className="text-slate-200 font-medium">{docTitle}</span> •{' '}
-                        {verification ? formatBytes(verification.fileSizeBytes) : ''} • Contrôlé à{' '}
+                        {tx`Document :`}{' '}<span className="text-slate-200 font-medium">{docTitle}</span> •{' '}
+                        {verification ? formatBytes(verification.fileSizeBytes) : ''}{' '}{tx`• Contrôlé à`}{' '}
                         {verification?.verifiedAt || 'l’instant'}
                       </div>
                     </div>
                   </div>
 
-                  {verification?.sha256Hex && (
+                  {fingerprint && (
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText(verification.sha256Hex);
+                        navigator.clipboard.writeText(fingerprint.sha256);
                         setCopiedHash(true);
                         setTimeout(() => setCopiedHash(false), 2000);
                       }}
                       className="k-btn py-1.5 px-3 text-[11px]"
-                      title="Copier l'empreinte cryptographique SHA-256 du fichier"
+                      title={tx`Copier l’empreinte cryptographique SHA-256 du fichier`}
                     >
                       {copiedHash ? (
                         <>
                           <Check className="h-3.5 w-3.5 text-emerald-400" />
-                          SHA-256 copié
+                          {tx`SHA-256 copié`}
                         </>
                       ) : (
                         <>
                           <Copy className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                          Copier SHA-256
+                          {tx`Copier SHA-256`}
                         </>
                       )}
                     </button>
@@ -503,24 +502,31 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                 </div>
 
                 {/* SHA-256 Fingerprint Bar */}
-                {verification?.sha256Hex && (
-                  <div className="rounded-xl bg-black/45 border border-white/8 px-3 py-2 flex items-center justify-between gap-2 text-[11px] font-mono">
-                    <span className="text-slate-400 shrink-0">Empreinte SHA-256 :</span>
-                    <span className="text-[var(--k-accent)] truncate select-all">
-                      {verification.sha256Hex.toUpperCase()}
-                    </span>
+                <div className="rounded-xl bg-black/45 border border-white/8 px-3 py-2 space-y-1 text-[11px]">
+                  <div className="text-slate-400 break-words">
+                    {fingerprint
+                      ? <>{t('tools.cryptoSeal')} — <bdi>{fingerprint.name}</bdi></>
+                      : SEAL_STRINGS[language].noFingerprint}
                   </div>
-                )}
+                  {fingerprint && (
+                    <div dir="ltr" className="font-mono text-[var(--k-accent)] break-all select-all">
+                      {fingerprint.sha256.toUpperCase()}
+                    </div>
+                  )}
+                </div>
 
                 {/* Detected Signatures List */}
                 {verification && verification.signatures.length > 0 && (
                   <div className="mt-3 space-y-2">
                     {verification.signatures.map((sig) => {
-                      const ui = SIGNATURE_STATUS_UI[sig.status];
+                      const ui =
+                        sig.status === 'seal-unverified'
+                          ? { label: sealUi(language, 'mark'), card: 'border-white/15', badge: 'bg-white/10 text-slate-300', title: 'text-slate-300' }
+                          : SIGNATURE_STATUS_UI[sig.status];
                       const declared = [
-                        sig.declaredName && `nom « ${sig.declaredName} »`,
-                        sig.declaredReason && `motif « ${sig.declaredReason} »`,
-                        sig.declaredLocation && `lieu « ${sig.declaredLocation} »`,
+                        sig.declaredName && tx`nom « ${sig.declaredName} »`,
+                        sig.declaredReason && tx`motif « ${sig.declaredReason} »`,
+                        sig.declaredLocation && tx`lieu « ${sig.declaredLocation} »`,
                         sig.declaredDate && `date ${sig.declaredDate}`,
                       ].filter(Boolean);
                       return (
@@ -536,10 +542,10 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                                 <AlertCircle className="h-4 w-4" />
                               )}
                               {sig.kind === 'kaona-seal'
-                                ? 'Sceau Kaona (marqueur texte)'
+                                ? SEAL_STRINGS[language].title
                                 : sig.certificateSubject
-                                ? `Nom inscrit dans le certificat (non vérifié) : ${sig.certificateSubject}`
-                                : 'Certificat non lisible'}
+                                ? tx`Nom inscrit dans le certificat (non vérifié) : ${sig.certificateSubject}`
+                                : tx`Certificat non lisible`}
                             </span>
                             <span className={`rounded-full ${ui.badge} px-2.5 py-0.5 text-[10px] font-semibold`}>
                               {ui.label}
@@ -547,13 +553,13 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                           </div>
                           {sig.certificateIssuer && (
                             <div className="text-[11px] text-slate-300">
-                              <strong>Émis par (non vérifié) :</strong> {sig.certificateIssuer}
+                              <strong>{tx`Émis par (non vérifié) :`}</strong> {sig.certificateIssuer}
                             </div>
                           )}
                           <div className="text-[11px] text-slate-400">{sig.statusDetail}</div>
                           {declared.length > 0 && (
                             <div className="text-[11px] text-slate-400">
-                              <strong>Déclaré dans le fichier (non vérifié) :</strong> {declared.join(' • ')}
+                              <strong>{tx`Déclaré dans le fichier (non vérifié) :`}</strong> {declared.join(' • ')}
                             </div>
                           )}
                           <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500">
@@ -562,12 +568,12 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                             </span>
                             {sig.digestAlgorithm && (
                               <span>
-                                <strong>Condensat :</strong> {sig.digestAlgorithm}
+                                <strong>{tx`Condensat :`}</strong> {sig.digestAlgorithm}
                               </span>
                             )}
                             {sig.certificateFingerprint && (
                               <span className="font-mono" title={sig.certificateFingerprint}>
-                                <strong className="font-sans">Empreinte du certificat :</strong>{' '}
+                                <strong className="font-sans">{tx`Empreinte du certificat :`}</strong>{' '}
                                 {sig.certificateFingerprint.slice(0, 16)}…
                               </span>
                             )}
@@ -580,15 +586,15 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
               </div>
 
               {/* SIGNATURE PDF PKCS#7 DÉTACHÉE (.P12 / .PFX), SANS HORODATAGE */}
-              <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/[0.06] p-5 space-y-4">
+              <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/[0.06] p-4 sm:p-5 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-bold text-white flex items-center gap-2">
                       <BadgeCheck className="h-4 w-4 text-emerald-400" />
-                      Signature PDF PKCS#7 détachée, sans horodatage (.p12 / .pfx)
+                      {tx`Signature PDF PKCS#7 détachée, sans horodatage (.p12 / .pfx)`}
                     </h3>
                     <p className="text-xs text-slate-300 mt-0.5">
-                      Ajoute une signature <code>/adbe.pkcs7.detached</code> (condensat SHA-256 du ByteRange, clé RSA), sans horodatage : ce n’est pas une signature PAdES. Importez votre certificat .p12 / .pfx ou générez un certificat X.509 local auto-signé.
+                      {tx`Ajoute une signature`}{' '}<code>/adbe.pkcs7.detached</code>{' '}{tx`(condensat SHA-256 du ByteRange, clé RSA), sans horodatage : ce n’est pas une signature PAdES. Importez votre certificat .p12 / .pfx ou générez un certificat X.509 local auto-signé.`}
                     </p>
                   </div>
                   <input
@@ -608,14 +614,14 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
                   <div className="sm:col-span-5">
                     <label className="block text-[11px] font-medium text-slate-300 mb-1">
-                      Mot de passe du trousseau .p12 / .pfx
+                      {tx`Mot de passe du trousseau .p12 / .pfx`}
                     </label>
                     <div className="flex items-center gap-1.5">
                       <input
                         type="password"
                         value={p12Password}
                         onChange={(e) => setP12Password(e.target.value)}
-                        placeholder="Mot de passe .p12..."
+                        placeholder={tx`Mot de passe .p12...`}
                         className="w-full rounded-xl border border-white/15 bg-black/50 px-3 py-2 text-xs text-white focus:border-emerald-400 focus:outline-none"
                       />
                       {pendingP12Bytes && (
@@ -623,7 +629,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                           type="button"
                           onClick={handleUnlockPendingP12}
                           className="k-btn k-btn k-btn--icon--soft py-2 px-2.5 text-[11px] shrink-0"
-                          title={`Déverrouiller ${pendingP12Name}`}
+                          title={tx`Déverrouiller ${pendingP12Name}`}
                         >
                           <KeyRound className="h-3.5 w-3.5 text-emerald-400" />
                         </button>
@@ -639,7 +645,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                       className="w-full k-btn k-btn--soft py-2 px-3 text-xs font-semibold justify-center"
                     >
                       <Upload className="h-3.5 w-3.5 text-emerald-400" />
-                      Importer .p12 / .pfx
+                      {tx`Importer .p12 / .pfx`}
                     </button>
                   </div>
 
@@ -649,14 +655,14 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                       onClick={handleGenerateLocalCert}
                       disabled={padesBusy}
                       className="w-full k-btn py-2 px-3 text-xs font-semibold justify-center border-emerald-400/40 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30"
-                      title="Générer un certificat RSA-2048 X.509 v3 (5 ans) localement"
+                      title={tx`Générer un certificat RSA-2048 X.509 v3 (5 ans) localement`}
                     >
                       {padesBusy ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <KeyRound className="h-3.5 w-3.5" />
                       )}
-                      Créer .p12 (1 clic)
+                      {tx`Créer .p12 (1 clic)`}
                     </button>
                   </div>
                 </div>
@@ -681,11 +687,11 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                       <div>
                         <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
                           <Check className="h-4 w-4" />
-                          Certificat X.509 Prêt : {loadedPades.info.commonName}
+                          {tx`Certificat X.509 Prêt :`}{' '}{loadedPades.info.commonName}
                           {loadedPades.info.organization ? ` (${loadedPades.info.organization})` : ''}
                         </div>
                         <div className="text-[11px] text-slate-400 mt-0.5">
-                          Émetteur : {loadedPades.info.issuerCommonName} • Valide jusqu’au{' '}
+                          {tx`Émetteur :`}{' '}{loadedPades.info.issuerCommonName}{' '}{tx`• Valide jusqu’au`}{' '}
                           {new Date(loadedPades.info.validToIso).toLocaleDateString('fr-FR')}
                         </div>
                       </div>
@@ -695,33 +701,33 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              downloadBytes(
+                              void saveFile(
                                 generatedKeystoreBackup.p12Bytes,
                                 `${generatedKeystoreBackup.slug}.p12`,
                                 'application/x-pkcs12'
                               )
                             }
                             className="k-btn py-1 px-2.5 text-[11px]"
-                            title="Conserver votre fichier .p12 privé pour vos prochaines signatures"
+                            title={tx`Conserver votre fichier .p12 privé pour vos prochaines signatures`}
                           >
                             <Download className="h-3 w-3 text-emerald-400" />
-                            Sauver .p12
+                            {tx`Enregistrer le .p12`}
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() =>
-                            downloadBytes(
+                            void saveFile(
                               loadedPades.info.cerDerBytes,
                               `${loadedPades.info.commonName.replace(/\s+/g, '_')}.cer`,
                               'application/x-x509-ca-cert'
                             )
                           }
                           className="k-btn py-1 px-2.5 text-[11px]"
-                          title="Exporter la clé publique .cer à transmettre ou importer dans Acrobat"
+                          title={tx`Exporter la clé publique .cer à transmettre ou importer dans Acrobat`}
                         >
                           <Download className="h-3 w-3 text-[var(--k-accent)]" />
-                          Clé .cer
+                          {tx`Clé .cer`}
                         </button>
                         {loadedPades.info.isSelfSigned && (
                           <button
@@ -729,10 +735,10 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                             onClick={handleInstallOsTrustCert}
                             disabled={padesBusy}
                             className="k-btn py-1 px-2.5 text-[11px] border-emerald-400/40 text-emerald-200"
-                            title="Ajouter ce certificat aux Autorités Racines de confiance Windows / macOS pour afficher le bandeau vert dans Acrobat"
+                            title={tx`Ajoute ce certificat à ceux que cet ordinateur connaît. Rien ne change sur l’ordinateur du destinataire.`}
                           >
                             <BadgeCheck className="h-3.5 w-3.5 text-emerald-400" />
-                            Approuver dans l’OS (signature reconnue)
+                            {tx`Approuver sur cet ordinateur`}
                           </button>
                         )}
                       </div>
@@ -742,20 +748,20 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 border-t border-white/10">
                       <div>
                         <label className="block text-[10.5px] text-slate-400 mb-1">
-                          Page du cartouche de signature
+                          {tx`Page du cartouche de signature`}
                         </label>
                         <KaonaSelect
                           value={padesTargetPage}
                           onChange={(e) => setPadesTargetPage(e.target.value as 'last' | 'first')}
                           className="w-full rounded-lg border border-white/15 bg-black/60 px-2.5 py-1.5 text-xs text-white"
                         >
-                          <option value="last">Dernière page du PDF</option>
-                          <option value="first">Première page (Couverture)</option>
+                          <option value="last">{tx`Dernière page du PDF`}</option>
+                          <option value="first">{tx`Première page (Couverture)`}</option>
                         </KaonaSelect>
                       </div>
                       <div>
                         <label className="block text-[10.5px] text-slate-400 mb-1">
-                          Emplacement du cartouche
+                          {tx`Emplacement du cartouche`}
                         </label>
                         <KaonaSelect
                           value={padesWidgetPos}
@@ -766,9 +772,9 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                           }
                           className="w-full rounded-lg border border-white/15 bg-black/60 px-2.5 py-1.5 text-xs text-white"
                         >
-                          <option value="bottom-right">Bas à droite</option>
-                          <option value="bottom-left">Bas à gauche</option>
-                          <option value="top-right">Haut à droite</option>
+                          <option value="bottom-right">{tx`Bas à droite`}</option>
+                          <option value="bottom-left">{tx`Bas à gauche`}</option>
+                          <option value="top-right">{tx`Haut à droite`}</option>
                         </KaonaSelect>
                       </div>
                       <div className="flex items-end pb-1">
@@ -779,7 +785,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                             onChange={(e) => setPadesShowVisual(e.target.checked)}
                             className="h-4 w-4 accent-emerald-400"
                           />
-                          Cartouche visuel officiel
+                          {tx`Cartouche visible`}
                         </label>
                       </div>
                     </div>
@@ -791,19 +797,19 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                           type="button"
                           disabled={padesBusy}
                           onClick={(e) => handleTriggerPadesSign('open', e.currentTarget)}
-                          className="k-btn k-btn--soft py-2.5 px-4 text-xs font-semibold flex-1 justify-center"
+                          className="k-btn k-btn--soft py-2.5 px-4 text-xs font-semibold flex-1 basis-full sm:basis-0 justify-center whitespace-normal!"
                         >
                           <BadgeCheck className="h-4 w-4 text-emerald-400" />
-                          Signer & vérifier dans Kaona
+                          {tx`Signer & vérifier dans {appName}`}
                         </button>
                         <button
                           type="button"
                           disabled={padesBusy}
                           onClick={(e) => handleTriggerPadesSign('download', e.currentTarget)}
-                          className="k-btn py-2.5 px-5 text-xs font-bold flex-1 justify-center bg-emerald-500 text-[#06130d] hover:bg-emerald-400 border-emerald-400"
+                          className="k-btn py-2.5 px-5 text-xs font-bold flex-1 basis-full sm:basis-0 justify-center whitespace-normal! bg-emerald-500 text-[#06130d] hover:bg-emerald-400 border-emerald-400"
                         >
                           <ShieldCheck className="h-4 w-4" />
-                          Signer avec le .p12 & exporter le PDF
+                          {tx`Signer avec le .p12 & exporter le PDF`}
                         </button>
                       </div>
                     )}
@@ -812,19 +818,19 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
               </div>
 
               {/* Cryptographic Sealing & Proof Certificate Generator */}
-              <div className="rounded-2xl border border-white/12 bg-white/[0.02] p-5 space-y-4">
-                <div className="flex items-center justify-between">
+              <div data-kept className="rounded-2xl border border-white/12 bg-white/[0.02] p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-bold text-white flex items-center gap-2">
                       <Lock className="h-4 w-4 text-[var(--k-accent)]" />
-                      Scellé Cryptographique ECDSA P-256 & Certificat de Preuve SHA-256
+                      {SEAL_STRINGS[language].title}
                     </h3>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Génère une signature cryptographique asymétrique (ECDSA P-256), un cartouche officiel avec QR Code de vérification et une page de Certificat d’Audit en fin de contrat.
+                      {SEAL_STRINGS[language].toolDesc}
                     </p>
                   </div>
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <span className="text-xs font-semibold text-white">Activer à l’export</span>
+                  <label className="flex items-center gap-2 shrink-0 cursor-pointer">
+                    <span className="text-xs font-semibold text-white">{sealUi(language, 'enable')}</span>
                     <input
                       type="checkbox"
                       checked={cryptoSeal.enabled}
@@ -839,37 +845,37 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                      Nom complet du signataire certifié
+                      {SEAL_STRINGS[language].name}
                     </label>
-                    <input
+                    <input aria-label={SEAL_STRINGS[language].name}
                       type="text"
                       value={cryptoSeal.signerFullName}
                       onChange={(e) =>
                         onUpdateCryptoSeal({ ...cryptoSeal, signerFullName: e.target.value })
                       }
-                      placeholder="Ex: Marie Dupont"
+                      placeholder={tx`Ex: Marie Dupont`}
                       className="w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs text-white focus:border-[var(--k-accent)] focus:outline-none"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                      Organisation / Société (optionnel)
+                      {SEAL_STRINGS[language].organisation}
                     </label>
-                    <input
+                    <input aria-label={SEAL_STRINGS[language].organisation}
                       type="text"
                       value={cryptoSeal.signerOrganization}
                       onChange={(e) =>
                         onUpdateCryptoSeal({ ...cryptoSeal, signerOrganization: e.target.value })
                       }
-                      placeholder="Ex: Cabinet / Société"
+                      placeholder={tx`Ex: Cabinet / Société`}
                       className="w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-xs text-white focus:border-[var(--k-accent)] focus:outline-none"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                      Email du signataire (pour le journal d’audit)
+                      {sealUi(language, 'email')}
                     </label>
-                    <input
+                    <input aria-label={sealUi(language, 'email')}
                       type="email"
                       value={cryptoSeal.signerEmail}
                       onChange={(e) =>
@@ -881,9 +887,9 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                      Lieu de signature
+                      {SEAL_STRINGS[language].place}
                     </label>
-                    <input
+                    <input aria-label={SEAL_STRINGS[language].place}
                       type="text"
                       value={cryptoSeal.location}
                       onChange={(e) =>
@@ -897,9 +903,9 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                    Mention légale / Motif d’approbation
+                    {SEAL_STRINGS[language].reason}
                   </label>
-                  <input
+                  <input aria-label={SEAL_STRINGS[language].reason}
                     type="text"
                     value={cryptoSeal.reason}
                     onChange={(e) =>
@@ -924,10 +930,10 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                     />
                     <div className="text-xs">
                       <div className="font-semibold text-white">
-                        Ajouter la Page de Certificat de Preuve (Audit Trail)
+                        {sealUi(language, 'addPage')}
                       </div>
                       <div className="text-[11px] text-slate-400">
-                        Ajoute une page finale officielle avec le hash SHA-256 complet, la clé publique ECDSA et le QR Code de contrôle.
+                        {SEAL_STRINGS[language].pageDesc}
                       </div>
                     </div>
                   </label>
@@ -946,10 +952,10 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                     />
                     <div className="text-xs">
                       <div className="font-semibold text-white">
-                        Incruster aussi le cartouche en bas de la dernière page
+                        {sealUi(language, 'embed')}
                       </div>
                       <div className="text-[11px] text-slate-400">
-                        Appose automatiquement le cachet de scellement SHA-256 sur la dernière page du contrat.
+                        {sealUi(language, 'blockDesc')}
                       </div>
                     </div>
                   </label>
@@ -962,10 +968,10 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                       onPlaceVisualCryptoSealOnPage();
                       onClose();
                     }}
-                    className="k-btn k-btn--soft py-2.5 px-4 text-xs font-semibold flex-1 justify-center"
+                    className="k-btn k-btn--soft py-2.5 px-4 text-xs font-semibold flex-1 basis-full sm:basis-0 justify-center whitespace-normal!"
                   >
                     <QrCode className="h-4 w-4 text-[var(--k-accent)]" />
-                    Poser le Cartouche de Scellé SHA-256 sur la page active
+                    {sealUi(language, 'placeOnPage')}
                   </button>
 
                   <button
@@ -974,10 +980,10 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                       onExportCryptographicallySealedPdf();
                       onClose();
                     }}
-                    className="k-btn k-btn--primary py-2.5 px-5 text-xs font-semibold flex-1 justify-center"
+                    className="k-btn k-btn--primary py-2.5 px-5 text-xs font-semibold flex-1 basis-full sm:basis-0 justify-center whitespace-normal!"
                   >
                     <ShieldCheck className="h-4 w-4" />
-                    Sceller Cryptographiquement & Exporter le PDF
+                    {sealUi(language, 'exportPdf')}
                   </button>
                 </div>
               </div>
@@ -991,10 +997,10 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                 <div>
                   <h3 className="text-sm font-bold text-white flex items-center gap-2">
                     <FileCheck2 className="h-4 w-4 text-[var(--k-accent)]" />
-                    Champs de Formulaire Interactifs Détectés ({localFields.length})
+                    {tx`Champs de Formulaire Interactifs Détectés (`}{localFields.length})
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Remplissez les champs ci-dessous pour les injecter directement dans le PDF natif (Cerfa, contrats, questionnaires).
+                    {tx`Remplissez les champs ci-dessous pour les injecter directement dans le PDF natif (Cerfa, contrats, questionnaires).`}
                   </p>
                 </div>
               </div>
@@ -1003,10 +1009,10 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                 <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-8 text-center space-y-2">
                   <AlertCircle className="h-8 w-8 text-slate-400 mx-auto" />
                   <div className="text-sm font-semibold text-white">
-                    Aucun champ AcroForm natif dans ce fichier
+                    {tx`Aucun champ AcroForm natif dans ce fichier`}
                   </div>
                   <p className="text-xs text-slate-400 max-w-md mx-auto">
-                    Ce PDF est un document standard sans champs AcroForm pré-programmés. Vous pouvez utiliser les outils <strong>Texte</strong>, <strong>Coche</strong> et <strong>Correcteur</strong> de la barre d’outils pour écrire n’importe où sur la page !
+                    {tx`Ce PDF est un document standard sans champs AcroForm pré-programmés. Vous pouvez utiliser les outils`}{' '}<strong>{tx`Texte`}</strong>, <strong>{tx`Coche`}</strong>{' '}{tx`et`}{' '}<strong>{tx`Correcteur`}</strong>{' '}{tx`de la barre d’outils pour écrire n’importe où sur la page`}
                   </p>
                 </div>
               ) : (
@@ -1043,7 +1049,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                                 className="h-4 w-4 accent-[var(--k-accent)]"
                               />
                               <span className="text-xs text-white">
-                                {field.value ? 'Coché (Oui)' : 'Décoché (Non)'}
+                                {field.value ? tx`Coché (Oui)` : tx`Décoché (Non)`}
                               </span>
                             </label>
                           ) : field.type === 'dropdown' || field.type === 'radio' ? (
@@ -1056,7 +1062,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                               }}
                               className="w-full rounded-xl border border-white/15 bg-black/60 px-3 py-1.5 text-xs text-white focus:border-[var(--k-accent)] focus:outline-none"
                             >
-                              <option value="">— Sélectionner —</option>
+                              <option value="">{tx`— Sélectionner —`}</option>
                               {(field.options || []).map((opt) => (
                                 <option key={opt} value={opt}>
                                   {opt}
@@ -1091,7 +1097,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                       className="k-btn k-btn--soft py-2.5 px-4 text-xs font-semibold flex-1 justify-center"
                     >
                       <CheckSquare className="h-4 w-4 text-[var(--k-accent)]" />
-                      Appliquer au PDF (Garder les champs éditables)
+                      {tx`Appliquer au PDF (Garder les champs éditables)`}
                     </button>
 
                     <button
@@ -1103,7 +1109,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                       className="k-btn k-btn--primary py-2.5 px-4 text-xs font-semibold flex-1 justify-center"
                     >
                       <Sparkles className="h-4 w-4" />
-                      Appliquer & Aplatir définitivement le formulaire
+                      {tx`Appliquer & Aplatir définitivement le formulaire`}
                     </button>
                   </div>
                 </>
@@ -1113,20 +1119,20 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
 
           {/* TAB 3: LEGAL HEADERS, FOOTERS & BATES NUMBERING */}
           {tab === 'legal-bates' && (
-            <div className="space-y-4">
+            <div data-kept className="space-y-4">
               {/* Bates Numbering Card */}
               <div className="rounded-2xl border border-white/12 bg-white/[0.02] p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="text-sm font-bold text-white flex items-center gap-2">
                       <Scale className="h-4 w-4 text-[var(--k-accent)]" />
-                      Numérotation Juridique « Bates » (Cartouche Pièce de Dossier)
+                      {tx`Numérotation Juridique « Bates » (Cartouche Pièce de Dossier)`}
                     </h3>
                     <p className="text-xs text-slate-400">
-                      Appose automatiquement un cartouche numéroté en haut à droite (ex: <code>PIÈCE N° 0001 | P.1/3</code>).
+                      {tx`Appose automatiquement un cartouche numéroté en haut à droite (ex:`}{' '}<code>{tx`PIÈCE N° 0001 | P.1/3`}</code>).
                     </p>
                   </div>
-                  <input
+                  <input aria-label={tx`Appose automatiquement un cartouche numéroté en haut à droite (ex:`}
                     type="checkbox"
                     checked={legalBates.batesEnabled}
                     onChange={(e) =>
@@ -1139,7 +1145,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">
-                      Préfixe Bates
+                      {tx`Préfixe Bates`}
                     </label>
                     <input
                       type="text"
@@ -1147,15 +1153,15 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                       onChange={(e) =>
                         onUpdateLegalBates({ ...legalBates, batesPrefix: e.target.value })
                       }
-                      placeholder="PIÈCE N°"
+                      placeholder={tx`PIÈCE N°`}
                       className="w-full rounded-xl border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-white"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">
-                      Numéro de départ
+                      {tx`Numéro de départ`}
                     </label>
-                    <input
+                    <input aria-label={tx`Numéro de départ`}
                       type="number"
                       min={1}
                       value={legalBates.batesStartNumber}
@@ -1170,9 +1176,9 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">
-                      Nombre de chiffres (Zéros)
+                      {tx`Nombre de chiffres (Zéros)`}
                     </label>
-                    <input
+                    <input aria-label={tx`Nombre de chiffres (Zéros)`}
                       type="number"
                       min={1}
                       max={8}
@@ -1194,13 +1200,13 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="text-sm font-bold text-white">
-                      En-tête & Pied de Page Personnalisables
+                      {tx`En-tête & Pied de Page Personnalisables`}
                     </h3>
                     <p className="text-[11px] text-slate-400">
-                      Variables dynamiques disponibles : <code>{'{page}'}</code>, <code>{'{total}'}</code>, <code>{'{date}'}</code>, <code>{'{title}'}</code>, <code>{'{bates}'}</code>
+                      {tx`Variables disponibles :`}{' '}<code>{'{page}'}</code>, <code>{'{total}'}</code>, <code>{'{date}'}</code>, <code>{'{title}'}</code>, <code>{'{bates}'}</code>
                     </p>
                   </div>
-                  <input
+                  <input aria-label={tx`En-tête & Pied de Page Personnalisables`}
                     type="checkbox"
                     checked={legalBates.enabled}
                     onChange={(e) =>
@@ -1211,7 +1217,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                 </div>
 
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--k-accent)]">
-                  En-tête de page (Haut)
+                  {tx`En-tête de page (Haut)`}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <input
@@ -1220,7 +1226,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                     onChange={(e) =>
                       onUpdateLegalBates({ ...legalBates, headerLeft: e.target.value })
                     }
-                    placeholder="Haut Gauche (ex: {title})"
+                    placeholder={tx`Haut Gauche (ex: {title})`}
                     className="rounded-xl border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-white"
                   />
                   <input
@@ -1229,7 +1235,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                     onChange={(e) =>
                       onUpdateLegalBates({ ...legalBates, headerCenter: e.target.value })
                     }
-                    placeholder="Haut Centre (ex: CONFIDENTIEL)"
+                    placeholder={tx`Haut Centre (ex: CONFIDENTIEL)`}
                     className="rounded-xl border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-white"
                   />
                   <input
@@ -1238,13 +1244,13 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                     onChange={(e) =>
                       onUpdateLegalBates({ ...legalBates, headerRight: e.target.value })
                     }
-                    placeholder="Haut Droite (ex: {date})"
+                    placeholder={tx`Haut Droite (ex: {date})`}
                     className="rounded-xl border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-white"
                   />
                 </div>
 
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--k-accent)] pt-1">
-                  Pied de page (Bas)
+                  {tx`Pied de page (Bas)`}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <input
@@ -1253,7 +1259,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                     onChange={(e) =>
                       onUpdateLegalBates({ ...legalBates, footerLeft: e.target.value })
                     }
-                    placeholder="Bas Gauche (ex: Dossier Kaona)"
+                    placeholder={tx`Bas Gauche (ex: Dossier {brandName})`}
                     className="rounded-xl border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-white"
                   />
                   <input
@@ -1262,7 +1268,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                     onChange={(e) =>
                       onUpdateLegalBates({ ...legalBates, footerCenter: e.target.value })
                     }
-                    placeholder="Bas Centre (ex: {bates})"
+                    placeholder={tx`Bas Centre (ex: {bates})`}
                     className="rounded-xl border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-white"
                   />
                   <input
@@ -1271,7 +1277,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                     onChange={(e) =>
                       onUpdateLegalBates({ ...legalBates, footerRight: e.target.value })
                     }
-                    placeholder="Bas Droite (ex: Page {page}/{total})"
+                    placeholder={tx`Bas Droite (ex: Page {page}/{total})`}
                     className="rounded-xl border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-white"
                   />
                 </div>
@@ -1289,12 +1295,12 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                       }
                       className="h-4 w-4 accent-[var(--k-accent)]"
                     />
-                    Tracer un filet fin de séparation en haut et en bas
+                    {tx`Tracer un filet fin de séparation en haut et en bas`}
                   </label>
 
                   <div className="flex items-center gap-2">
-                    <span className="text-xs text-slate-400">Couleur :</span>
-                    <input
+                    <span className="text-xs text-slate-400">{tx`Couleur :`}</span>
+                    <input aria-label={tx`Couleur :`}
                       type="color"
                       value={legalBates.color}
                       onChange={(e) =>
@@ -1317,13 +1323,13 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
                   className="k-btn k-btn--primary py-2.5 px-5 text-xs font-semibold"
                 >
                   <Download className="h-4 w-4" />
-                  Appliquer & Exporter le PDF Juridique
+                  {tx`Appliquer & Exporter le PDF Juridique`}
                 </button>
               </div>
             </div>
           )}
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

@@ -1,4 +1,4 @@
-"""Builds the Google Play feature graphic (1024 x 500) for Kaona Files.
+"""Builds the Google Play feature graphic (1024 x 500) for Kaolu Files.
 
 Minimal layout in the app icon's palette: olive background that deepens away from a white orb,
 the name and one line of features.
@@ -32,7 +32,7 @@ def inter(size, weight):
     return f
 
 
-# Wordmark like the Kaona Player header: "Kaona" heavy, the product name light
+# Wordmark like the Kaolu Player header: "Kaolu" heavy, the product name light
 kaona_font = inter(54 * S, 800)
 files_font = inter(54 * S, 300)
 line_font = inter(15 * S, 400)
@@ -40,7 +40,7 @@ FEATURES = 'READ  ·  EDIT  ·  SIGN  ·  COMPRESS'
 TRACKING = 1.6 * S
 
 probe = ImageDraw.Draw(Image.new('RGB', (1, 1)))
-kaona_w = probe.textlength('Kaona', font=kaona_font)
+kaona_w = probe.textlength('Kaolu', font=kaona_font)
 space_w = probe.textlength(' ', font=files_font) * 0.9
 files_w = probe.textlength('Files', font=files_font)
 title_w = kaona_w + space_w + files_w
@@ -67,13 +67,13 @@ img = Image.fromarray(np.clip(px, 0, 255).astype(np.uint8), 'RGB')
 d = ImageDraw.Draw(img)
 
 # Title block, vertically centred on the orb
-tb = d.textbbox((0, 0), 'Kaona', font=kaona_font)
+tb = d.textbbox((0, 0), 'Kaolu', font=kaona_font)
 title_h = tb[3] - tb[1]
 line_gap = 26 * S
 block_h = title_h + line_gap + 15 * S
 top = H // 2 - block_h // 2
 ink = (250, 249, 242)
-d.text((TEXT_X, top - tb[1]), 'Kaona', font=kaona_font, fill=ink)
+d.text((TEXT_X, top - tb[1]), 'Kaolu', font=kaona_font, fill=ink)
 d.text((TEXT_X + kaona_w + space_w, top - tb[1]), 'Files', font=files_font, fill=ink)
 
 cx = TEXT_X + 3 * S

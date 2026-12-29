@@ -12,6 +12,10 @@ final class KaonaBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(KaonaMediaCompressorPlugin())
         bridge?.registerPluginInstance(KaonaDocumentScannerPlugin())
         bridge?.registerPluginInstance(KaonaFolderAccessPlugin())
+        bridge?.registerPluginInstance(KaonaTabBarPlugin())
+        bridge?.registerPluginInstance(KaonaOfficePlugin())
+        bridge?.registerPluginInstance(KaonaPrintPlugin())
+        bridge?.registerPluginInstance(KaonaFileOutputPlugin())
     }
 
     override func viewDidLoad() {
@@ -33,6 +37,10 @@ final class KaonaBridgeViewController: CAPBridgeViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         pushNativeSafeAreaInsets()
+        // The native tab bar places itself from the host's size and safe area
+        if #available(iOS 26.0, *) {
+            view.subviews.filter { $0 is KaonaGlassTabBar }.forEach { $0.setNeedsLayout() }
+        }
     }
 
     func pushNativeSafeAreaInsets() {

@@ -1,5 +1,5 @@
 /**
- * 100% Offline Local Tesseract Configuration for Kaona Files.
+ * 100% Offline Local Tesseract Configuration for Kaolu Files.
  * Avoids any runtime network calls to jsDelivr CDN and complies strictly
  * with Chrome Web Store MV3 CSP and desktop privacy guarantees.
  */

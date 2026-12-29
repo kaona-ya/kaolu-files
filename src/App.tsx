@@ -1,3 +1,4 @@
+import { APP_NAME, APP_NAME_CAPS, APP_WORD, BRAND_NAME, BRAND_SLUG } from './config/brand.ts';
 import { afterStartup, UPDATE_CHECK_AFTER_MS } from './utils/afterStartup';
 import { SERVICES } from './config/services';
 import { extractPastedFiles } from './utils/targetSize';
@@ -5,7 +6,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import JSZip from 'jszip';
 import {
   confirmWork,
-  placePill, playKaonaSound, setupKaonaSoundListeners, showKaonaToast } from './utils/kaonaKit';
+  placePill, playKaonaFilesSound, playKaonaSound, setupKaonaSoundListeners, showKaonaToast } from './utils/kaonaKit';
 import {
   PenTool,
   Type,
@@ -108,6 +109,10 @@ import {
   House,
   PanelLeft,
   Files as FilesIcon,
+  Share as ShareIcon,
+  FolderInput,
+  Star as StarIcon,
+  CircleCheck,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import {
@@ -197,7 +202,6 @@ import {
 import {
   applyFilledFormFieldsToSourceDoc,
   applyLegalHeaderFooterAndBatesToPdfBytes,
-  computeSha256Hex,
   extractBookmarksAndTocFromWorkspace,
   renderCryptoSealCartoucheDataUrl,
   sealPdfWithCryptographicProof,
@@ -206,7 +210,23 @@ import {
 } from './utils/pdfEnterpriseTools';
 import { renderLetteredSignature, renderStampBadge } from './utils/signatureRenderer';
 import { hasNativeMediaTools, isPdfPasswordProtectionAvailable } from './utils/platformFeatures';
-import { MobileTabBar, MOBILE_TAB_BAR_CLEARANCE, type MobileHomeTab } from './components/mobile/MobileTabBar';
+import {
+  MobileTabBar,
+  MOBILE_TAB_BAR_CLEARANCE,
+  type MobileBarAction,
+  type MobileHomeTab,
+} from './components/mobile/MobileTabBar';
+import { GlassCapsule, MobileBrandHeader, MobileTitleHeader } from './components/mobile/MobileHeader';
+import {
+  LibraryDeleteSheet,
+  LibraryMoveSheet,
+  type LibraryMoveTarget,
+} from './components/mobile/LibrarySelectionSheets';
+import { mobileString } from './i18n/mobileStrings';
+import { nativeTabBar } from './utils/nativeTabBar';
+import { canShareFiles, saveFile, shareFiles } from './utils/fileOutput';
+import { installEdgeSwipeBack, useBackHandler } from './utils/edgeSwipeBack';
+import { nextFavoriteState, shareFileName } from './utils/librarySelection';
 import { MobileExploreView } from './components/mobile/MobileExploreView';
 import { MobileToolsView } from './components/mobile/MobileToolsView';
 import { PageThumbnail } from './components/PageThumbnail';
@@ -226,6 +246,7 @@ import { setCatalog as setShortcutCatalog } from './core/userShortcuts';
 import { DocDetailsPanel } from './components/shell/DocDetailsPanel';
 import { ShellNavItem, ShellNavGroup } from './components/shell/ShellNav';
 import { shellString } from './i18n/shellStrings';
+import { leaveString, unsavedQuitQuestion, unsavedTabQuestion } from './i18n/leaveStrings';
 import { LibraryExplorer } from './components/LibraryExplorer';
 import { libraryString } from './i18n/libraryStrings';
 import { diskString } from './i18n/diskStrings';
@@ -243,6 +264,33 @@ import type { EnterpriseTab } from './components/EnterpriseSuiteModal';
 import type { SmartStudioTab } from './components/SmartStudioModal';
 import type { CommandPaletteAction } from './components/CommandPaletteModal';
 import type { PendingEncryptedPdfRequest } from './components/PasswordPromptModal';
+import { refusalText, setZoneLocator } from './utils/failureText';
+import { lostFeatures, type PdfSaveLoss } from './utils/pdfSaveLosses';
+import { hasRedactions, otherFileName, redactedFileName } from './utils/redactedSave';
+import { contentHashOf } from './utils/fileHash';
+import { detachFrom, openTabOn, tabFileAfterWrite } from './utils/tabFile';
+import { DOCUMENT_SETTINGS, savesInPlace } from './utils/savedDocument';
+import { assertExportPassword, assertImageExport, withExportPassword } from './utils/exportPassword';
+import { isRedactedCopy, pageKey, rememberWritten, rewriteRisk, type WrittenFile } from './utils/writtenZones';
+import { rememberCoveredText } from './utils/coveredMemory';
+import { anchorRedactions, changePages, copyAnnotation, replacePage } from './utils/pagePlacement';
+import { touchedByRedaction, workspaceHasRedactions } from './utils/redactionGeometry';
+import { redactionsKey } from './utils/redactedPages';
+import { safeRedactionReport } from './utils/redactionReport';
+import {
+  forgetTypedValues,
+  rememberTypedValue,
+  restoreTypedValues,
+  shownValuesByDoc,
+  showTypedValues,
+  typedValuesOf,
+  withTypedValues,
+} from './utils/typedFormValues';
+import { passwordQueue } from './utils/openQueue';
+import { afterRender, assertMarkdownRendered, editMarkdown } from './utils/markdownEdit';
+import { safetyString, visibleElsewhereNotice } from './i18n/safetyStrings';
+import { noticeString } from './i18n/noticeStrings';
+import { documentFileBase, shortFileName } from './utils/documentFileName';
 
 // ─── LAZY LOADED MODALS (Loaded on-demand to optimize bundle size & memory) ───
 const SignatureModal = React.lazy(() =>
@@ -341,6 +389,7 @@ import {
 } from './utils/pdfPadesSigner';
 import {
   computeLibraryEntryId,
+  replaceLibraryEntryWithRedacted,
   extractDocumentSearchIndex,
   findVisualLibraryEntry,
   generateCoverThumbnailDataUrl,
@@ -348,6 +397,8 @@ import {
   loadAllVisualLibraryEntries,
   loadOfflineBytesFromLibrary,
   removeVisualLibraryEntry,
+  removeVisualLibraryEntries,
+  updateLibraryEntriesMetadata,
   updateLibraryEntryMetadata,
   updateLibraryReadingProgress,
   upsertVisualLibraryEntry,
@@ -379,13 +430,26 @@ import {
   loadWorkspaceSessionFromIndexedDb,
   saveWorkspaceSessionToIndexedDb,
   type PersistedWorkspaceSession,
+  type WrittenCopy,
 } from './utils/sessionPersistence';
+import { fileFingerprint } from './utils/fileFingerprint';
+import { sealUi } from './i18n/sealStrings';
 import type { GeneratedTemplateResult } from './utils/templateLibraryEngine';
 import type { LocalAuditFinding } from './utils/pdfLocalAuditEngine';
 import { useI18n } from './i18n/I18nContext';
 import { getLanguageMeta, SUPPORTED_LANGUAGES } from './i18n/translations';
 import { KaonaSelect } from './components/KaonaSelect';
 import { compareVersions } from './utils/releaseNotes';
+import { tx } from './i18n/phrases';
+import { DialogOverlay } from './components/DialogOverlay';
+import { QuestionHost } from './components/QuestionHost';
+import { layerName } from './i18n/layerStrings';
+import { plainFact } from './i18n/plainFactStrings';
+import { mentionString } from './i18n/mentionStrings';
+import { questionString } from './i18n/questionStrings';
+import { askQuestion, isQuestionOpen } from './utils/askQuestion';
+import { shortcutLabel } from './utils/shortcutLabel';
+import { measuredTextBox } from './utils/textBox';
 
 const VAULT_STORAGE_KEY = 'kaona_pdf_signature_vault_v1';
 const SETTINGS_STORAGE_KEY = 'kaona_pdf_settings_v2';
@@ -498,7 +562,7 @@ export default function App() {
     [language]
   );
 
-  // Kaona Visual Theme & Smooth Appearance state (default: solid background, zero banding)
+  // Kaolu Visual Theme & Smooth Appearance state (default: solid background, zero banding)
   const [theme, setTheme] = useState<KaonaThemeId>('glass');
   const [appearancePrefs, setAppearancePrefs] = useState<AppearancePreferences>(
     DEFAULT_APPEARANCE_PREFS
@@ -535,6 +599,8 @@ export default function App() {
   const [pages, setPages] = useState<PageDescriptor[]>([]);
   const [activePageIndex, setActivePageIndex] = useState<number>(0);
   const [annotations, setAnnotations] = useState<PageAnnotation[]>([]);
+  /** Change à chaque saisie dans un formulaire. */
+  const [typedCount, setTypedCount] = useState(0);
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
 
   // Undo / Redo stacks
@@ -600,8 +666,8 @@ export default function App() {
   const [scanBannerDismissedForTab, setScanBannerDismissedForTab] = useState<
     Record<string, boolean>
   >({});
-  const [pendingEncryptedPdf, setPendingEncryptedPdf] =
-    useState<PendingEncryptedPdfRequest | null>(null);
+  const [pendingEncryptedPdfs, setPendingEncryptedPdfs] = useState<PendingEncryptedPdfRequest[]>([]);
+  const pendingEncryptedPdf = pendingEncryptedPdfs[0] ?? null;
 
   // v2.2.0 Anti-Cockpit Decluttering, Collapsible Sidebars, 2-Page Book Spread, Zen Mode & Context Menu
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState<boolean>(() =>
@@ -641,6 +707,20 @@ export default function App() {
   );
   // The phone tab bar and its tabs only while no document is open (the reader dock takes over then)
   const mobileTabsShown = isMobileViewport && pages.length === 0;
+  // Phone library: multiple selection (null when not selecting) and its sheets
+  const [librarySelection, setLibrarySelection] = useState<Set<string> | null>(null);
+  const [librarySheet, setLibrarySheet] = useState<'move' | 'delete' | null>(null);
+  const [mobileTabLayer, setMobileTabLayer] = useState<HTMLDivElement | null>(null);
+  // Phone tabs share one scroller: each tab starts at the top, and the held header shows its glass
+  // once the page has scrolled under it
+  const mobileScrollRef = useRef<HTMLDivElement | null>(null);
+  const [mobileScrolled, setMobileScrolled] = useState(false);
+  useEffect(() => {
+    setLibrarySelection(null);
+    setLibrarySheet(null);
+    if (mobileScrollRef.current) mobileScrollRef.current.scrollTop = 0;
+    setMobileScrolled(false);
+  }, [mobileHomeTab, mobileTabsShown]);
   const touchSwipeStartRef = useRef<{
     x: number;
     y: number;
@@ -652,6 +732,12 @@ export default function App() {
   const [mobileSheet, setMobileSheet] = useState<
     'read' | 'annotate' | 'sign' | 'tools' | null
   >(null);
+  // Swipe back from the screen edge on the phone: selection mode, its sheets and the reader's sheets
+  // register here, the explorer and the modals on their own
+  useEffect(() => (isMobileViewport ? installEdgeSwipeBack() : undefined), [isMobileViewport]);
+  useBackHandler(Boolean(librarySelection), () => setLibrarySelection(null));
+  useBackHandler(Boolean(librarySheet), () => setLibrarySheet(null));
+  useBackHandler(Boolean(mobileSheet), () => setMobileSheet(null));
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -664,6 +750,12 @@ export default function App() {
   // Desktop File Lifecycle, Dirty Tracking, Unsaved Guard & Session Recovery
   const [activeOriginFilePath, setActiveOriginFilePath] = useState<string | undefined>(undefined);
   const [activeTabIsDirty, setActiveTabIsDirty] = useState<boolean>(false);
+  // Par onglet : ce que son fichier a de caviardé, pour ne pas le découvrir en le réécrivant.
+  const writtenFilesRef = useRef(new Map<string, WrittenFile>());
+  // Par onglet : la copie caviardée écrite en dernier, que la session garde à la place du document ouvert.
+  const writtenCopiesRef = useRef(new Map<string, WrittenCopy>());
+  const [writtenCount, setWrittenCount] = useState(0);
+  const [questionOpen, setQuestionOpen] = useState(false);
   const [unsavedPrompt, setUnsavedPrompt] = useState<
     | { kind: 'close-tab'; tabId: string; title: string }
     | { kind: 'close-window'; dirtyCount: number; quit?: boolean }
@@ -674,7 +766,6 @@ export default function App() {
   );
   const lastHoverNormRef = useRef<{ x: number; y: number }>({ x: 0.48, y: 0.48 });
   const copiedAnnotationRef = useRef<{ ann: PageAnnotation; copiedAt: number } | null>(null);
-  const inlineFormCommitTimerRef = useRef<number | null>(null);
 
   // Multi-Tab Workspace State
   const [activeStudioModule, setActiveStudioModule] = useState<string>('develop');
@@ -821,16 +912,26 @@ export default function App() {
   const [formFields, setFormFields] = useState<PdfFormFieldItem[]>([]);
 
   // Cryptographic Sealing & Audit Proof Certificate Config
-  const [cryptoSeal, setCryptoSeal] = useState<CryptoSealConfig>({
+  const [sealSettings, setSealSettings] = useState<Omit<CryptoSealConfig, 'reason'> & { reason: string | null }>({
     enabled: false,
     signerFullName: '',
     signerEmail: '',
     signerOrganization: '',
-    reason: 'Lu et approuvé — Document signé et scellé cryptographiquement',
-    location: 'France',
+    reason: null,
+    location: '',
     appendAuditCertificatePage: true,
     placeVisualSealBadgeOnLastPage: true,
   });
+  // The suggested wording follows the interface language until the user writes their own
+  const sealReason = mentionString(language, 'approved');
+  const cryptoSeal = useMemo<CryptoSealConfig>(
+    () => ({ ...sealSettings, reason: sealSettings.reason ?? sealReason }),
+    [sealSettings, sealReason]
+  );
+  const setCryptoSeal = useCallback(
+    (next: CryptoSealConfig) => setSealSettings({ ...next, reason: next.reason === sealReason ? null : next.reason }),
+    [sealReason]
+  );
 
   // Optional Customizable Legal Header / Footer & Bates Numbering
   const [legalBates, setLegalBates] = useState<LegalHeaderFooterConfig>({
@@ -838,7 +939,7 @@ export default function App() {
     headerLeft: '{title}',
     headerCenter: 'CONFIDENTIEL',
     headerRight: '{date}',
-    footerLeft: 'Certifié Kaona Files',
+    footerLeft: `Certifié ${APP_NAME}`,
     footerCenter: '{bates}',
     footerRight: 'Page {page} sur {total}',
     batesEnabled: false,
@@ -912,6 +1013,8 @@ export default function App() {
   const [activeBrowserSourceUrl, setActiveBrowserSourceUrl] = useState<string | null>(null);
   const [browserSourceMenuOpen, setBrowserSourceMenuOpen] = useState<boolean>(false);
   const [extensionLoadingUrl, setExtensionLoadingUrl] = useState<string | null>(null);
+  const languageRef = useRef(language);
+  languageRef.current = language;
   const [extensionLoadError, setExtensionLoadError] = useState<FetchedExtensionError | null>(null);
   const [isHandoffToDesktopBusy, setIsHandoffToDesktopBusy] = useState<boolean>(false);
   const lastLoadedExtensionUrlRef = useRef<string>('');
@@ -919,7 +1022,7 @@ export default function App() {
   // Watermark & Metadata
   const [watermark, setWatermark] = useState<WatermarkConfig>({
     enabled: false,
-    text: 'CONFIDENTIEL — KAONA FILES',
+    text: `CONFIDENTIEL — ${APP_NAME_CAPS}`,
     opacity: 0.18,
     fontSize: 48,
     color: '#64748b',
@@ -928,12 +1031,12 @@ export default function App() {
   });
 
   const [metadata, setMetadata] = useState<DocumentMetadata>({
-    title: 'Document Signé Kaona',
+    title: noticeString(language, 'signedDocument'),
     author: '',
     subject: '',
-    keywords: 'Kaona Files, Signé',
-    creator: 'Kaona Files',
-    producer: 'Kaona Files Engine',
+    keywords: `${APP_NAME}, ${noticeString(language, 'signedKeyword')}`,
+    creator: APP_NAME,
+    producer: `${APP_NAME} Engine`,
   });
 
   // External file Drag & Drop overlay state
@@ -980,14 +1083,37 @@ export default function App() {
         ? 'done'
         : 'notify';
     showKaonaToast({
-      title: 'Kaona Files',
+      title: APP_NAME,
       text: msg,
       timeout: 3600,
       sound,
     });
   }, []);
 
-  // Apply Kaona appearance tokens (solid or TPDF-dithered ambient backdrop, custom colors, surface blur)
+  /** Message d'échec d'une écriture : un PDF protégé dit pourquoi rien n'a été écrit. */
+  const failureText = useCallback(
+    (err: unknown, fallback: string) =>
+      refusalText(err, language) ?? fallback,
+    [language]
+  );
+  const protectedNotice = useCallback(
+    (docs: LoadedSourceDoc[]) => {
+      const doc = docs.find((d) => d.isProtected);
+      return doc ? safetyString(language, 'protectedOpen', { name: doc.name }) : null;
+    },
+    [language]
+  );
+  // Les exports sans « catch » : le refus doit quand même se voir.
+  useEffect(() => {
+    const onRejection = (e: PromiseRejectionEvent) => {
+      const text = refusalText(e.reason, language);
+      if (text) showToast(text);
+    };
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => window.removeEventListener('unhandledrejection', onRejection);
+  }, [language, showToast]);
+
+  // Apply Kaolu appearance tokens (solid or TPDF-dithered ambient backdrop, custom colors, surface blur)
   useEffect(() => {
     const tokens = applyAppearanceToDocument(theme, appearancePrefs);
     if (appearancePrefs.backgroundMode === 'solid') {
@@ -1077,7 +1203,7 @@ export default function App() {
             res = { ...res, error: res.message || 'offline' };
           }
         } else {
-          // Browser fallback against Kaona Update API
+          // Browser fallback against Kaolu Update API
           if (!SERVICES.api) throw new Error('service not configured');
           const r = await fetch(
             `${SERVICES.api}/v1/updates/pdf/windows/x86_64/${encodeURIComponent(appVersion)}`
@@ -1138,14 +1264,14 @@ export default function App() {
         version: updateCheckResult.version,
       });
       if (!res.ok) {
-        showToast(`Update error: ${res.error || 'Failed'}`);
+        showToast(res.error ? noticeString(language, 'updateError', { reason: res.error }) : noticeString(language, 'updateErrorUnknown'));
         setIsInstallingUpdate(false);
       }
     } catch {
-      showToast('Error downloading update');
+      showToast(noticeString(language, 'downloadError'));
       setIsInstallingUpdate(false);
     }
-  }, [updateCheckResult, showToast]);
+  }, [updateCheckResult, showToast, language]);
 
   // Load saved app & export settings
   useEffect(() => {
@@ -1273,6 +1399,36 @@ export default function App() {
     setRedoStack([]);
   }, [pages, annotations, activePageIndex]);
 
+  // Le dernier état connu : un geste qui attend un calcul part toujours de lui.
+  const shownRef = useRef({ pages, annotations });
+  shownRef.current = { pages, annotations };
+
+  /** Change l'affichage des pages : zones et annotations suivent. */
+  const changeShownPages = useCallback(
+    (change: (page: PageDescriptor, index: number) => PageDescriptor) => {
+      pushUndo();
+      const next = changePages(shownRef.current, change);
+      shownRef.current = next;
+      setPages(next.pages);
+      setAnnotations(next.annotations);
+    },
+    [pushUndo]
+  );
+
+  // Chaque zone posée ou déplacée est rattachée à l'endroit de la page qu'elle couvre.
+  useEffect(() => {
+    const anchored = anchorRedactions(annotations, pages);
+    if (anchored !== annotations) {
+      setAnnotations(anchored);
+      return;
+    }
+    // Le relevé attend la fin du geste : une zone que l'on étire change à chaque mouvement.
+    const timer = window.setTimeout(() => {
+      rememberCoveredText({ sourceDocs, pages, annotations }).catch(() => {});
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [annotations, pages, sourceDocs]);
+
   const handleUndo = useCallback(() => {
     if (undoStack.length === 0) return;
     const last = undoStack[undoStack.length - 1];
@@ -1289,7 +1445,7 @@ export default function App() {
     setAnnotations(last.annotations);
     setActivePageIndex(Math.min(last.activePageIndex, Math.max(0, last.pages.length - 1)));
     setSelectedAnnotationId(null);
-    showToast('Action annulée');
+    showToast(tx`Action annulée`);
   }, [undoStack, pages, annotations, activePageIndex, showToast]);
 
   const handleRedo = useCallback(() => {
@@ -1308,7 +1464,7 @@ export default function App() {
     setAnnotations(next.annotations);
     setActivePageIndex(Math.min(next.activePageIndex, Math.max(0, next.pages.length - 1)));
     setSelectedAnnotationId(null);
-    showToast('Action rétablie');
+    showToast(tx`Action rétablie`);
   }, [redoStack, pages, annotations, activePageIndex, showToast]);
 
   // Load Signature Vault on startup
@@ -1317,7 +1473,13 @@ export default function App() {
     async function initVault() {
       let loaded: SignatureItem[] | null = null;
       if (window.kaonaDesktop) {
-        loaded = await window.kaonaDesktop.loadVault();
+        const stored = await window.kaonaDesktop.loadVault();
+        if (stored && !Array.isArray(stored)) {
+          // Ni reprise d'une ancienne copie, ni effacement : on ne touche à rien.
+          showToast(safetyString(language, 'vaultUnreadable', { path: stored.path }));
+          return;
+        }
+        loaded = stored;
       }
       if (!loaded || loaded.length === 0) {
         try {
@@ -1356,7 +1518,8 @@ export default function App() {
     setVault(nextVault);
     if (window.kaonaDesktop) {
       // Encrypted file only, no plaintext copy in localStorage
-      window.kaonaDesktop.saveVault(nextVault).catch(() => {});
+      const notSaved = () => showToast(safetyString(language, 'vaultNotSaved'));
+      window.kaonaDesktop.saveVault(nextVault).then((res) => { if (!res.ok) notSaved(); }, notSaved);
       return;
     }
     try {
@@ -1364,7 +1527,7 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, []);
+  }, [language, showToast]);
 
   const navigateToPage = useCallback(
     (targetIdx: number, smooth = true) => {
@@ -1390,6 +1553,60 @@ export default function App() {
     },
     [pages.length, continuousScrollMode]
   );
+
+  /** Page suivante ou précédente, demandée par l'utilisateur : avec le son de la page. */
+  const turnToPage = (targetIdx: number) => {
+    playKaonaFilesSound('page');
+    navigateToPage(targetIdx);
+  };
+
+  /** Amène l'occurrence au milieu de l'écran, quel que soit le mode de défilement. */
+  const showSearchMatch = useCallback(
+    (match: SearchMatchItem) => {
+      navigateToPage(match.pageIndex, false);
+      window.setTimeout(() => {
+        const view = mainViewportRef.current;
+        const page = pageContainerRefs.current.get(match.pageIndex);
+        if (!view || !page) return;
+        const pageBox = page.getBoundingClientRect();
+        const middle = pageBox.top + (match.y + match.height / 2) * pageBox.height;
+        const viewBox = view.getBoundingClientRect();
+        view.scrollTop += middle - (viewBox.top + viewBox.height / 2);
+      }, 60);
+    },
+    [navigateToPage]
+  );
+
+  /** Milieu, en hauteur, de la partie visible de la page active (0 à 1). */
+  const visibleMiddleOfActivePage = useCallback((): number | null => {
+    const view = mainViewportRef.current?.getBoundingClientRect();
+    const page = pageContainerRefs.current.get(activePageIndex)?.getBoundingClientRect();
+    if (!view || !page || page.height === 0) return null;
+    const top = Math.max(view.top, page.top);
+    const bottom = Math.min(view.bottom, page.bottom);
+    return bottom > top ? ((top + bottom) / 2 - page.top) / page.height : null;
+  }, [activePageIndex]);
+
+  /** Un refus dû à une zone caviardée amène à elle, la sélectionne, et rend ses numéros pour le message. */
+  useEffect(() => {
+    setZoneLocator((zoneId) => {
+      const zone = annotations.find((a) => a.id === zoneId);
+      const pageIndex = pages.findIndex((p) => p.id === zone?.pageId);
+      if (!zone || pageIndex < 0) return null;
+      navigateToPage(pageIndex, false);
+      setSelectedAnnotationId(zoneId);
+      window.setTimeout(() => {
+        const view = mainViewportRef.current;
+        const sheet = pageContainerRefs.current.get(pageIndex)?.getBoundingClientRect();
+        if (!view || !sheet) return;
+        const box = view.getBoundingClientRect();
+        view.scrollTop += sheet.top + (zone.y + zone.height / 2) * sheet.height - (box.top + box.height / 2);
+      }, 60);
+      const zones = annotations.filter((a) => a.type === 'redact' && !a.isTemporary && a.pageId === zone.pageId);
+      return { page: pageIndex + 1, zone: zones.indexOf(zone) + 1 };
+    });
+    return () => setZoneLocator(() => null);
+  }, [annotations, pages, navigateToPage]);
 
   const recordRecentDoc = useCallback((entry: Omit<RecentDocumentEntry, 'id' | 'lastOpenedAt'>) => {
     setRecentDocs((prev) => {
@@ -1426,12 +1643,12 @@ export default function App() {
     const sampleBytes = await generateSampleContractPdf();
     const { sourceDoc, pages: loadedPages, metadata: loadedMeta } = await inspectPdfBytes(
       sampleBytes,
-      'Contrat-Cadre-Kaona.pdf'
+      `Contrat-Cadre-${BRAND_NAME}.pdf`
     );
     const demoTabId = `tab_demo_${Date.now()}`;
     const newTab: WorkspaceTabItem = {
       id: demoTabId,
-      title: loadedMeta.title || 'Contrat-Cadre-Kaona.pdf',
+      title: loadedMeta.title || `Contrat-Cadre-${BRAND_NAME}.pdf`,
       sourceDocs: [sourceDoc],
       pages: loadedPages,
       annotations: [],
@@ -1439,7 +1656,7 @@ export default function App() {
       metadata: loadedMeta,
       watermark: {
         enabled: false,
-        text: 'CONFIDENTIEL — KAONA FILES',
+        text: `CONFIDENTIEL — ${APP_NAME_CAPS}`,
         opacity: 0.18,
         fontSize: 48,
         color: '#64748b',
@@ -1581,7 +1798,13 @@ export default function App() {
   // Debounced background session auto-save in IndexedDB whenever open tabs change
   useEffect(() => {
     if (tabs.length === 0) return;
+    // Une copie caviardée vient d'être écrite : la session du disque la prend tout de suite.
+    const fresh = tabs.flatMap((tb) => {
+      const copy = tb.isDirty ? undefined : writtenCopiesRef.current.get(tb.id);
+      return copy && !copy.stored ? [copy] : [];
+    });
     const timer = window.setTimeout(() => {
+      for (const copy of fresh) copy.stored = true;
       saveWorkspaceSessionToIndexedDb({
         activeTabId,
         savedAt: Date.now(),
@@ -1599,11 +1822,14 @@ export default function App() {
           customBookmarks: tb.customBookmarks || [],
           originFilePath: tb.originFilePath,
           isDirty: tb.isDirty,
+          writtenFile: writtenFilesRef.current.get(tb.id),
+          writtenCopy: writtenCopiesRef.current.get(tb.id),
+          typedValues: typedValuesOf(tb.sourceDocs),
         })),
       }).catch(() => {});
-    }, 1800);
+    }, fresh.length > 0 ? 0 : 1800);
     return () => window.clearTimeout(timer);
-  }, [tabs, activeTabId]);
+  }, [tabs, activeTabId, typedCount, writtenCount]);
 
   const resumableSessionInfo = useMemo(() => {
     if (!savedSessionPayload || savedSessionPayload.tabs.length === 0 || tabs.length > 0) {
@@ -1620,6 +1846,11 @@ export default function App() {
   const handleResumeSavedSession = useCallback(() => {
     if (!savedSessionPayload || savedSessionPayload.tabs.length === 0) return;
     clearPdfjsCache();
+    for (const tb of savedSessionPayload.tabs) {
+      restoreTypedValues(tb.typedValues);
+      if (tb.writtenFile) writtenFilesRef.current.set(tb.id, tb.writtenFile);
+    }
+    setTypedCount((n) => n + 1);
     const restoredTabs: WorkspaceTabItem[] = savedSessionPayload.tabs.map((tb) => ({
       ...tb,
       undoStack: [],
@@ -1647,9 +1878,7 @@ export default function App() {
     }
     setSavedSessionPayload(null);
     showToast(
-      language === 'fr'
-        ? `Session restaurée (${restoredTabs.length} onglet${restoredTabs.length > 1 ? 's' : ''})`
-        : `Session restored (${restoredTabs.length} tab${restoredTabs.length > 1 ? 's' : ''})`
+      noticeString(language, restoredTabs.length === 1 ? 'sessionRestoredOne' : 'sessionRestoredMany', { count: restoredTabs.length })
     );
   }, [savedSessionPayload, language, showToast]);
 
@@ -1740,9 +1969,7 @@ export default function App() {
       setSourceDocs(updatedDocs);
       setScannedPageIndices([]);
       showToast(
-        language === 'fr'
-          ? `OCR terminé : ${wordsCount.toLocaleString()} mots vectoriels injectés sur ${pagesCount} page${pagesCount > 1 ? 's' : ''} (Ctrl+F actif)`
-          : `OCR complete: ${wordsCount.toLocaleString()} searchable words injected across ${pagesCount} page${pagesCount > 1 ? 's' : ''}`
+        noticeString(language, 'ocrDone', { words: wordsCount.toLocaleString(), pages: pagesCount, shortcut: shortcutLabel('Ctrl+F') })
       );
     },
     [pushUndo, showToast, language]
@@ -1764,11 +1991,9 @@ export default function App() {
         const primaryDoc = sourceDocs[0];
         const { verification, formFields: detectedFields } =
           await verifyPdfDigitalSignaturesAndForms(primaryDoc.bytes, primaryDoc.id);
-        const toc = await extractBookmarksAndTocFromWorkspace(sourceDocs, pages);
         if (mounted) {
           setSignatureVerification(verification);
-          setFormFields(detectedFields);
-          setBookmarks([...toc, ...customBookmarks]);
+          setFormFields(showTypedValues(detectedFields));
         }
       } catch {
         // ignore
@@ -1778,7 +2003,25 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [sourceDocs, pages.length, customBookmarks]);
+  }, [sourceDocs, pages.length]);
+
+  // Sommaire déduit du texte affiché ; relu quand une zone caviardée cesse de bouger.
+  const workspaceRedactions = redactionsKey(annotations);
+  useEffect(() => {
+    if (sourceDocs.length === 0 || pages.length === 0) return;
+    let mounted = true;
+    const timer = window.setTimeout(() => {
+      extractBookmarksAndTocFromWorkspace(sourceDocs, pages, annotations)
+        .then((toc) => {
+          if (mounted) setBookmarks([...toc, ...customBookmarks]);
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      mounted = false;
+      window.clearTimeout(timer);
+    };
+  }, [sourceDocs, pages.length, customBookmarks, workspaceRedactions]);
 
   const handleSwitchTab = useCallback(
     (targetTabId: string) => {
@@ -1808,9 +2051,14 @@ export default function App() {
     },
     [activeTabId, tabs]
   );
+  // Les onglets du moment, pour une ouverture qui attend une lecture.
+  const openTabsRef = useRef({ tabs, handleSwitchTab, navigateToPage });
+  openTabsRef.current = { tabs, handleSwitchTab, navigateToPage };
 
   const forceCloseTab = useCallback(
     (tabId: string) => {
+      writtenFilesRef.current.delete(tabId);
+      writtenCopiesRef.current.delete(tabId);
       if (tabs.length <= 1) {
         clearPdfjsCache();
         clearWorkspaceSessionInIndexedDb().catch(() => {});
@@ -1897,30 +2145,32 @@ export default function App() {
     window.kaonaDesktop?.closeWindow();
   }, [tabs, activeTabId, activeTabIsDirty]);
 
-  // Tray / menu bar "Quit": the same unsaved-documents check as closing the window, then quit
-  // (closing may only hide the window when "Closing keeps it in the background" is on).
-  const handleTrayQuitRequest = useCallback(() => {
+  // Closing or quitting asked from outside the page (Alt+F4, taskbar, Cmd+Q, tray): the same
+  // unsaved-documents check as the page's own close button. A question already open stays in front.
+  const handleOutsideCloseRequest = useCallback((quit: boolean) => {
     const dirtyTabs = tabs.filter((tb) =>
       tb.id === activeTabId ? activeTabIsDirty : Boolean(tb.isDirty)
     );
     if (dirtyTabs.length > 0) {
       void window.kaonaDesktop?.showWindow?.();
-      setUnsavedPrompt({ kind: 'close-window', dirtyCount: dirtyTabs.length, quit: true });
+      if (!isQuestionOpen()) setUnsavedPrompt({ kind: 'close-window', dirtyCount: dirtyTabs.length, quit });
       return;
     }
-    void window.kaonaDesktop?.quitApp?.();
+    if (quit) void window.kaonaDesktop?.quitApp?.();
+    else void window.kaonaDesktop?.closeWindow();
   }, [tabs, activeTabId, activeTabIsDirty]);
 
   useEffect(() => {
-    const off = window.kaonaDesktop?.onRequestQuit?.(handleTrayQuitRequest);
+    const off = window.kaonaDesktop?.onRequestClose?.(handleOutsideCloseRequest);
     return () => off?.();
-  }, [handleTrayQuitRequest]);
+  }, [handleOutsideCloseRequest]);
 
   // Browser / OS close guard when unsaved changes exist (IndexedDB auto-recovery also backs up the tabs)
   useEffect(() => {
     const hasAnyDirty = tabs.some((tb) =>
       tb.id === activeTabId ? activeTabIsDirty : Boolean(tb.isDirty)
     );
+    void window.kaonaDesktop?.setUnsaved?.(hasAnyDirty);
     if (!hasAnyDirty || window.kaonaDesktop) return;
     const onBeforeUnload = (ev: BeforeUnloadEvent) => {
       ev.preventDefault();
@@ -1932,7 +2182,7 @@ export default function App() {
 
   const handleCreateBlankTab = useCallback(async () => {
     const blankBytes = await createBlankPagePdfBytes('portrait');
-    const title = `Document Vierge ${tabs.length + 1}`;
+    const title = tx`Document Vierge ${tabs.length + 1}`;
     const { sourceDoc, pages: blankPages, metadata: blankMeta } = await inspectPdfBytes(
       blankBytes,
       `${title}.pdf`
@@ -1968,7 +2218,7 @@ export default function App() {
     setActiveOriginFilePath(undefined);
     setActiveTabIsDirty(false);
     setSelectedAnnotationId(null);
-    showToast(`Nouvel onglet « ${title} » créé`);
+    showToast(tx`Nouvel onglet « ${title} » créé`);
   }, [tabs.length, watermark, showToast]);
 
   const handleOpenGeneratedPdfInNewTab = useCallback(
@@ -1978,6 +2228,8 @@ export default function App() {
         pdfBytes,
         `${cleanTitle}.pdf`
       );
+      // Un PDF fait à partir d'un document ouvert avec un mot de passe suit la même règle que lui.
+      if (sourceDocs.some((doc) => doc.openedWithPassword)) sourceDoc.openedWithPassword = true;
       const newId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const newTab: WorkspaceTabItem = {
         id: newId,
@@ -2009,9 +2261,9 @@ export default function App() {
       setActiveOriginFilePath(undefined);
       setActiveTabIsDirty(true);
       setSelectedAnnotationId(null);
-      showToast(`« ${cleanTitle} » ouvert dans un nouvel onglet`);
+      showToast(tx`« ${cleanTitle} » ouvert dans un nouvel onglet`);
     },
-    [watermark, showToast]
+    [sourceDocs, watermark, showToast]
   );
 
   const handleOpenGeneratedTemplate = useCallback(
@@ -2076,12 +2328,16 @@ export default function App() {
       nextOrientation?: MarkdownPageOrientation,
       overrideRawText?: string,
       overrideTitle?: string
-    ) => {
+    ): Promise<boolean> => {
       const currentMd = markdownSource;
-      if (!currentMd && !overrideRawText) return;
+      if (!currentMd && !overrideRawText) return false;
+      if (workspaceHasRedactions(annotations, pages)) {
+        showToast(safetyString(language, 'redactionPagesKept'));
+        return false;
+      }
 
       const rawText = overrideRawText ?? currentMd?.rawText ?? '';
-      const title = overrideTitle ?? currentMd?.title ?? metadata.title ?? 'Document Markdown';
+      const title = overrideTitle ?? currentMd?.title ?? metadata.title ?? tx`Document Markdown`;
       const fontScale = nextFontScale ?? currentMd?.fontScale ?? 'normal';
       const orientation = nextOrientation ?? currentMd?.orientation ?? 'portrait';
 
@@ -2091,7 +2347,7 @@ export default function App() {
           fontScale,
           orientation,
         });
-        const fileName = `${title.replace(/[^a-zA-Z0-9_-]+/g, '-')}.pdf`;
+        const fileName = `${documentFileBase(title, 'Document')}.pdf`;
         const { sourceDoc, pages: newPages, metadata: fileMeta } = await inspectPdfBytes(
           pdfBytes,
           fileName
@@ -2100,21 +2356,19 @@ export default function App() {
         sourceDoc.markdownTheme = nextTheme;
 
         clearPdfjsCache();
-        setSourceDocs([sourceDoc]);
+        setSourceDocs((prev) => [{ ...sourceDoc, libraryEntryId: prev[0]?.libraryEntryId }]);
         setPages(newPages);
         setActivePageIndex((prevIdx) => Math.min(prevIdx, Math.max(0, newPages.length - 1)));
         setMetadata(fileMeta);
-        setMarkdownSource({
-          rawText,
-          title,
-          fontScale,
-          orientation,
-        });
+        setMarkdownSource((prev) => afterRender(prev, currentMd, { rawText, title, fontScale, orientation }));
+        return true;
       } catch (err) {
         console.error('Failed to re-render Markdown theme:', err);
+        showToast(safetyString(language, 'renderFailed'));
+        return false;
       }
     },
-    [markdownSource, metadata.title]
+    [markdownSource, metadata.title, annotations, pages, language, showToast]
   );
 
   const handleSelectVisualTheme = useCallback(
@@ -2122,22 +2376,22 @@ export default function App() {
       setReadingComfortMode(nextTheme);
       const themeInfo = PAGE_VISUAL_THEMES.find((t) => t.id === nextTheme);
       if (markdownSource) {
-        await handleUpdateMarkdownPresentation(nextTheme);
+        if (!(await handleUpdateMarkdownPresentation(nextTheme))) return;
         showToast(
-          `Thème Markdown « ${themeInfo?.label || nextTheme} » appliqué en vectoriel`
+          tx`Thème Markdown « ${themeInfo?.label || nextTheme} » appliqué en vectoriel`
         );
       } else {
-        showToast(`Thème d’affichage « ${themeInfo?.label || nextTheme} » activé`);
+        showToast(tx`Thème d’affichage « ${themeInfo?.label || nextTheme} » activé`);
       }
     },
     [markdownSource, handleUpdateMarkdownPresentation, showToast]
   );
 
   const handleReplaceCurrentPageWithPdfBytes = useCallback(
-    async (pdfBytes: Uint8Array) => {
+    async (pdfBytes: Uint8Array, ofThisPage = false) => {
       const currentPage = pages[activePageIndex];
       if (!currentPage) {
-        await handleOpenGeneratedPdfInNewTab(pdfBytes, 'Scan-A4-Kaona.pdf');
+        await handleOpenGeneratedPdfInNewTab(pdfBytes, `Scan-A4-${BRAND_NAME}.pdf`);
         return;
       }
       pushUndo();
@@ -2150,15 +2404,18 @@ export default function App() {
         ...scannedPages[0],
         id: currentPage.id, // keep annotations linked to this page
       };
-      setSourceDocs((prev) => [...prev, sourceDoc]);
-      setPages((prev) =>
-        prev.map((p, idx) => (idx === activePageIndex ? replacementPage : p))
-      );
+      // La zone est maintenant dans l'image : le titre est mis en accord dès ce moment.
+      const report = await safeRedactionReport({ sourceDocs, pages, annotations });
+      setMetadata(report.metadata);
+      setSourceDocs((prev) => [...prev, ofThisPage ? { ...sourceDoc, madeFrom: pageKey(currentPage) } : sourceDoc]);
+      const replaced = replacePage(shownRef.current, activePageIndex, replacementPage);
+      setPages(replaced.pages);
+      setAnnotations(replaced.annotations);
       showToast(
-        `Page ${activePageIndex + 1} remplacée par le Scan A4 redressé & nettoyé !`
+        tx`Page ${activePageIndex + 1} remplacée par le Scan A4 redressé & nettoyé`
       );
     },
-    [pages, activePageIndex, pushUndo, showToast, handleOpenGeneratedPdfInNewTab]
+    [sourceDocs, pages, annotations, activePageIndex, pushUndo, showToast, handleOpenGeneratedPdfInNewTab]
   );
 
   const handleFilesSelected = useCallback(
@@ -2171,6 +2428,18 @@ export default function App() {
       setActiveStudioModule('develop');
       const files = Array.from(fileList);
       if (files.length === 0) return;
+      const onlyPath = mode === 'new-tab' && files.length === 1 ? explicitPathByFilename?.[files[0].name] : undefined;
+      const alreadyOpen = onlyPath
+        ? await openTabOn(openTabsRef.current.tabs, onlyPath, writtenFilesRef.current, async () => new Uint8Array(await files[0].arrayBuffer()))
+        : undefined;
+      if (alreadyOpen) {
+        openTabsRef.current.handleSwitchTab(alreadyOpen.id);
+        if (typeof targetResumePageIndex === 'number') {
+          window.setTimeout(() => openTabsRef.current.navigateToPage(targetResumePageIndex, false), 120);
+        }
+        return;
+      }
+      let readingName = files[0].name;
 
       try {
         const newSourceDocs: LoadedSourceDoc[] = [];
@@ -2183,13 +2452,17 @@ export default function App() {
         let chosenMdTheme: ReadingComfortMode = readingComfortMode;
         let singlePdfOriginPath: string | undefined = undefined;
         let openedComicOrEbook = false;
+        const locked: PendingEncryptedPdfRequest[] = [];
+        const openedFiles: File[] = [];
 
         for (const file of files) {
+          readingName = file.name;
           const isPresentationFile = /\.(key|pptx)$/i.test(file.name);
           if (isPresentationFile) {
             const imported = await importKeynoteOrPptxFile(file);
             newSourceDocs.push(imported.sourceDoc);
             newPages.push(...imported.pages);
+            openedFiles.push(file);
             if (!firstMeta) firstMeta = imported.metadata;
             detectedPresentationDeck = imported.deckState;
             const flatAnns = Object.values(imported.initialAnnotationsByPage).flat();
@@ -2214,6 +2487,7 @@ export default function App() {
             const ebookRes = await importEbookOrComicFile(file, chosenMdTheme);
             newSourceDocs.push(ebookRes.sourceDoc);
             newPages.push(...ebookRes.pages);
+            openedFiles.push(file);
             if (!firstMeta) firstMeta = ebookRes.metadata;
             if (ebookRes.markdownSource) {
               detectedMdSource = ebookRes.markdownSource;
@@ -2245,12 +2519,15 @@ export default function App() {
           if (isOfficeOrWebFile) {
             const conv = await convertIncomingOfficeOrWebFileToPdf(file, chosenMdTheme);
             pdfBytes = conv.pdfBytes;
-            detectedMdSource = {
-              rawText: conv.extractedMarkdown,
-              title: conv.title,
-              fontScale: 'normal',
-              orientation: conv.orientation,
-            };
+            // A faithful rendering stays as laid out: no reading themes that would typeset it again
+            if (!conv.faithful) {
+              detectedMdSource = {
+                rawText: conv.extractedMarkdown,
+                title: conv.title,
+                fontScale: 'normal',
+                orientation: conv.orientation,
+              };
+            }
           } else if (
             file.type.startsWith('image/') ||
             /\.(png|jpe?g|webp|bmp)$/i.test(file.name)
@@ -2290,13 +2567,13 @@ export default function App() {
             if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
               const needsPwd = await checkIfPdfRequiresPassword(pdfBytes);
               if (needsPwd) {
-                setPendingEncryptedPdf({
+                locked.push({
                   fileName: file.name,
                   pdfBytes,
                   mode,
                   originFilePath: nativeFilePath,
                 });
-                return;
+                continue;
               }
             }
             throw inspectErr;
@@ -2309,6 +2586,7 @@ export default function App() {
           }
           newSourceDocs.push(sourceDoc);
           newPages.push(...filePages);
+          openedFiles.push(file);
           if (!firstMeta) firstMeta = fileMeta;
 
           if (files.length === 1 && /\.pdf$/i.test(file.name) && nativeFilePath) {
@@ -2324,6 +2602,15 @@ export default function App() {
           });
         }
 
+        // Un fichier converti à l'ouverture se reconnaît par le fichier choisi, pas par le PDF produit.
+        for (const [i, file] of openedFiles.entries()) {
+          newSourceDocs[i].openedFile = file.name;
+          if (!/\.pdf$/i.test(file.name)) newSourceDocs[i].contentHash = await contentHashOf(new Uint8Array(await file.arrayBuffer()));
+        }
+
+        // Les fichiers à mot de passe n'empêchent pas les autres de s'ouvrir.
+        const queue = passwordQueue(locked, newPages.length > 0);
+        if (queue.length > 0) setPendingEncryptedPdfs((prev) => [...prev, ...queue]);
         if (newPages.length === 0) return;
 
         const effectiveMode =
@@ -2345,7 +2632,7 @@ export default function App() {
         }
 
         // Exact Reading Progress Lookup & Visual Cover Library Indexing (EPUB / PDF / CBZ / FB2)
-        const primaryFile = files[0];
+        const primaryFile = openedFiles[0];
         const primaryExt = (primaryFile.name.split('.').pop() || 'pdf').toLowerCase();
         const primaryPath =
           explicitPathByFilename?.[primaryFile.name] || singlePdfOriginPath;
@@ -2376,6 +2663,8 @@ export default function App() {
             setReadingComfortMode(existingLib.readingTheme);
           }
           setActiveLibraryEntryId(computedLibId);
+          newSourceDocs[0].libraryEntryId = computedLibId;
+          const readSince = Date.now();
 
           // Background Cover + Full-Text Search Indexing + Offline Book Cache (<= 38 MB)
           const tabDisplayTitle =
@@ -2387,8 +2676,8 @@ export default function App() {
                   ? new Uint8Array(await primaryFile.arrayBuffer())
                   : undefined;
               const [coverDataUrl, pageTexts] = await Promise.all([
-                generateCoverThumbnailDataUrl(newSourceDocs[0], newPages[0]),
-                extractDocumentSearchIndex(newSourceDocs, newPages),
+                generateCoverThumbnailDataUrl(newSourceDocs[0], newPages[0], importedAnnotations),
+                extractDocumentSearchIndex(newSourceDocs, newPages, importedAnnotations),
               ]);
               await upsertVisualLibraryEntry({
                 entry: {
@@ -2407,6 +2696,7 @@ export default function App() {
                 },
                 pageTexts,
                 offlineBytes: rawBytes,
+                readSince,
               });
               const updatedList = await loadAllVisualLibraryEntries();
               setLibraryEntries(updatedList);
@@ -2419,7 +2709,7 @@ export default function App() {
         if (effectiveMode === 'new-tab') {
           const newId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
           const tabTitle =
-            firstMeta?.title || files[0].name.replace(/\.[^.]+$/, '') || 'Document';
+            firstMeta?.title || openedFiles[0].name.replace(/\.[^.]+$/, '') || 'Document';
           const newTab: WorkspaceTabItem = {
             id: newId,
             title: tabTitle,
@@ -2456,14 +2746,17 @@ export default function App() {
             window.setTimeout(() => navigateToPage(initialPageIdx, false), 120);
           }
           showToast(
-            resumedFromLibrary
-              ? `Reprise à la page ${initialPageIdx + 1} / ${newPages.length} — ${files[0].name}`
-              : openedComicOrEbook
-              ? `${files[0].name} ouvert en vue Livre (${newPages.length} p. • F11 pour Mode Zen)`
-              : `${files[0].name} (${newPages.length} p.)`
+            protectedNotice(newSourceDocs) ??
+              (resumedFromLibrary
+                ? tx`Reprise à la page ${initialPageIdx + 1} / ${newPages.length} — ${openedFiles[0].name}`
+                : openedComicOrEbook
+                ? tx`${openedFiles[0].name} ouvert en vue Livre (${newPages.length} p. • F11 pour Mode Zen)`
+                : `${openedFiles[0].name} (${newPages.length} p.)`)
           );
         } else if (effectiveMode === 'replace') {
           clearPdfjsCache();
+          writtenFilesRef.current.delete(activeTabId);
+          writtenCopiesRef.current.delete(activeTabId);
           setSourceDocs(newSourceDocs);
           setPages(newPages);
           setAnnotations(importedAnnotations);
@@ -2481,11 +2774,12 @@ export default function App() {
             window.setTimeout(() => navigateToPage(initialPageIdx, false), 120);
           }
           showToast(
-            resumedFromLibrary
-              ? `Reprise à la page ${initialPageIdx + 1} / ${newPages.length} — ${files[0].name}`
-              : openedComicOrEbook
-              ? `${files[0].name} ouvert en vue Livre (${newPages.length} p. • F11 pour Mode Zen)`
-              : `${files[0].name} (${newPages.length} p.)`
+            protectedNotice(newSourceDocs) ??
+              (resumedFromLibrary
+                ? tx`Reprise à la page ${initialPageIdx + 1} / ${newPages.length} — ${openedFiles[0].name}`
+                : openedComicOrEbook
+                ? tx`${openedFiles[0].name} ouvert en vue Livre (${newPages.length} p. • F11 pour Mode Zen)`
+                : `${openedFiles[0].name} (${newPages.length} p.)`)
           );
         } else {
           pushUndo();
@@ -2500,23 +2794,19 @@ export default function App() {
           if (detectedPresentationDeck && !presentationDeck) {
             setPresentationDeck(detectedPresentationDeck);
           }
-          showToast(`+${newPages.length} p.`);
+          showToast(protectedNotice(newSourceDocs) ?? `+${newPages.length} p.`);
         }
       } catch (err) {
         console.error('Failed to load PDF/Ebook/Image/MD/Office/Keynote:', err);
         // An archive refused by safeUnzip (zip bomb, too many entries) says why, in plain words.
         if (err instanceof Error && err.name === 'UnsafeArchiveError') {
           showToast(
-            language === 'fr'
-              ? err.message
-              : 'File refused: once unpacked, this archive would be too large for Kaona Files.'
+            language === 'fr' ? err.message : noticeString(language, 'archiveTooLarge')
           );
           return;
         }
         showToast(
-          language === 'fr'
-            ? 'Impossible de lire ce fichier (format corrompu ou non supporté)'
-            : 'Unable to read this file (corrupted or unsupported format)'
+          noticeString(language, 'unreadable', { name: readingName })
         );
       }
     },
@@ -2546,6 +2836,9 @@ export default function App() {
         );
         const { sourceDoc, pages: unlockedPages, metadata: unlockedMeta } =
           await inspectPdfBytes(unlockedBytes, pendingEncryptedPdf.fileName);
+        sourceDoc.contentHash = await contentHashOf(pendingEncryptedPdf.pdfBytes);
+        sourceDoc.openedFile = pendingEncryptedPdf.fileName;
+        sourceDoc.openedWithPassword = true;
 
         recordRecentDoc({
           name: pendingEncryptedPdf.fileName,
@@ -2568,7 +2861,7 @@ export default function App() {
           const tabTitle =
             unlockedMeta?.title ||
             pendingEncryptedPdf.fileName.replace(/\.pdf$/i, '') ||
-            'Document déverrouillé';
+            tx`Document déverrouillé`;
           const newTab: WorkspaceTabItem = {
             id: newId,
             title: tabTitle,
@@ -2623,8 +2916,8 @@ export default function App() {
         }
 
         const fname = pendingEncryptedPdf.fileName;
-        setPendingEncryptedPdf(null);
-        showToast(`« ${fname} » déverrouillé (${unlockedPages.length} p.)`);
+        setPendingEncryptedPdfs((prev) => prev.slice(1));
+        showToast(safetyString(language, 'unlockedCopy', { name: fname }));
         return { ok: true };
       } catch (err) {
         console.warn('Password unlock attempt failed:', err);
@@ -2650,7 +2943,7 @@ export default function App() {
     ]
   );
 
-  // Handle files opened directly from Windows Explorer ("Open with Kaona Files" or double-clicking .pdf / .epub / .fb2 / .cbz / .md / .docx / .odt / .xlsx / .csv / .html / .key / .pptx)
+  // Handle files opened directly from Windows Explorer ("Open with Kaolu Files" or double-clicking .pdf / .epub / .fb2 / .cbz / .md / .docx / .odt / .xlsx / .csv / .html / .key / .pptx)
   const handleOpenExternalPayloads = useCallback(
     async (payloads: ExternalOpenedFilePayload[], replaceCurrent = false) => {
       if (!payloads || payloads.length === 0) return;
@@ -2806,6 +3099,108 @@ export default function App() {
     setLibraryEntries(updated);
   }, []);
 
+  // Phone library selection: the four actions of the bar that replaces the tabs
+  const librarySelectionActions = useMemo<MobileBarAction[] | null>(() => {
+    if (!librarySelection) return null;
+    const none = librarySelection.size === 0;
+    const allFavorite = !none && !nextFavoriteState(librarySelection, libraryEntries);
+    const ms = (key: Parameters<typeof mobileString>[1]) => mobileString(language, key);
+    return [
+      { id: 'share', label: ms('actShare'), Icon: ShareIcon, symbol: 'square.and.arrow.up', disabled: none },
+      { id: 'move', label: ms('actMove'), Icon: FolderInput, symbol: 'folder', disabled: none },
+      {
+        id: 'favorite',
+        label: ms('actFavorite'),
+        Icon: StarIcon,
+        symbol: allFavorite ? 'star.slash' : 'star',
+        disabled: none,
+      },
+      { id: 'delete', label: ms('actDelete'), Icon: Trash2, symbol: 'trash', disabled: none, destructive: true },
+    ];
+  }, [librarySelection, libraryEntries, language]);
+
+  const handleShareLibrarySelection = useCallback(
+    async (ids: string[]) => {
+      const files: Array<{ name: string; bytes: Uint8Array }> = [];
+      let skipped = 0;
+      for (const id of ids) {
+        const entry = libraryEntries.find((e) => e.id === id);
+        const rec = entry ? await loadOfflineBytesFromLibrary(id) : null;
+        if (entry && rec?.bytes && rec.bytes.byteLength > 0) {
+          files.push({ name: shareFileName({ name: rec.fileName || entry.name, ext: entry.ext }), bytes: rec.bytes });
+        } else {
+          skipped += 1;
+        }
+      }
+      if (files.length === 0) {
+        showToast(mobileString(language, 'shareNone'));
+        return false;
+      }
+      if (skipped > 0) showToast(mobileString(language, 'shareSkipped', { count: skipped }));
+      if (nativeTabBar.canShareFiles()) return nativeTabBar.shareFiles(files);
+      try {
+        const shared = await shareFiles(files.map((f) => ({ ...f, mimeType: 'application/octet-stream' })));
+        return shared === 'shared';
+      } catch (err) {
+        const refusal = refusalText(err, language);
+        if (refusal) showToast(refusal);
+        return false;
+      }
+    },
+    [libraryEntries, language, showToast]
+  );
+
+  const handleLibrarySelectionAction = useCallback(
+    async (actionId: string) => {
+      const sel = librarySelection;
+      if (!sel || sel.size === 0) return;
+      const ids = [...sel];
+      if (actionId === 'share') {
+        if (await handleShareLibrarySelection(ids)) setLibrarySelection(null);
+      } else if (actionId === 'move') {
+        setLibrarySheet('move');
+      } else if (actionId === 'favorite') {
+        const next = nextFavoriteState(sel, libraryEntries);
+        setLibraryEntries(await updateLibraryEntriesMetadata(ids, { isFavorite: next }));
+        nativeTabBar.haptic('light');
+        setLibrarySelection(null);
+      } else if (actionId === 'delete') {
+        setLibrarySheet('delete');
+      }
+    },
+    [librarySelection, libraryEntries, handleShareLibrarySelection]
+  );
+
+  const handleMoveLibrarySelection = useCallback(
+    async (target: LibraryMoveTarget) => {
+      const ids = librarySelection ? [...librarySelection] : [];
+      setLibrarySheet(null);
+      if (ids.length === 0) return;
+      setLibraryEntries(await updateLibraryEntriesMetadata(ids, { collection: target }));
+      nativeTabBar.haptic('light');
+      setLibrarySelection(null);
+    },
+    [librarySelection]
+  );
+
+  const handleDeleteLibrarySelection = useCallback(async () => {
+    const ids = librarySelection ? [...librarySelection] : [];
+    setLibrarySheet(null);
+    if (ids.length === 0) return;
+    setLibraryEntries(await removeVisualLibraryEntries(ids));
+    nativeTabBar.haptic('medium');
+    setLibrarySelection(null);
+  }, [librarySelection]);
+
+  // The collection shared by every selected entry (ticked in « Move to »)
+  const librarySelectionCollection = useMemo<LibraryMoveTarget | null>(() => {
+    if (!librarySelection || librarySelection.size === 0) return null;
+    const cols = new Set(libraryEntries.filter((e) => librarySelection.has(e.id)).map((e) => e.collection));
+    if (cols.size !== 1) return null;
+    const only = [...cols][0];
+    return only === 'favorites' ? null : (only as LibraryMoveTarget);
+  }, [librarySelection, libraryEntries]);
+
   useEffect(() => {
     const desktop = window.kaonaDesktop;
     if (!desktop) return;
@@ -2867,7 +3262,7 @@ export default function App() {
     [handleOpenExternalPayloads]
   );
 
-  // Mobile Native (iOS SceneDelegate / Android MainActivity) "Open With / Share to Kaona Files" bridge (.epub, .pdf, .cbz, .fb2)
+  // Mobile Native (iOS SceneDelegate / Android MainActivity) "Open With / Share to Kaolu Files" bridge (.epub, .pdf, .cbz, .fb2)
   useEffect(() => {
     type NativeIncomingFile = { name: string; base64: string };
     const win = window as unknown as {
@@ -2940,24 +3335,28 @@ export default function App() {
       // A web page can craft the viewer URL; without the extension's own key, ask first
       if (!(await isTrustedExtensionNavigation(req))) {
         const label = formatCompactWebSourceLabel(req.sourceUrl);
-        const where = label.isLocalFile ? `le fichier local « ${label.shortPath} »` : `« ${label.host} »`;
+        const where = label.isLocalFile ? tx`le fichier local « ${label.shortPath} »` : `« ${label.host} »`;
         const accepted = window.confirm(
-          `Kaona Files — Ouvrir un document demandé par une page web ?
-
-Source : ${where}
-${req.sourceUrl.slice(0, 200)}
-
-Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document serait chargé avec votre session sur ce site. N’acceptez que si vous attendiez ce document.`
+          tx`{appName} — Ouvrir un document demandé par une page web ?\n\nSource : ${where}\n${req.sourceUrl.slice(0, 200)}\n\nCette demande ne vient pas de l’extension {appName} elle-même. Le document serait chargé avec votre session sur ce site. N’acceptez que si vous attendiez ce document.`
         );
         if (!accepted) return;
       }
 
       setExtensionLoadError(null);
       setExtensionLoadingUrl(req.sourceUrl);
-      const res = await fetchExtensionSourceDocument(req);
+      const res = await fetchExtensionSourceDocument(req, (from, to) =>
+        window.confirm(
+          `${APP_NAME} — ${plainFact(languageRef.current, 'redirectQuestion', {
+            from: new URL(from).host,
+            to: new URL(to).host,
+            url: to.slice(0, 200),
+          })}`
+        )
+      );
       setExtensionLoadingUrl(null);
 
       if (!res.ok) {
+        if (res.errorCode === 'REDIRECT_DECLINED') return;
         setExtensionLoadError(res);
         return;
       }
@@ -2984,9 +3383,27 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     return () => window.removeEventListener('hashchange', onHashChange);
   }, [handleOpenExternalPayloads]);
 
+  // Le titre donné aux outils qui l'écrivent dans leurs fichiers ; neutre tant qu'il n'est pas vérifié.
+  const writesTitle = smartStudioOpen || searchableOcrOpen || antiUsurpationOpen;
+  const titleKey = JSON.stringify([metadata.title, redactionsKey(annotations), typedCount, pages.map((p) => p.id)]);
+  const [checkedTitle, setCheckedTitle] = useState({ key: '', title: '' });
+  useEffect(() => {
+    if (!writesTitle || !hasRedactions(annotations)) return;
+    let cancelled = false;
+    safeRedactionReport({ sourceDocs, pages, annotations }).then(({ title }) => {
+      if (!cancelled) setCheckedTitle({ key: titleKey, title: title(metadata.title || '') });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [writesTitle, sourceDocs, titleKey]);
+  const outputTitle =
+    (!hasRedactions(annotations) ? metadata.title : checkedTitle.key === titleKey ? checkedTitle.title : '') || 'Document';
+
   // The window title is the app name alone
   useEffect(() => {
-    document.title = 'Kaona Files';
+    document.title = APP_NAME;
   }, []);
 
   const handleHandoffCurrentDocToDesktop = useCallback(async () => {
@@ -3018,7 +3435,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               })
             : primary.bytes;
       } catch {
-        showToast('Envoi annulé : le document n’a pas pu être préparé avec vos modifications. Rien n’a été envoyé.');
+        showToast(tx`Envoi annulé : le document n’a pas pu être préparé avec vos modifications. Rien n’a été envoyé.`);
         return;
       }
 
@@ -3028,14 +3445,14 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       );
       const res = await handoffDocumentToDesktopApp({
         bytes: compiledBytes,
-        fileName: `${safeTitle}.pdf`,
+        fileName: (await safeRedactionReport({ sourceDocs, pages, annotations })).fileName(`${safeTitle}.pdf`),
         ext: 'pdf',
       });
       if (res.ok) {
-        showToast('Document ouvert dans Kaona Files Bureau !');
+        showToast(tx`Document ouvert dans {appName} Bureau`);
         setBrowserSourceMenuOpen(false);
       } else {
-        showToast(res.error || 'Application Kaona Files Bureau non détectée.');
+        showToast(res.error || tx`Application {appName} Bureau non détectée.`);
       }
     } finally {
       setIsHandoffToDesktopBusy(false);
@@ -3180,7 +3597,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             : '',
         ...(type === 'sticky-note'
           ? {
-              noteAuthor: cryptoSeal.signerFullName || 'Relecteur',
+              noteAuthor: cryptoSeal.signerFullName || tx`Relecteur`,
               noteCreatedAt: Date.now(),
               noteResolved: false,
               noteReplies: [],
@@ -3259,7 +3676,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         },
         idx
       );
-      showToast(`Signature « ${sig.name} » déposée sur la Page ${idx + 1}`);
+      showToast(tx`Signature « ${sig.name} » déposée sur la Page ${idx + 1}`);
     },
     [vault, placeAnnotationOnActivePage, activePageIndex, showToast]
   );
@@ -3291,8 +3708,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         const stampUrl =
           pendingStampUrl ||
           renderStampBadge({
-            label: 'APPROUVÉ',
-            subtext: 'VÉRIFIÉ KAONA FILES',
+            label: tx`APPROUVÉ`,
+            subtext: tx`VÉRIFIÉ {appNameCaps}`,
             color: '#15803d',
             includeDate: true,
           });
@@ -3335,17 +3752,9 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     (decor: PageDecorConfig | undefined, applyToAll: boolean) => {
       const currentPage = pages[activePageIndex];
       if (!currentPage && !applyToAll) return;
-      pushUndo();
-      setPages((prev) =>
-        prev.map((p, idx) => {
-          if (applyToAll || idx === activePageIndex) {
-            return { ...p, pageDecor: decor };
-          }
-          return p;
-        })
-      );
+      changeShownPages((p, idx) => (applyToAll || idx === activePageIndex ? { ...p, pageDecor: decor } : p));
     },
-    [pages, activePageIndex, pushUndo]
+    [pages, activePageIndex, changeShownPages]
   );
 
   const handleApplyBatchAnnotations = useCallback(
@@ -3386,7 +3795,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       height: 540,
       pageDecor: activeDecor,
     }));
-    setSourceDocs((prev) => [...prev, sourceDoc]);
+    setSourceDocs((prev) => [...prev, { ...sourceDoc, madeFrom: null }]);
     if (pages.length === 0) {
       setPages(decoratedSlides);
       setActivePageIndex(0);
@@ -3399,7 +3808,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       });
       setActivePageIndex(insertAt);
     }
-    showToast('Nouvelle slide 16:9 ajoutée');
+    showToast(tx`Nouvelle slide 16:9 ajoutée`);
   }, [pages, activePageIndex, pushUndo, showToast]);
 
   const handleUpdateAnnotation = useCallback(
@@ -3416,7 +3825,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       pushUndo();
       setAnnotations((prev) => prev.filter((a) => a.id !== id));
       if (selectedAnnotationId === id) setSelectedAnnotationId(null);
-      showToast('Élément supprimé');
+      showToast(tx`Élément supprimé`);
     },
     [pushUndo, selectedAnnotationId, showToast]
   );
@@ -3434,7 +3843,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       };
       setAnnotations((prev) => [...prev, copy]);
       setSelectedAnnotationId(copy.id);
-      showToast('Élément dupliqué');
+      showToast(tx`Élément dupliqué`);
     },
     [annotations, pushUndo, showToast]
   );
@@ -3447,14 +3856,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       const copies: PageAnnotation[] = [];
       for (const p of pages) {
         if (p.id === target.pageId) continue;
-        copies.push({
-          ...target,
-          id: `ann_${Date.now()}_${p.id}_${Math.random().toString(36).slice(2, 6)}`,
-          pageId: p.id,
-        });
+        copies.push(copyAnnotation(target, `ann_${Date.now()}_${p.id}_${Math.random().toString(36).slice(2, 6)}`, p.id));
       }
       setAnnotations((prev) => [...prev, ...copies]);
-      showToast(`Copié au même endroit sur les ${pages.length} pages`);
+      showToast(tx`Copié au même endroit sur les ${pages.length} pages`);
     },
     [annotations, pages, pushUndo, showToast]
   );
@@ -3490,7 +3895,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         setAnnotations((prev) => [...prev, ...clonedAnns]);
       }
       setActivePageIndex(index + 1);
-      showToast(`Page ${index + 1} clonée → Page ${index + 2}`);
+      showToast(tx`Page ${index + 1} clonée → Page ${index + 2}`);
     },
     [pages, annotations, pushUndo, showToast]
   );
@@ -3521,26 +3926,21 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
     setPages((prev) => [...prev, ...newPages]);
     setAnnotations((prev) => [...prev, ...newAnns]);
-    showToast(`Document entier cloné (+${newPages.length} pages)`);
+    showToast(tx`Document entier cloné (+${newPages.length} pages)`);
   }, [pages, annotations, pushUndo, showToast]);
 
   const handleRotatePage = useCallback(
     (index: number) => {
-      pushUndo();
-      setPages((prev) =>
-        prev.map((p, idx) =>
-          idx === index ? { ...p, rotation: (p.rotation + 90) % 360 } : p
-        )
-      );
-      showToast(`Page ${index + 1} pivotée de 90°`);
+      changeShownPages((p, idx) => (idx === index ? { ...p, rotation: (p.rotation + 90) % 360 } : p));
+      showToast(tx`Page ${index + 1} pivotée de 90°`);
     },
-    [pushUndo, showToast]
+    [changeShownPages, showToast]
   );
 
   const handleDeletePage = useCallback(
     (index: number) => {
       if (pages.length <= 1) {
-        showToast('Impossible de supprimer la seule page du document');
+        showToast(tx`Impossible de supprimer la seule page du document`);
         return;
       }
       const target = pages[index];
@@ -3550,7 +3950,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         setAnnotations((prev) => prev.filter((a) => a.pageId !== target.id));
       }
       setActivePageIndex((prev) => Math.max(0, Math.min(prev, pages.length - 2)));
-      showToast(`Page ${index + 1} supprimée`);
+      showToast(tx`Page ${index + 1} supprimée`);
     },
     [pages, pushUndo, showToast]
   );
@@ -3573,7 +3973,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
   const handleReversePages = useCallback(() => {
     pushUndo();
     setPages((prev) => [...prev].reverse());
-    showToast('Ordre des pages inversé');
+    showToast(tx`Ordre des pages inversé`);
   }, [pushUndo, showToast]);
 
   const handleInsertBlankPage = useCallback(
@@ -3584,49 +3984,127 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         blankBytes,
         'Page vierge'
       );
-      setSourceDocs((prev) => [...prev, sourceDoc]);
+      setSourceDocs((prev) => [...prev, { ...sourceDoc, madeFrom: null }]);
       setPages((prev) => {
         const next = [...prev];
         next.splice(afterIndex + 1, 0, ...blankPages);
         return next;
       });
       setActivePageIndex(afterIndex + 1);
-      showToast(`Page vierge insérée en P.${afterIndex + 2}`);
+      showToast(tx`Page vierge insérée en P.${afterIndex + 2}`);
     },
     [pushUndo, showToast]
   );
 
-  // Save helper supporting PDF, PNG, JPEG, WebP, ZIP, MD, TXT, JSON
+  /** La session gardera la copie caviardée que l'onglet vient d'écrire, à la place du document ouvert. */
+  const keepRedactedInSession = useCallback(
+    async (bytes: Uint8Array, name: string) => {
+      const file = await inspectPdfBytes(bytes, name).catch(() => undefined);
+      writtenCopiesRef.current.set(activeTabId, {
+        state: { pages, annotations, metadata, watermark, markdownSource, presentationDeck, customBookmarks },
+        file: file && { ...file, sourceDoc: { ...file.sourceDoc, openedFile: name } },
+      });
+      setWrittenCount((n) => n + 1);
+    },
+    [activeTabId, pages, annotations, metadata, watermark, markdownSource, presentationDeck, customBookmarks]
+  );
+
+  const noteWrittenFile = useCallback(
+    async (filePath: string, bytes: Uint8Array, locked = false) => {
+      const written = await rememberWritten(filePath, { sourceDocs, pages, annotations, metadata }, writtenFilesRef.current.get(activeTabId), activeOriginFilePath);
+      writtenFilesRef.current.set(activeTabId, { ...written, locked, contentHash: await contentHashOf(bytes) });
+      if (written.redacted) await keepRedactedInSession(bytes, filePath.split(/[\\/]/).pop() || filePath);
+      else {
+        writtenCopiesRef.current.delete(activeTabId);
+        setWrittenCount((n) => n + 1);
+      }
+    },
+    [activeTabId, activeOriginFilePath, sourceDocs, pages, annotations, metadata, keepRedactedInSession]
+  );
+
+  /** La copie caviardée ouverte, si l'écrire maintenant risque de montrer ce qu'elle cache. */
+  const fileKeptRedacted = useCallback(
+    async () => {
+      if (!activeOriginFilePath) return undefined;
+      const risk = await rewriteRisk(writtenFilesRef.current.get(activeTabId), activeOriginFilePath, { sourceDocs, pages, annotations, metadata });
+      return risk ? { path: activeOriginFilePath, risk } : undefined;
+    },
+    [activeTabId, activeOriginFilePath, sourceDocs, pages, annotations, metadata]
+  );
+
+  /** La bibliothèque garde la copie caviardée que l'onglet vient d'écrire, à la place du document ouvert. */
+  const keepRedactedInLibrary = useCallback(
+    async (bytes: Uint8Array, name: string, filePath?: string) => {
+      const ids = [
+        ...sourceDocs.map((doc) => doc.libraryEntryId),
+        activeOriginFilePath ? computeLibraryEntryId('', activeOriginFilePath) : computeLibraryEntryId(sourceDocs[0]?.name ?? name),
+      ].filter((id): id is string => Boolean(id));
+      const kept = await replaceLibraryEntryWithRedacted(ids, { name, filePath, bytes });
+      setActiveLibraryEntryId((current) => (ids.includes(current) ? kept ?? '' : current));
+      setLibraryEntries(await loadAllVisualLibraryEntries());
+    },
+    [sourceDocs, activeOriginFilePath]
+  );
+
+  /**
+   * Écrit un fichier choisi par la personne. `attach` : ce PDF devient celui de l'onglet, que
+   * « Enregistrer » réécrit ; réservé à « Enregistrer sous ». Un export laisse l'onglet à son fichier.
+   */
   const saveBytesToDisk = useCallback(
     async (
       bytes: Uint8Array,
       suggestedName: string,
       mimeType: string,
-      ext: string
+      ext: string,
+      redacted = ext === 'pdf' && hasRedactions(annotations),
+      attach = false
     ): Promise<string | boolean> => {
       const sizeStr = formatBytes(bytes.byteLength);
+      const report = await safeRedactionReport({ sourceDocs, pages, annotations });
+      suggestedName = shortFileName(report.fileName(suggestedName));
+      const notice = visibleElsewhereNotice(language, report.visibleElsewhere);
+      if (notice) showToast(notice);
+      const withNotice = (message: string) => (notice ? `${message} — ${notice}` : message);
       if (window.kaonaDesktop) {
         const filters =
           ext === 'pdf'
-            ? [{ name: 'Document PDF', extensions: ['pdf'] }]
+            ? [{ name: tx`Document PDF`, extensions: ['pdf'] }]
             : ext === 'pptx'
-            ? [{ name: 'Présentation PowerPoint (.pptx)', extensions: ['pptx'] }]
+            ? [{ name: tx`Présentation PowerPoint (.pptx)`, extensions: ['pptx'] }]
             : ext === 'webm'
-            ? [{ name: 'Capsule Vidéo Animée (.webm)', extensions: ['webm'] }]
+            ? [{ name: tx`Capsule Vidéo Animée (.webm)`, extensions: ['webm'] }]
             : ext === 'zip'
-            ? [{ name: 'Archive ZIP', extensions: ['zip'] }]
+            ? [{ name: tx`Archive ZIP`, extensions: ['zip'] }]
             : ext === 'md'
-            ? [{ name: 'Document Markdown', extensions: ['md'] }]
+            ? [{ name: tx`Document Markdown`, extensions: ['md'] }]
             : ext === 'txt'
-            ? [{ name: 'Fichier Texte', extensions: ['txt'] }]
+            ? [{ name: tx`Fichier Texte`, extensions: ['txt'] }]
             : ext === 'json'
-            ? [{ name: 'Fichier JSON', extensions: ['json'] }]
+            ? [{ name: tx`Fichier JSON`, extensions: ['json'] }]
             : [{ name: `Image ${ext.toUpperCase()}`, extensions: [ext] }];
-        const res = await window.kaonaDesktop.savePdf(bytes, suggestedName, filters);
+        const res = await window.kaonaDesktop.savePdf(
+          bytes,
+          suggestedName,
+          filters,
+          redacted,
+          activeOriginFilePath || undefined,
+          // Le fichier de l'onglet n'est pas remplacé par un export : « Enregistrer » y remettrait le document.
+          ext !== 'pdf' ? undefined : attach ? (await fileKeptRedacted())?.path : activeOriginFilePath
+        );
+        if (res.sameFile) {
+          showToast(questionString(language, 'uncoverSameFile', { name: res.sameFile }));
+          return false;
+        }
         if (!res.canceled && res.filePath) {
           if (ext === 'pdf') {
-            setActiveOriginFilePath(res.filePath);
-            setActiveTabIsDirty(false);
+            if (attach) {
+              await noteWrittenFile(res.filePath, bytes, exportSettings.passwordProtected);
+              if (redacted) void keepRedactedInLibrary(bytes, res.filePath.split(/[\\/]/).pop() || suggestedName, res.filePath);
+              setActiveTabIsDirty(false);
+            } else {
+              setTabs((prev) => detachFrom(prev, res.filePath!, activeTabId));
+            }
+            setActiveOriginFilePath((current) => tabFileAfterWrite(current, res.filePath!, attach));
             const savedBase = res.filePath.split(/[\\/]/).pop() || suggestedName;
             recordRecentDoc({
               name: savedBase,
@@ -3636,45 +4114,60 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               sizeBytes: bytes.byteLength,
             });
           }
-          showToast(`Enregistré (${sizeStr}) : ${res.filePath}`);
+          showToast(
+            withNotice(
+              res.backupName
+                ? safetyString(language, 'originalKept', { name: res.backupName })
+                : noticeString(language, 'savedTo', { size: sizeStr, path: res.filePath ?? '' })
+            )
+          );
           return res.filePath;
         }
         return false;
       }
 
-      const blob = new Blob([bytes as BlobPart], { type: mimeType });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = suggestedName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      if (ext === 'pdf') {
-        setActiveTabIsDirty(false);
+      try {
+        const result = await saveFile(bytes, suggestedName, mimeType);
+        if (!result.saved) return false;
+        if (ext === 'pdf' && attach) {
+          if (redacted) {
+            void keepRedactedInLibrary(bytes, result.name);
+            await keepRedactedInSession(bytes, result.name);
+          }
+          setActiveTabIsDirty(false);
+        }
+        showToast(withNotice(noticeString(language, 'exported', { name: result.name, size: sizeStr })));
+        return true;
+      } catch (err) {
+        showToast(failureText(err, tx`Erreur lors de l’enregistrement`));
+        return false;
       }
-      showToast(`Exporté : ${suggestedName} (${sizeStr})`);
-      return true;
     },
-    [showToast, recordRecentDoc, pages.length]
+    [showToast, failureText, recordRecentDoc, sourceDocs, pages, annotations, language, activeOriginFilePath, activeTabId, exportSettings.passwordProtected, noteWrittenFile, fileKeptRedacted, keepRedactedInLibrary, keepRedactedInSession]
+  );
+
+  /** Enregistre, puis dit si la réussite peut être annoncée : jamais quand rien n'a été écrit. */
+  const saveThenTell = useCallback(
+    async (bytes: Uint8Array, name: string, mimeType: string, ext: string, redacted?: boolean): Promise<boolean> =>
+      (await saveBytesToDisk(bytes, name, mimeType, ext, redacted)) !== false,
+    [saveBytesToDisk]
   );
 
   // Live Inline AcroForm Values & Jump-to-Source-Page Handler (Pillar 1)
-  const inlineFormValues = useMemo(() => {
-    const map: Record<string, string | boolean> = {};
-    for (const fld of formFields) {
-      map[fld.name] = fld.value;
-    }
-    return map;
-  }, [formFields]);
+  // Rangé par document : deux exemplaires du même formulaire ont les mêmes noms de champs.
+  const inlineFormValues = useMemo(
+    () => shownValuesByDoc(sourceDocs, formFields),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [formFields, sourceDocs, typedCount]
+  );
 
   const handleInlineFormWidgetChange = useCallback(
-    (fieldName: string, value: string | boolean) => {
-      inlineFormCommitTimerRef.current = Date.now();
+    (sourceDocId: string, fieldName: string, value: string | boolean) => {
       setActiveTabIsDirty(true);
+      rememberTypedValue(sourceDocId, fieldName, value);
+      setTypedCount((n) => n + 1);
       setFormFields((prev) =>
-        prev.map((fld) => (fld.name === fieldName ? { ...fld, value } : fld))
+        prev.map((fld) => (fld.sourceDocId === sourceDocId && fld.name === fieldName ? { ...fld, value } : fld))
       );
     },
     []
@@ -3683,33 +4176,13 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
   const commitInlineFormsToSourceDocs = useCallback(async (): Promise<
     LoadedSourceDoc[]
   > => {
-    if (inlineFormCommitTimerRef.current === null || formFields.length === 0) {
-      return sourceDocs;
+    const filled = await withTypedValues(sourceDocs);
+    if (filled.some((doc, i) => doc !== sourceDocs[i])) {
+      setSourceDocs((prev) => prev.map((doc) => filled.find((f) => f.id === doc.id) ?? doc));
+      for (const doc of filled) clearPdfjsCache(doc.id);
     }
-    inlineFormCommitTimerRef.current = null;
-    try {
-      clearPdfjsCache();
-      const nextSourceDocs: LoadedSourceDoc[] = [];
-      for (const src of sourceDocs) {
-        const docFields = formFields.filter((f) => f.sourceDocId === src.id);
-        if (docFields.length > 0) {
-          const newBytes = await applyFilledFormFieldsToSourceDoc(
-            src.bytes,
-            docFields,
-            false
-          );
-          nextSourceDocs.push({ ...src, bytes: newBytes });
-        } else {
-          nextSourceDocs.push(src);
-        }
-      }
-      setSourceDocs(nextSourceDocs);
-      return nextSourceDocs;
-    } catch (err) {
-      console.error('Commit inline AcroForm fields failed:', err);
-      return sourceDocs;
-    }
-  }, [sourceDocs, formFields]);
+    return filled;
+  }, [sourceDocs]);
 
   const handleJumpToSourcePage = useCallback(
     (sourceDocId: string, sourcePageIndex: number) => {
@@ -3719,7 +4192,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       );
       if (targetIdx >= 0) {
         navigateToPage(targetIdx);
-        showToast(`Renvoi vers la Page ${targetIdx + 1}`);
+        showToast(tx`Renvoi vers la Page ${targetIdx + 1}`);
       }
     },
     [pages, navigateToPage, showToast]
@@ -3727,39 +4200,58 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
   const handleOpenPrintPreview = useCallback(async () => {
     if (pages.length === 0) return;
-    await commitInlineFormsToSourceDocs();
+    // Un échec se redit au moment d'imprimer, avec son message.
+    await commitInlineFormsToSourceDocs().catch(() => {});
     setPrintModalOpen(true);
   }, [pages.length, commitInlineFormsToSourceDocs]);
 
-  const compileCurrentPdfBytesForSave = useCallback(async (): Promise<Uint8Array> => {
+  /** Le fichier de l'onglet et son empreinte, le nom sans les valeurs caviardées ; rien s'il n'y en a pas un seul. */
+  const printedFingerprint = useCallback(async () => {
+    const file = fileFingerprint({ sourceDocs, pages, originFilePath: activeOriginFilePath, written: writtenFilesRef.current.get(activeTabId) });
+    if (!file) return null;
+    const report = await safeRedactionReport({ sourceDocs, pages, annotations });
+    return { ...file, name: report.fileName(file.name) };
+  }, [sourceDocs, pages, annotations, activeOriginFilePath, activeTabId]);
+
+  /** `document` : ce que montre l'onglet, pour l'enregistrer. `export` : une copie, avec les réglages d'export. */
+  const compileCurrentPdfBytesForSave = useCallback(async (purpose: 'document' | 'export', inPlace = false): Promise<Uint8Array> => {
+    assertMarkdownRendered(markdownSource);
     const latestSourceDocs = await commitInlineFormsToSourceDocs();
-    let pdfBytes = await exportWorkspaceToPdfBytes({
+    return exportWorkspaceToPdfBytes({
       sourceDocs: latestSourceDocs,
       pages,
       annotations,
       watermark,
       metadata,
-      exportSettings: { ...exportSettings, format: 'pdf' },
+      exportSettings: purpose === 'document' ? DOCUMENT_SETTINGS : { ...exportSettings, format: 'pdf' },
       magic,
+      redactedCopy: Boolean(inPlace && activeOriginFilePath && isRedactedCopy(writtenFilesRef.current.get(activeTabId), activeOriginFilePath, latestSourceDocs)),
+      postProcess: purpose === 'document' ? undefined : async (bytes, metadata) => {
+        let out = bytes;
+        if (legalBates.enabled || legalBates.batesEnabled) {
+          out = await applyLegalHeaderFooterAndBatesToPdfBytes(
+            out,
+            legalBates,
+            metadata.title || 'Document'
+          );
+        }
+        if (cryptoSeal.enabled) {
+          const sealed = await sealPdfWithCryptographicProof(
+            out,
+            cryptoSeal,
+            metadata.title || 'Document',
+            annotations.length,
+            language,
+            await printedFingerprint()
+          );
+          out = sealed.sealedBytes;
+        }
+        return out;
+      },
     });
-    if (legalBates.enabled || legalBates.batesEnabled) {
-      pdfBytes = await applyLegalHeaderFooterAndBatesToPdfBytes(
-        pdfBytes,
-        legalBates,
-        metadata.title || 'Document'
-      );
-    }
-    if (cryptoSeal.enabled) {
-      const sealed = await sealPdfWithCryptographicProof(
-        pdfBytes,
-        cryptoSeal,
-        metadata.title || 'Document',
-        annotations.length
-      );
-      pdfBytes = sealed.sealedBytes;
-    }
-    return pdfBytes;
   }, [
+    activeTabId,
+    activeOriginFilePath,
     commitInlineFormsToSourceDocs,
     pages,
     annotations,
@@ -3769,52 +4261,107 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     magic,
     legalBates,
     cryptoSeal,
+    markdownSource,
+    language,
+    printedFingerprint,
   ]);
 
   // Save As (Ctrl+Shift+S): always opens save dialog and updates originFilePath
-  const handleSaveAsPdf = useCallback(async (): Promise<boolean> => {
+  // `compiled` : les octets que l'appelant vient de préparer, pour enregistrer exactement ceux-là.
+  // Le mot de passe coché protège le nouveau fichier : sans lui, il serait lisible sans que rien ne le dise.
+  const handleSaveAsPdf = useCallback(async (compiled?: Uint8Array): Promise<boolean> => {
     if (pages.length === 0) return false;
     setIsExporting(true);
     try {
-      const baseName = (metadata.title || 'document-kaona')
-        .replace(/[^a-zA-Z0-9_-]+/g, '-')
-        .replace(/^-|-$/g, '');
-      const pdfBytes = await compileCurrentPdfBytesForSave();
+      const baseName = documentFileBase(metadata.title, `document-${BRAND_SLUG}`);
+      assertExportPassword(exportSettings);
+      const pdfBytes = await withExportPassword(compiled ?? (await compileCurrentPdfBytesForSave('document')), exportSettings);
+      const kept = await fileKeptRedacted();
       const saved = await saveBytesToDisk(
         pdfBytes,
-        `${baseName || 'document'}${cryptoSeal.enabled ? '-scelle-sha256' : ''}.pdf`,
+        kept
+          ? otherFileName(kept.path, hasRedactions(annotations), language)
+          : hasRedactions(annotations)
+          ? redactedFileName(activeOriginFilePath || `${baseName}.pdf`, language)
+          : `${baseName}.pdf`,
         'application/pdf',
-        'pdf'
+        'pdf',
+        undefined,
+        true
       );
       return Boolean(saved);
     } catch (err) {
       console.error('Save As failed:', err);
-      showToast('Erreur lors de l’enregistrement sous…');
+      showToast(failureText(err, tx`Erreur lors de l’enregistrement sous…`));
       return false;
     } finally {
       setIsExporting(false);
     }
-  }, [pages.length, metadata.title, compileCurrentPdfBytesForSave, saveBytesToDisk, cryptoSeal.enabled, showToast]);
+  }, [pages.length, metadata.title, compileCurrentPdfBytesForSave, saveBytesToDisk, exportSettings, showToast, failureText, annotations, activeOriginFilePath, language, fileKeptRedacted]);
 
-  // Direct Save In-Place (Ctrl+S): overwrites opened .pdf directly on disk without dialog when authorized, otherwise prompts once
+  // Direct Save In-Place (Ctrl+S): overwrites opened .pdf directly on disk without dialog when `savesInPlace` allows it, otherwise prompts
   const handleSaveInPlaceOrPrompt = useCallback(async (): Promise<boolean> => {
     if (pages.length === 0) return false;
+    const kept = await fileKeptRedacted();
+    if (kept) {
+      const saveAs = await askQuestion({
+        title: questionString(language, 'lossTitle'),
+        body: questionString(language, kept.risk === 'added' ? 'addedWarning' : 'uncoverWarning', { name: kept.path.split(/[\\/]/).pop() || kept.path }),
+        confirm: questionString(language, 'lossConfirm'),
+      });
+      return saveAs ? await handleSaveAsPdf() : false;
+    }
+    let pdfBytes: Uint8Array | undefined;
     if (
-      activeOriginFilePath &&
-      /\.pdf$/i.test(activeOriginFilePath) &&
+      savesInPlace(activeOriginFilePath, writtenFilesRef.current.get(activeTabId), { sourceDocs, pages, exportSettings }) &&
       window.kaonaDesktop?.saveFileDirect
     ) {
       setIsExporting(true);
       try {
-        const pdfBytes = await compileCurrentPdfBytesForSave();
+        pdfBytes = await compileCurrentPdfBytesForSave('document', true);
+        // Comparé au fichier tel qu'il est sur le disque, pas à ce qui est ouvert.
+        const onDisk = await window.kaonaDesktop.readFileFromPath?.(activeOriginFilePath);
+        const losses = onDisk?.bytes
+          ? await lostFeatures(onDisk.bytes, pdfBytes).catch((): PdfSaveLoss[] => [])
+          : [];
+        if (losses.length > 0) {
+          const labels = {
+            signature: 'lossSignature',
+            form: 'lossForm',
+            bookmarks: 'lossBookmarks',
+            attachments: 'lossAttachments',
+          } as const;
+          const saveAs = await askQuestion({
+            title: questionString(language, 'lossTitle'),
+            body: questionString(language, 'lossWarning', {
+              name: activeOriginFilePath.split(/[\\/]/).pop() || activeOriginFilePath,
+              list: losses.map((l) => questionString(language, labels[l])).join(', '),
+            }),
+            confirm: questionString(language, 'lossConfirm'),
+          });
+          return saveAs ? await handleSaveAsPdf(pdfBytes) : false;
+        }
+        const report = await safeRedactionReport({ sourceDocs, pages, annotations });
+        const notice = visibleElsewhereNotice(language, report.visibleElsewhere);
+        if (notice) showToast(notice);
         const res = await window.kaonaDesktop.saveFileDirect(
           activeOriginFilePath,
-          pdfBytes
+          pdfBytes,
+          hasRedactions(annotations)
         );
+        if (res.code === 'redacted') {
+          showToast(safetyString(language, 'redactedSaveAs'));
+          return await handleSaveAsPdf(pdfBytes);
+        }
+        if (!res.ok && res.code) {
+          showToast(safetyString(language, 'saveFailed', { reason: res.error || res.code }));
+        }
         if (res.ok) {
+          await noteWrittenFile(activeOriginFilePath, pdfBytes);
           setActiveTabIsDirty(false);
           const shortName =
             activeOriginFilePath.split(/[\\/]/).pop() || activeOriginFilePath;
+          if (hasRedactions(annotations)) void keepRedactedInLibrary(pdfBytes, shortName, activeOriginFilePath);
           recordRecentDoc({
             name: shortName,
             filePath: activeOriginFilePath,
@@ -3822,48 +4369,63 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             pageCount: pages.length,
             sizeBytes: pdfBytes.byteLength,
           });
-          showToast(
-            `Enregistré sur place : ${shortName} (${formatBytes(
-              pdfBytes.byteLength
-            )})`
-          );
+          const message = res.backupName
+            ? safetyString(language, 'originalKept', { name: res.backupName })
+            : tx`Enregistré sur place : ${shortName} (${formatBytes(pdfBytes.byteLength)})`;
+          showToast(notice ? `${message} — ${notice}` : message);
           return true;
         }
       } catch (err) {
+        if (!pdfBytes) {
+          showToast(failureText(err, tx`Erreur lors de l’enregistrement`));
+          return false;
+        }
         console.error('Direct save failed, falling back to Save As:', err);
       } finally {
         setIsExporting(false);
       }
     }
-    return handleSaveAsPdf();
+    return handleSaveAsPdf(pdfBytes);
   }, [
-    pages.length,
+    sourceDocs,
+    pages,
+    exportSettings,
+    activeTabId,
     activeOriginFilePath,
     compileCurrentPdfBytesForSave,
     recordRecentDoc,
     showToast,
     handleSaveAsPdf,
+    failureText,
+    annotations,
+    language,
+    noteWrittenFile,
+    keepRedactedInLibrary,
+    fileKeptRedacted,
   ]);
 
   // Main Export Handler honoring ExportSettings + Magic + Legal Headers/Bates + Cryptographic SHA-256 Seal
-  /** Resolves to false when the export failed (the kit confirm then shakes instead of drawing the check). */
-  const handleExportNow = useCallback(async (): Promise<boolean> => {
-    if (pages.length === 0) return false;
+  /**
+   * Resolves to 'failed' when the export failed (the kit confirm then shakes instead of drawing the
+   * check) and to 'not-written' when nothing was written: cancelled, or the reason is already shown.
+   */
+  const handleExportNow = useCallback(async (): Promise<'done' | 'not-written' | 'failed'> => {
+    if (pages.length === 0) return 'failed';
     setIsExporting(true);
     try {
-      const baseName = (metadata.title || 'document-kaona')
-        .replace(/[^a-zA-Z0-9_-]+/g, '-')
-        .replace(/^-|-$/g, '');
+      const baseName = documentFileBase(metadata.title, `document-${BRAND_SLUG}`);
+      let told: boolean;
 
       if (exportSettings.format === 'pdf') {
-        const pdfBytes = await compileCurrentPdfBytesForSave();
-        await saveBytesToDisk(
+        const pdfBytes = await compileCurrentPdfBytesForSave('export');
+        told = await saveThenTell(
           pdfBytes,
-          `${baseName || 'document'}${cryptoSeal.enabled ? '-scelle-sha256' : '-kaona'}.pdf`,
+          `${baseName}${cryptoSeal.enabled ? '-empreinte-sha256' : `-${BRAND_SLUG}`}.pdf`,
           'application/pdf',
           'pdf'
         );
       } else {
+        assertImageExport(exportSettings);
         const res = await compileImagesExport({
           sourceDocs,
           pages,
@@ -3873,19 +4435,20 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           exportSettings,
           magic,
         });
-        await saveBytesToDisk(
+        told = await saveThenTell(
           res.bytes,
-          `${baseName || 'document'}-kaona.${res.extension}`,
+          `${baseName}-${BRAND_SLUG}.${res.extension}`,
           res.mimeType,
           res.extension
         );
       }
+      if (!told) return 'not-written';
       playKaonaSound('done');
-      return true;
+      return 'done';
     } catch (err) {
       console.error('Export failed:', err);
-      showToast('Erreur lors de l’export');
-      return false;
+      showToast(failureText(err, tx`Erreur lors de l’export`));
+      return 'failed';
     } finally {
       setIsExporting(false);
     }
@@ -3899,7 +4462,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     magic,
     cryptoSeal.enabled,
     compileCurrentPdfBytesForSave,
-    saveBytesToDisk,
+    saveThenTell,
     showToast,
   ]);
 
@@ -3927,7 +4490,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       setPinnedSnippets((prev) => [newPin, ...prev.slice(0, 19)]);
       setActiveTool('select');
       showToast(
-        `Extrait de la Page ${payload.pageNumber} épinglé ! (Copier image / texte en bas à droite)`
+        tx`Extrait de la Page ${payload.pageNumber} épinglé ! (Copier image / texte en bas à droite)`
       );
     },
     [activeTabId, metadata.title, showToast]
@@ -3935,8 +4498,13 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
   // v2.3.0: Official PAdES / PKCS#7 (.p12 / .pfx) Cryptographic Signing (validated-signature banner in PDF readers)
   const handleSignWorkspaceWithPades = useCallback(
-    async (options: SignPdfPadesOptions, action: 'download' | 'open') => {
+    async (options: SignPdfPadesOptions, action: 'download' | 'open'): Promise<boolean | void> => {
       if (pages.length === 0) return;
+      // Chiffrer après la signature l'invaliderait : on le dit au lieu d'ignorer le mot de passe.
+      if (exportSettings.passwordProtected) {
+        showToast(safetyString(language, 'signNoPassword'));
+        return;
+      }
       setIsExporting(true);
       try {
         const basePdfBytes = await exportWorkspaceToPdfBytes({
@@ -3949,17 +4517,16 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           magic,
         });
         const { signedPdfBytes } = await signPdfWithPadesPkcs7(basePdfBytes, options);
-        const baseName = (metadata.title || 'Contrat-Kaona')
-          .replace(/[^a-zA-Z0-9_-]+/g, '-')
-          .replace(/^-|-$/g, '');
-        const outName = `${baseName || 'Document'}-signe.pdf`;
+        const baseName = documentFileBase(metadata.title, `Contrat-${BRAND_NAME}`);
+        const outName = `${baseName}-signe.pdf`;
 
         if (action === 'open') {
-          await handleOpenGeneratedPdfInNewTab(signedPdfBytes, outName);
-          showToast('PDF signé (PKCS#7 détaché, sans horodatage) ouvert.');
+          const { fileName } = await safeRedactionReport({ sourceDocs, pages, annotations });
+          await handleOpenGeneratedPdfInNewTab(signedPdfBytes, fileName(outName));
+          showToast(tx`PDF signé (PKCS#7 détaché, sans horodatage) ouvert.`);
         } else {
-          await saveBytesToDisk(signedPdfBytes, outName, 'application/pdf', 'pdf');
-          showToast('PDF signé (PKCS#7 détaché, sans horodatage) exporté.');
+          if (!(await saveThenTell(signedPdfBytes, outName, 'application/pdf', 'pdf'))) return false;
+          showToast(tx`PDF signé (PKCS#7 détaché, sans horodatage) exporté.`);
         }
       } finally {
         setIsExporting(false);
@@ -3974,7 +4541,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       exportSettings,
       magic,
       handleOpenGeneratedPdfInNewTab,
-      saveBytesToDisk,
+      saveThenTell,
       showToast,
     ]
   );
@@ -3984,33 +4551,25 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     if (pages.length === 0) return;
     setIsExporting(true);
     try {
-      const pdfBytes = await compileCurrentPdfBytesForSave();
-      const baseName = (metadata.title || 'Document-Kaona')
-        .replace(/[^a-zA-Z0-9_-]+/g, '-')
-        .replace(/^-|-$/g, '');
-      const fileName = `${baseName || 'Document'}.pdf`;
+      const pdfBytes = await compileCurrentPdfBytesForSave('export');
+      const baseName = documentFileBase(metadata.title, `Document-${BRAND_NAME}`);
+      const report = await safeRedactionReport({ sourceDocs, pages, annotations });
+      const fileName = shortFileName(report.fileName(`${baseName}.pdf`));
 
-      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        const copyBuf = new Uint8Array(pdfBytes.byteLength);
-        copyBuf.set(pdfBytes);
-        const pdfFile = new File([copyBuf], fileName, { type: 'application/pdf' });
-        if (!navigator.canShare || navigator.canShare({ files: [pdfFile] })) {
-          await navigator.share({
-            title: metadata.title || fileName,
-            files: [pdfFile],
-          });
-          return;
-        }
+      const files = [{ name: fileName, bytes: pdfBytes, mimeType: 'application/pdf' }];
+      if (canShareFiles(files)) {
+        const notice = visibleElsewhereNotice(language, report.visibleElsewhere);
+        if (notice) showToast(notice);
+        await shareFiles(files, report.title(metadata.title) || fileName);
+        return;
       }
       await saveBytesToDisk(pdfBytes, fileName, 'application/pdf', 'pdf');
-    } catch (err: any) {
-      if (err?.name !== 'AbortError') {
-        showToast('Partage terminé ou téléchargé');
-      }
+    } catch (err) {
+      showToast(failureText(err, tx`Partage terminé ou téléchargé`));
     } finally {
       setIsExporting(false);
     }
-  }, [pages.length, compileCurrentPdfBytesForSave, metadata.title, saveBytesToDisk, showToast]);
+  }, [sourceDocs, pages, annotations, language, compileCurrentPdfBytesForSave, metadata.title, saveBytesToDisk, showToast]);
 
   const handleExtractPagesToPdf = useCallback(
     async (pageIndices: number[], label: string) => {
@@ -4021,6 +4580,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         const pdfBytes = await exportWorkspaceToPdfBytes({
           sourceDocs,
           pages: selectedPages,
+          workspacePages: pages,
           annotations,
           watermark,
           metadata,
@@ -4029,7 +4589,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         });
         await saveBytesToDisk(
           pdfBytes,
-          `kaona-${label}.pdf`,
+          `${BRAND_SLUG}-${label}.pdf`,
           'application/pdf',
           'pdf'
         );
@@ -4058,6 +4618,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         const singlePageBytes = await exportWorkspaceToPdfBytes({
           sourceDocs,
           pages: [pages[i]],
+          workspacePages: pages,
           annotations,
           watermark,
           metadata,
@@ -4069,10 +4630,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       const zipBytes = await zip.generateAsync({ type: 'uint8array' });
       await saveBytesToDisk(
         zipBytes,
-        `kaona-pages-separees-${pages.length}p.zip`,
+        `${BRAND_SLUG}-pages-separees-${pages.length}p.zip`,
         'application/zip',
         'zip'
       );
+    } catch (err) {
+      showToast(failureText(err, tx`Erreur lors de l’export`));
     } finally {
       setIsExporting(false);
     }
@@ -4085,6 +4648,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     exportSettings,
     magic,
     saveBytesToDisk,
+    showToast,
+    failureText,
   ]);
 
   const handleConvertImagesToPdf = useCallback(
@@ -4139,7 +4704,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           setUndoStack([]);
           setRedoStack([]);
           showToast(
-            `${files.length} image(s) → PDF (${newPages.length} p.)`
+            noticeString(language, 'imagesToPdf', { count: files.length, pages: newPages.length })
           );
         } else {
           pushUndo();
@@ -4149,10 +4714,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         }
       } catch (err) {
         console.error('Convert images to PDF failed:', err);
-        showToast('Error converting images to PDF');
+        showToast(noticeString(language, 'imagesPdfError'));
       }
     },
-    [pushUndo, showToast, activeTabId, watermark]
+    [pushUndo, showToast, activeTabId, watermark, language]
   );
 
   const handleConvertMarkdownToPdf = useCallback(
@@ -4169,7 +4734,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           fontScale: 'normal',
           orientation: 'portrait',
         });
-        const fileName = `${(title || 'Document-Markdown').replace(/[^a-zA-Z0-9_-]+/g, '-')}.pdf`;
+        const fileName = `${documentFileBase(title, 'Document-Markdown')}.pdf`;
         const {
           sourceDoc,
           pages: newPages,
@@ -4182,7 +4747,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           clearPdfjsCache();
           const mdState: MarkdownSourceState = {
             rawText: mdText,
-            title: title || 'Document Markdown',
+            title: title || tx`Document Markdown`,
             fontScale: 'normal',
             orientation: 'portrait',
           };
@@ -4192,7 +4757,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               ...prev,
               {
                 id: newId,
-                title: title || 'Document Markdown',
+                title: title || tx`Document Markdown`,
                 sourceDocs: [sourceDoc],
                 pages: newPages,
                 annotations: [],
@@ -4226,10 +4791,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         }
       } catch (err) {
         console.error('Markdown to PDF failed:', err);
-        showToast('Error converting Markdown to PDF');
+        showToast(noticeString(language, 'markdownPdfError'));
       }
     },
-    [pushUndo, showToast, readingComfortMode, activeTabId, watermark]
+    [pushUndo, showToast, readingComfortMode, activeTabId, watermark, language]
   );
 
   const handleQuickExportFormat = useCallback(
@@ -4241,9 +4806,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       if (pages.length === 0) return;
       setIsExporting(true);
       try {
-        const baseName = (metadata.title || 'document-kaona')
-          .replace(/[^a-zA-Z0-9_-]+/g, '-')
-          .replace(/^-|-$/g, '');
+        const baseName = documentFileBase(metadata.title, `document-${BRAND_SLUG}`);
         const customSettings: ExportSettings = {
           ...exportSettings,
           format,
@@ -4262,11 +4825,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           });
           await saveBytesToDisk(
             pdfBytes,
-            `${baseName || 'document'}-${colorFilter === 'scanner-bw' ? 'scan-nb' : 'kaona'}.pdf`,
+            `${baseName}-${colorFilter === 'scanner-bw' ? 'scan-nb' : BRAND_SLUG}.pdf`,
             'application/pdf',
             'pdf'
           );
         } else {
+          assertImageExport(customSettings);
           const res = await compileImagesExport({
             sourceDocs,
             pages,
@@ -4278,7 +4842,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           });
           await saveBytesToDisk(
             res.bytes,
-            `${baseName || 'document'}${longImage ? '-panorama' : ''}.${res.extension}`,
+            `${baseName}${longImage ? '-panorama' : ''}.${res.extension}`,
             res.mimeType,
             res.extension
           );
@@ -4303,9 +4867,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     if (pages.length === 0) return;
     setIsExporting(true);
     try {
-      const baseName = (metadata.title || 'document-kaona')
-        .replace(/[^a-zA-Z0-9_-]+/g, '-')
-        .replace(/^-|-$/g, '');
+      const baseName = documentFileBase(metadata.title, `document-${BRAND_SLUG}`);
       const compiledBytes = await exportWorkspaceToPdfBytes({
         sourceDocs,
         pages,
@@ -4314,14 +4876,17 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         metadata,
         exportSettings,
         magic,
+        postProcess: createTwoUpPdfBytes,
       });
-      const twoUpBytes = await createTwoUpPdfBytes(compiledBytes);
+      const twoUpBytes = compiledBytes;
       await saveBytesToDisk(
         twoUpBytes,
-        `${baseName || 'document'}-2up-paysage.pdf`,
+        `${baseName}-2up-paysage.pdf`,
         'application/pdf',
         'pdf'
       );
+    } catch (err) {
+      showToast(failureText(err, tx`Erreur lors de l’export`));
     } finally {
       setIsExporting(false);
     }
@@ -4334,15 +4899,15 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     exportSettings,
     magic,
     saveBytesToDisk,
+    showToast,
+    failureText,
   ]);
 
   const handleExportFourUpPdf = useCallback(async () => {
     if (pages.length === 0) return;
     setIsExporting(true);
     try {
-      const baseName = (metadata.title || 'document-kaona')
-        .replace(/[^a-zA-Z0-9_-]+/g, '-')
-        .replace(/^-|-$/g, '');
+      const baseName = documentFileBase(metadata.title, `document-${BRAND_SLUG}`);
       const compiledBytes = await exportWorkspaceToPdfBytes({
         sourceDocs,
         pages,
@@ -4351,14 +4916,17 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         metadata,
         exportSettings,
         magic,
+        postProcess: createFourUpPdfBytes,
       });
-      const fourUpBytes = await createFourUpPdfBytes(compiledBytes);
+      const fourUpBytes = compiledBytes;
       await saveBytesToDisk(
         fourUpBytes,
-        `${baseName || 'document'}-grille-4up.pdf`,
+        `${baseName}-grille-4up.pdf`,
         'application/pdf',
         'pdf'
       );
+    } catch (err) {
+      showToast(failureText(err, tx`Erreur lors de l’export`));
     } finally {
       setIsExporting(false);
     }
@@ -4371,15 +4939,15 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     exportSettings,
     magic,
     saveBytesToDisk,
+    showToast,
+    failureText,
   ]);
 
   const handleExportBookletPdf = useCallback(async () => {
     if (pages.length === 0) return;
     setIsExporting(true);
     try {
-      const baseName = (metadata.title || 'document-kaona')
-        .replace(/[^a-zA-Z0-9_-]+/g, '-')
-        .replace(/^-|-$/g, '');
+      const baseName = documentFileBase(metadata.title, `document-${BRAND_SLUG}`);
       const compiledBytes = await exportWorkspaceToPdfBytes({
         sourceDocs,
         pages,
@@ -4388,14 +4956,17 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         metadata,
         exportSettings,
         magic,
+        postProcess: createBookletPdfBytes,
       });
-      const bookletBytes = await createBookletPdfBytes(compiledBytes);
+      const bookletBytes = compiledBytes;
       await saveBytesToDisk(
         bookletBytes,
-        `${baseName || 'document'}-livret-booklet.pdf`,
+        `${baseName}-livret-booklet.pdf`,
         'application/pdf',
         'pdf'
       );
+    } catch (err) {
+      showToast(failureText(err, tx`Erreur lors de l’export`));
     } finally {
       setIsExporting(false);
     }
@@ -4408,36 +4979,32 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     exportSettings,
     magic,
     saveBytesToDisk,
+    showToast,
+    failureText,
   ]);
 
   // Manual & Auto Crop handlers
   const handleApplyCropBox = useCallback(
     (cropBox: CropBoxNormalized | undefined, applyToAllPages: boolean) => {
-      pushUndo();
-      setPages((prev) =>
-        prev.map((p, idx) => {
-          if (applyToAllPages || idx === activePageIndex) {
-            return { ...p, cropBox: cropBox ? { ...cropBox } : undefined };
-          }
-          return p;
-        })
+      changeShownPages((p, idx) =>
+        applyToAllPages || idx === activePageIndex ? { ...p, cropBox: cropBox ? { ...cropBox } : undefined } : p
       );
       if (!cropBox) {
         showToast(
           applyToAllPages
-            ? 'Marges réinitialisées sur toutes les pages'
-            : `Marges réinitialisées sur la Page ${activePageIndex + 1}`
+            ? tx`Marges réinitialisées sur toutes les pages`
+            : tx`Marges réinitialisées sur la Page ${activePageIndex + 1}`
         );
       } else {
         setActiveTool('select');
         showToast(
           applyToAllPages
-            ? `Recadrage appliqué aux ${pages.length} pages`
-            : `Page ${activePageIndex + 1} recadrée`
+            ? tx`Recadrage appliqué aux ${pages.length} pages`
+            : tx`Page ${activePageIndex + 1} recadrée`
         );
       }
     },
-    [pushUndo, activePageIndex, pages.length, showToast]
+    [changeShownPages, activePageIndex, pages.length, showToast]
   );
 
   const handleAutoCropPage = useCallback(
@@ -4447,39 +5014,29 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       const srcDoc = sourceDocs.find((s) => s.id === currentPage.sourceDocId);
       if (!srcDoc) return;
       try {
-        const detected = await autoDetectWhitespaceCropBox(srcDoc, currentPage);
-        pushUndo();
-        setPages((prev) =>
-          prev.map((p, idx) =>
-            applyAll || idx === activePageIndex ? { ...p, cropBox: detected } : p
-          )
-        );
+        const detected = await autoDetectWhitespaceCropBox(srcDoc, currentPage, annotations);
+        changeShownPages((p, idx) => (applyAll || idx === activePageIndex ? { ...p, cropBox: detected } : p));
         showToast(
           applyAll
-            ? 'Auto-recadrage des marges blanches appliqué à tout le PDF'
-            : `Marges blanches rognées automatiquement (Page ${activePageIndex + 1})`
+            ? tx`Auto-recadrage des marges blanches appliqué à tout le PDF`
+            : tx`Marges blanches rognées automatiquement (Page ${activePageIndex + 1})`
         );
       } catch {
-        showToast('Impossible de détecter automatiquement les marges');
+        showToast(tx`Impossible de détecter automatiquement les marges`);
       }
     },
-    [pages, activePageIndex, sourceDocs, pushUndo, showToast]
+    [pages, activePageIndex, sourceDocs, annotations, changeShownPages, showToast]
   );
 
   // Deskew handlers
   const handleUpdatePageDeskew = useCallback(
     (angleDeg: number, applyAll: boolean) => {
-      pushUndo();
-      setPages((prev) =>
-        prev.map((p, idx) =>
-          applyAll || idx === activePageIndex ? { ...p, deskewAngle: angleDeg } : p
-        )
-      );
+      changeShownPages((p, idx) => (applyAll || idx === activePageIndex ? { ...p, deskewAngle: angleDeg } : p));
       if (angleDeg === 0) {
-        showToast('Inclinaison réinitialisée à 0°');
+        showToast(tx`Inclinaison réinitialisée à 0°`);
       }
     },
-    [pushUndo, activePageIndex, showToast]
+    [changeShownPages, activePageIndex, showToast]
   );
 
   const handleTriggerAutoDeskew = useCallback(async () => {
@@ -4488,29 +5045,24 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     const srcDoc = sourceDocs.find((s) => s.id === currentPage.sourceDocId);
     if (!srcDoc) return;
     try {
-      showToast('Analyse de l’inclinaison des lignes du scan en cours…');
-      const bestAngle = await autoDetectDeskewAngle(srcDoc, currentPage);
-      pushUndo();
-      setPages((prev) =>
-        prev.map((p, idx) =>
-          idx === activePageIndex ? { ...p, deskewAngle: bestAngle } : p
-        )
-      );
+      showToast(tx`Analyse de l’inclinaison des lignes du scan en cours…`);
+      const bestAngle = await autoDetectDeskewAngle(srcDoc, currentPage, annotations);
+      changeShownPages((p, idx) => (idx === activePageIndex ? { ...p, deskewAngle: bestAngle } : p));
       showToast(
         bestAngle === 0
-          ? 'Page déjà parfaitement droite (0.0°)'
-          : `Scan redressé automatiquement (${bestAngle > 0 ? '+' : ''}${bestAngle}°)`
+          ? tx`Page déjà parfaitement droite (0.0°)`
+          : tx`Scan redressé automatiquement (${bestAngle > 0 ? '+' : ''}${bestAngle}°)`
       );
     } catch {
-      showToast('Erreur lors de l’auto-redressement');
+      showToast(tx`Erreur lors de l’auto-redressement`);
     }
-  }, [pages, activePageIndex, sourceDocs, pushUndo, showToast]);
+  }, [pages, activePageIndex, sourceDocs, annotations, changeShownPages, showToast]);
 
   // Unlock password-protected PDF
   const handleUnlockProtectedPdfFile = useCallback(
     async (file: File, password: string) => {
       try {
-        showToast('Déverrouillage du PDF en cours…');
+        showToast(tx`Déverrouillage du PDF en cours…`);
         const buf = await file.arrayBuffer();
         const unlockedBytes = await unlockPasswordProtectedPdfBytes(
           new Uint8Array(buf),
@@ -4522,6 +5074,9 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           pages: newPages,
           metadata: fileMeta,
         } = await inspectPdfBytes(unlockedBytes, cleanName);
+        sourceDoc.contentHash = await contentHashOf(new Uint8Array(buf));
+        sourceDoc.openedFile = file.name;
+        sourceDoc.openedWithPassword = true;
 
         clearPdfjsCache();
         setSourceDocs([sourceDoc]);
@@ -4532,11 +5087,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         setMetadata(fileMeta);
         setUndoStack([]);
         setRedoStack([]);
-        showToast(`PDF déverrouillé et ouvert (${newPages.length} pages) !`);
+        setActiveOriginFilePath(undefined);
+        showToast(tx`PDF déverrouillé et ouvert (${newPages.length} pages)`);
         await saveBytesToDisk(unlockedBytes, cleanName, 'application/pdf', 'pdf');
       } catch (err) {
         console.error('Unlock PDF failed:', err);
-        showToast('Mot de passe incorrect ou chiffrement non pris en charge');
+        showToast(tx`Mot de passe incorrect ou chiffrement non pris en charge`);
       }
     },
     [saveBytesToDisk, showToast]
@@ -4550,8 +5106,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       try {
         showToast(
           deepRebuild
-            ? 'Reconstruction profonde & réparation des pages…'
-            : 'Nettoyage Anti-Tracking & réparation XRef…'
+            ? tx`Reconstruction profonde & réparation des pages…`
+            : tx`Nettoyage Anti-Tracking & réparation XRef…`
         );
         const compiled = await exportWorkspaceToPdfBytes({
           sourceDocs,
@@ -4564,28 +5120,25 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             sanitizeAntiTracking: true,
           },
           magic,
+          postProcess: (bytes) => sanitizeAndRepairPdfBytes(bytes, deepRebuild),
         });
-        const cleanBytes = await sanitizeAndRepairPdfBytes(
-          compiled,
-          deepRebuild
-        );
-        const baseName = (metadata.title || 'document-kaona')
-          .replace(/[^a-zA-Z0-9_-]+/g, '-')
-          .replace(/^-|-$/g, '');
-        await saveBytesToDisk(
+        const cleanBytes = compiled;
+        const baseName = documentFileBase(metadata.title, `document-${BRAND_SLUG}`);
+        const told = await saveThenTell(
           cleanBytes,
-          `${baseName || 'document'}-${deepRebuild ? 'repare' : 'sanitized'}.pdf`,
+          `${baseName}-${deepRebuild ? 'repare' : 'sanitized'}.pdf`,
           'application/pdf',
           'pdf'
         );
+        if (!told) return;
         showToast(
           deepRebuild
-            ? 'PDF reconstruit et réparé avec succès'
-            : 'PDF nettoyé (Anti-Tracking & XRef) avec succès'
+            ? tx`PDF reconstruit et réparé avec succès`
+            : tx`PDF nettoyé (Anti-Tracking & XRef) avec succès`
         );
       } catch (err) {
         console.error('Sanitize/Repair failed:', err);
-        showToast('Erreur lors de la réparation du PDF');
+        showToast(failureText(err, tx`Erreur lors de la réparation du PDF`));
       } finally {
         setIsExporting(false);
       }
@@ -4614,19 +5167,19 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         setActiveMatchIdx(0);
         return;
       }
-      const results = await searchFullTextInWorkspace(sourceDocs, pages, queryText, mode);
+      const results = await searchFullTextInWorkspace(sourceDocs, pages, annotations, queryText, mode);
       setSearchMatches(results);
       setActiveMatchIdx(0);
       if (results.length > 0) {
-        setActivePageIndex(results[0].pageIndex);
+        showSearchMatch(results[0]);
         showToast(
-          `${results.length} occurrence(s) trouvée(s) dans le document`
+          tx`${results.length} occurrence(s) trouvée(s) dans le document`
         );
       } else {
-        showToast('Aucune occurrence trouvée');
+        showToast(tx`Aucune occurrence trouvée`);
       }
     },
-    [sourceDocs, pages, showToast]
+    [sourceDocs, pages, annotations, showSearchMatch, showToast]
   );
 
   const handleBatchHighlightOrRedactMatches = useCallback(
@@ -4648,8 +5201,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       setAnnotations((prev) => [...prev, ...newAnns]);
       showToast(
         action === 'redact'
-          ? `${newAnns.length} occurrence(s) caviardée(s) en noir (RGPD) sur tout le PDF`
-          : `${newAnns.length} occurrence(s) surlignée(s) sur tout le PDF`
+          ? tx`${newAnns.length} occurrence(s) caviardée(s) en noir (RGPD) sur tout le PDF`
+          : tx`${newAnns.length} occurrence(s) surlignée(s) sur tout le PDF`
       );
     },
     [searchMatches, pushUndo, showToast]
@@ -4674,16 +5227,18 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             nextSourceDocs.push(src);
           }
         }
+        for (const f of updatedFields) forgetTypedValues(f.sourceDocId);
         setSourceDocs(nextSourceDocs);
+        setActiveTabIsDirty(true);
         setFormFields(flattenAfterFill ? [] : updatedFields);
         showToast(
           flattenAfterFill
-            ? 'Formulaire rempli et aplati définitivement dans le PDF'
-            : 'Champs du formulaire mis à jour dans le PDF'
+            ? tx`Formulaire rempli et aplati définitivement dans le PDF`
+            : tx`Champs du formulaire mis à jour dans le PDF`
         );
       } catch (err) {
         console.error('Apply form fields failed:', err);
-        showToast('Erreur lors de l’application des champs du formulaire');
+        showToast(tx`Erreur lors de l’application des champs du formulaire`);
       }
     },
     [sourceDocs, showToast]
@@ -4693,32 +5248,32 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     const currentPage = pages[activePageIndex];
     if (!currentPage) return;
     try {
-      const sha256Hex =
-        signatureVerification?.sha256Hex ||
-        (sourceDocs[0] ? await computeSha256Hex(sourceDocs[0].bytes) : 'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855');
       const auditUuid = `KAONA-${Date.now().toString(36).toUpperCase()}`;
       const badgeDataUrl = await renderCryptoSealCartoucheDataUrl(
         cryptoSeal,
-        sha256Hex,
-        auditUuid
+        await printedFingerprint(),
+        auditUuid,
+        language
       );
       placeAnnotationOnActivePage('stamp', 0.62, 0.82, {
         imageDataUrl: badgeDataUrl,
         width: 0.42,
         height: 0.125,
       });
-      showToast(`Cartouche de Scellé Cryptographique SHA-256 apposé sur la Page ${activePageIndex + 1}`);
+      showToast(sealUi(language, 'placed', { page: activePageIndex + 1 }));
     } catch {
-      showToast('Erreur lors de la création du cartouche SHA-256');
+      showToast(sealUi(language, 'failed'));
     }
-  }, [pages, activePageIndex, signatureVerification, sourceDocs, cryptoSeal, placeAnnotationOnActivePage, showToast]);
+  }, [pages, activePageIndex, printedFingerprint, cryptoSeal, placeAnnotationOnActivePage, showToast, language]);
 
   const handleExportCryptographicallySealedPdf = useCallback(async () => {
     if (pages.length === 0) return;
     setIsExporting(true);
     try {
-      showToast('Scellement cryptographique ECDSA P-256 & génération du Certificat de Preuve…');
-      let pdfBytes = await exportWorkspaceToPdfBytes({
+      showToast(sealUi(language, 'working'));
+      const file = await printedFingerprint();
+      let auditUuid = '';
+      const sealedBytes = await exportWorkspaceToPdfBytes({
         sourceDocs,
         pages,
         annotations,
@@ -4726,33 +5281,38 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         metadata,
         exportSettings,
         magic,
+        postProcess: async (bytes, metadata) => {
+          let out = bytes;
+          if (legalBates.enabled || legalBates.batesEnabled) {
+            out = await applyLegalHeaderFooterAndBatesToPdfBytes(
+              out,
+              legalBates,
+              metadata.title || 'Document'
+            );
+          }
+          const sealed = await sealPdfWithCryptographicProof(
+            out,
+            cryptoSeal,
+            metadata.title || 'Document',
+            annotations.length,
+            language,
+            file
+          );
+          auditUuid = sealed.auditUuid;
+          return sealed.sealedBytes;
+        },
       });
-      if (legalBates.enabled || legalBates.batesEnabled) {
-        pdfBytes = await applyLegalHeaderFooterAndBatesToPdfBytes(
-          pdfBytes,
-          legalBates,
-          metadata.title || 'Document'
-        );
-      }
-      const { sealedBytes, auditUuid } = await sealPdfWithCryptographicProof(
-        pdfBytes,
-        cryptoSeal,
-        metadata.title || 'Document Signé Kaona',
-        annotations.length
-      );
-      const baseName = (metadata.title || 'document-kaona')
-        .replace(/[^a-zA-Z0-9_-]+/g, '-')
-        .replace(/^-|-$/g, '');
-      await saveBytesToDisk(
+      const baseName = documentFileBase(metadata.title, `document-${BRAND_SLUG}`);
+      const told = await saveThenTell(
         sealedBytes,
-        `${baseName || 'document'}-scelle-sha256.pdf`,
+        `${baseName}-empreinte-sha256.pdf`,
         'application/pdf',
         'pdf'
       );
-      showToast(`PDF scellé cryptographiquement (${auditUuid}) !`);
+      if (told) showToast(sealUi(language, file ? 'exported' : 'exportedNone', { id: auditUuid }));
     } catch (err) {
-      console.error('Cryptographic seal export failed:', err);
-      showToast('Erreur lors du scellement cryptographique');
+      console.error('Fingerprint export failed:', err);
+      showToast(failureText(err, sealUi(language, 'failed')));
     } finally {
       setIsExporting(false);
     }
@@ -4766,15 +5326,16 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     magic,
     legalBates,
     cryptoSeal,
-    saveBytesToDisk,
-    showToast,
+    printedFingerprint,
+    saveThenTell,
+    showToast, language,
   ]);
 
   const handleExportWithLegalBatesNow = useCallback(async () => {
     if (pages.length === 0) return;
     setIsExporting(true);
     try {
-      let pdfBytes = await exportWorkspaceToPdfBytes({
+      const pdfBytes = await exportWorkspaceToPdfBytes({
         sourceDocs,
         pages,
         annotations,
@@ -4782,21 +5343,22 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         metadata,
         exportSettings,
         magic,
+        postProcess: (bytes, metadata) =>
+          applyLegalHeaderFooterAndBatesToPdfBytes(
+            bytes,
+            { ...legalBates, enabled: true },
+            metadata.title || 'Document'
+          ),
       });
-      pdfBytes = await applyLegalHeaderFooterAndBatesToPdfBytes(
-        pdfBytes,
-        { ...legalBates, enabled: true },
-        metadata.title || 'Document'
-      );
-      const baseName = (metadata.title || 'document-kaona')
-        .replace(/[^a-zA-Z0-9_-]+/g, '-')
-        .replace(/^-|-$/g, '');
+      const baseName = documentFileBase(metadata.title, `document-${BRAND_SLUG}`);
       await saveBytesToDisk(
         pdfBytes,
-        `${baseName || 'document'}-bates-juridique.pdf`,
+        `${baseName}-bates-juridique.pdf`,
         'application/pdf',
         'pdf'
       );
+    } catch (err) {
+      showToast(failureText(err, tx`Erreur lors de l’export`));
     } finally {
       setIsExporting(false);
     }
@@ -4810,6 +5372,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     magic,
     legalBates,
     saveBytesToDisk,
+    showToast,
+    failureText,
   ]);
 
   // Translate all detected paragraph blocks on the active page in 1 click
@@ -4821,14 +5385,14 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
     setIsTranslatingFullPage(true);
     showToast(
-      `Analyse & traduction de tous les paragraphes de la Page ${activePageIndex + 1}…`
+      tx`Analyse & traduction de tous les paragraphes de la Page ${activePageIndex + 1}…`
     );
     try {
-      const spans = await extractNormalizedTextSpansForPage(srcDoc, currentPage);
+      const spans = await extractNormalizedTextSpansForPage(srcDoc, currentPage, annotations);
       const blocks = autoDetectPageParagraphBlocks(spans);
       if (blocks.length === 0) {
         showToast(
-          'Aucun paragraphe textuel détecté sur cette page (sélectionnez une zone manuellement)'
+          tx`Aucun paragraphe textuel détecté sur cette page (sélectionnez une zone manuellement)`
         );
         return;
       }
@@ -4861,7 +5425,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           y: blk.y,
           width: blk.width,
           height: blk.height,
-          text: 'Traduction en cours…',
+          text: tx`Traduction en cours…`,
           sourceText: blk.text,
           sourceLang: translateSourceLang,
           targetLang: translateTargetLang,
@@ -4895,10 +5459,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         (l) => l.code === translateTargetLang
       );
       showToast(
-        `${blocks.length} paragraphe(s) traduit(s) sur place vers ${targetInfo?.flag || ''} ${targetInfo?.label || translateTargetLang} !`
+        tx`${blocks.length} paragraphe(s) traduit(s) sur place vers ${targetInfo?.flag || ''} ${targetInfo?.label || translateTargetLang}`
       );
     } catch {
-      showToast('Erreur lors de la traduction intégrale de la page');
+      showToast(tx`Erreur lors de la traduction intégrale de la page`);
     } finally {
       setIsTranslatingFullPage(false);
     }
@@ -5008,14 +5572,15 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
   const handleExportReviewSheetMarkdown = useCallback(async () => {
     if (reviewAnnotations.length === 0) {
-      showToast('Aucune note ou surlignage à exporter');
+      showToast(tx`Aucune note ou surlignage à exporter`);
       return;
     }
+    const report = await safeRedactionReport({ sourceDocs, pages, annotations });
     const lines: string[] = [
-      `# Fiche de Relecture — ${metadata.title || 'Document'}`,
+      tx`# Notes de relecture — ${report.title(metadata.title || '') || 'Document'}`,
       ``,
       `- **Date** : ${new Date().toLocaleString(localeBcp47)}`,
-      `- **Annotations recensées** : ${reviewAnnotations.length}`,
+      tx`- **Annotations** : ${reviewAnnotations.length}`,
       ``,
       `---`,
       ``,
@@ -5029,34 +5594,33 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       const badge =
         ann.type === 'sticky-note'
           ? ann.noteResolved
-            ? 'Note (Résolue)'
+            ? tx`Note (Résolue)`
             : 'Note'
           : ann.type === 'highlight'
-          ? 'Surlignage'
+          ? tx`Surlignage`
           : ann.type === 'underline'
-          ? 'Souligné'
+          ? tx`Souligné`
           : ann.type === 'strikethrough'
-          ? 'Texte barré'
-          : 'Légende';
-      const content = (ann.text || ann.snappedText || '(Zone annotée)').trim();
-      lines.push(`- **${badge}**${ann.noteAuthor ? ` _(${ann.noteAuthor})_` : ''} : ${content}`);
-      if (ann.noteReplies && ann.noteReplies.length > 0) {
+          ? tx`Texte barré`
+          : tx`Légende`;
+      const content = report.note(ann, (ann.text || ann.snappedText || tx`(Zone annotée)`).trim());
+      const author = report.note(ann, ann.noteAuthor || '');
+      lines.push(`- **${badge}**${author ? ` _(${author})_` : ''} : ${content ?? safetyString(language, 'coveredPassage')}`);
+      if (content !== null && ann.noteReplies && ann.noteReplies.length > 0) {
         for (const rep of ann.noteReplies) {
-          lines.push(`  - ↳ **${rep.author}** : ${rep.text}`);
+          lines.push(`  - ↳ **${report.note(ann, rep.author)}** : ${report.note(ann, rep.text)}`);
         }
       }
     }
     const mdBytes = new TextEncoder().encode(lines.join('\n'));
-    const safeTitle = (metadata.title || 'relecture')
-      .replace(/[^a-zA-Z0-9_-]+/g, '-')
-      .replace(/^-|-$/g, '');
+    const safeTitle = documentFileBase(metadata.title, 'relecture');
     await saveBytesToDisk(
       mdBytes,
-      `Fiche-Relecture-${safeTitle || 'document'}.md`,
+      `Fiche-Relecture-${safeTitle}.md`,
       'text/markdown;charset=utf-8',
       'md'
     );
-  }, [reviewAnnotations, metadata.title, localeBcp47, saveBytesToDisk, showToast]);
+  }, [reviewAnnotations, sourceDocs, pages, annotations, metadata.title, language, localeBcp47, saveBytesToDisk, showToast]);
 
   const spreadRows = useMemo<number[][]>(() => {
     if (pages.length === 0) return [];
@@ -5089,56 +5653,59 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
   const activeSpreadRow = spreadRows[activeSpreadRowIdx] || [activePageIndex];
 
   // ─── v1.8.0 Handlers: Smart Autofill, Local AI Audit Fixes, Wireless QR Bridge ───
-  const handleDropAutofillTextAt = useCallback(
-    (snippetText: string, normX: number, normY: number, targetPageIdx?: number) => {
-      const clean = snippetText.trim();
-      if (!clean) return;
-      const idx = typeof targetPageIdx === 'number' ? targetPageIdx : activePageIndex;
-      const estW = Math.min(0.62, Math.max(0.16, clean.length * 0.0085 + 0.03));
+  /** Pose une mention entière : le cadre est mesuré avec la police du PDF, et reste dans la page. */
+  const placeMention = useCallback(
+    async (text: string, normX: number, normY: number, idx: number, look: Partial<PageAnnotation> = {}) => {
+      const page = pages[idx];
+      if (!page) return;
+      const fontSize = look.fontSize ?? 11.5;
+      const box = await measuredTextBox(text, page, { fontSize, maxWidth: 0.9 });
+      const within = (at: number, size: number) => Math.max(0.02, Math.min(0.98 - size, at));
       placeAnnotationOnActivePage(
         'text',
         normX,
         normY,
         {
-          text: clean,
-          width: estW,
-          height: 0.036,
-          fontSize: 11.5,
+          ...box,
+          x: within(normX - 0.14, box.width),
+          y: within(normY - 0.0275, box.height),
           color: '#0f172a',
           backgroundColor: 'transparent',
+          ...look,
+          fontSize,
         },
         idx
       );
-      showToast(`« ${clean.slice(0, 28)} » déposé sur la Page ${idx + 1}`);
     },
-    [activePageIndex, placeAnnotationOnActivePage, showToast]
+    [pages, placeAnnotationOnActivePage]
+  );
+
+  const handleDropAutofillTextAt = useCallback(
+    async (snippetText: string, normX: number, normY: number, targetPageIdx?: number) => {
+      const clean = snippetText.trim();
+      if (!clean) return;
+      const idx = typeof targetPageIdx === 'number' ? targetPageIdx : activePageIndex;
+      await placeMention(clean, normX, normY, idx);
+      showToast(tx`« ${clean.slice(0, 28)} » déposé sur la Page ${idx + 1}`);
+    },
+    [activePageIndex, placeMention, showToast]
   );
 
   const handlePlaceAutofillSnippet = useCallback(
-    (snippetText: string) => {
+    async (snippetText: string) => {
       const clean = snippetText.trim();
       if (!clean) return;
-      const estW = Math.min(0.62, Math.max(0.16, clean.length * 0.0085 + 0.03));
-      placeAnnotationOnActivePage('text', 0.34, 0.72, {
-        text: clean,
-        width: estW,
-        height: 0.036,
-        fontSize: 11.5,
-        color: '#0f172a',
-        backgroundColor: 'transparent',
-      });
-      showToast(`« ${clean.slice(0, 28)} » apposé sur la Page ${activePageIndex + 1}`);
+      await placeMention(clean, 0.34, 0.72, activePageIndex);
+      showToast(tx`« ${clean.slice(0, 28)} » apposé sur la Page ${activePageIndex + 1}`);
     },
-    [activePageIndex, placeAnnotationOnActivePage, showToast]
+    [activePageIndex, placeMention, showToast]
   );
 
   const handleAutofillPdfForms = useCallback(
     async (profile: AutofillProfile) => {
       if (formFields.length === 0) {
         showToast(
-          language === 'fr'
-            ? 'Aucun champ interactif AcroForm détecté — cliquez ou glissez vos infos directement sur la page'
-            : 'No interactive AcroForm fields detected — click or drag your snippets onto the page'
+          noticeString(language, 'noFormFields')
         );
         return;
       }
@@ -5195,18 +5762,14 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
       if (filledCount === 0) {
         showToast(
-          language === 'fr'
-            ? 'Renseignez d’abord vos coordonnées dans le Coffre d’Auto-Remplissage'
-            : 'Please fill in your contact snippets first in the Smart Autofill Vault'
+          noticeString(language, 'fillDetailsFirst', { panel: t('autofill.title') })
         );
         return;
       }
 
       await handleApplyFormFields(updatedFields, false);
       showToast(
-        language === 'fr'
-          ? `${filledCount} champ(s) du formulaire pré-rempli(s) automatiquement !`
-          : `${filledCount} form field(s) smart-filled automatically!`
+        noticeString(language, 'formFilled', { count: filledCount })
       );
     },
     [formFields, localeBcp47, language, handleApplyFormFields, showToast]
@@ -5237,7 +5800,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         setSelectedAnnotationId(ann.id);
       }
       setAiAuditOpen(false);
-      showToast(`Point d’attention mis en évidence (Page ${finding.pageNumber})`);
+      showToast(tx`Point d’attention mis en évidence (Page ${finding.pageNumber})`);
     },
     [pages, navigateToPage, pushUndo, showToast]
   );
@@ -5301,8 +5864,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         setAiAuditOpen(false);
         showToast(
           finding.suggestedReplacement
-            ? `Correction appliquée sur place (Page ${finding.pageNumber}) !`
-            : `Ligne ouverte en édition directe (Page ${finding.pageNumber})`
+            ? tx`Correction appliquée sur place (Page ${finding.pageNumber})`
+            : tx`Ligne ouverte en édition directe (Page ${finding.pageNumber})`
         );
       } else {
         setActiveTool('edit-pdf-text');
@@ -5373,7 +5936,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         setActivePageIndex(0);
         setSelectedAnnotationId(newAnn.id);
       } else {
-        placeAnnotationOnActivePage('signature', 0.36, 0.76, {
+        placeAnnotationOnActivePage('signature', 0.36, visibleMiddleOfActivePage() ?? 0.76, {
           imageDataUrl: dataUrl,
           signatureId: sigItem.id,
         });
@@ -5381,9 +5944,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
       setQrBridgeOpen(false);
       showToast(
-        language === 'fr'
-          ? 'Signature mobile reçue en Wi-Fi et apposée sur le PDF !'
-          : 'Mobile Wi-Fi signature received and placed on the PDF!'
+        noticeString(language, 'mobileSignature')
       );
     },
     [
@@ -5393,6 +5954,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       pages.length,
       watermark,
       placeAnnotationOnActivePage,
+      visibleMiddleOfActivePage,
       language,
       showToast,
     ]
@@ -5414,13 +5976,11 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           setSmartStudioOpen(true);
         }
         showToast(
-          language === 'fr'
-            ? 'Scan A4 smartphone reçu en Wi-Fi et ajouté au document !'
-            : 'Smartphone A4 scan received over Wi-Fi and added to document!'
+          noticeString(language, 'mobileScan')
         );
       } catch (err) {
         console.error('QR scan receive failed:', err);
-        showToast('Erreur lors de la réception de la photo mobile');
+        showToast(tx`Erreur lors de la réception de la photo mobile`);
       }
     },
     [handleFilesSelected, pages.length, language, showToast]
@@ -5430,17 +5990,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     (noteText: string) => {
       const clean = noteText.trim();
       if (!clean || pages.length === 0) return;
-      placeAnnotationOnActivePage('text', 0.5, 0.5, {
-        text: clean,
-        width: Math.min(0.65, Math.max(0.22, clean.length * 0.009 + 0.04)),
-        height: 0.045,
-        fontSize: 12,
-        color: '#0f172a',
-        backgroundColor: '#fef9c3',
-      });
-      showToast(`Note reçue du smartphone (Page ${activePageIndex + 1})`);
+      void placeMention(clean, 0.5, 0.5, activePageIndex, { fontSize: 12, backgroundColor: '#fef9c3' });
+      showToast(tx`Note reçue du smartphone (Page ${activePageIndex + 1})`);
     },
-    [pages.length, activePageIndex, placeAnnotationOnActivePage, showToast]
+    [pages.length, activePageIndex, placeMention, showToast]
   );
 
   // Reset external drag overlay safely if drag leaves window or finishes anywhere
@@ -5459,7 +6012,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     };
   }, []);
 
-  // Direct Workspace Clipboard Paste (Ctrl+V: Screenshots/Images, Copied Kaona Annotations across Pages/Tabs, or Plain Text)
+  // Direct Workspace Clipboard Paste (Ctrl+V: Screenshots/Images, Copied Kaolu Annotations across Pages/Tabs, or Plain Text)
   useEffect(() => {
     const anyModalOpen =
       commandPaletteOpen ||
@@ -5490,7 +6043,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       invoiceAccountingOpen ||
       mediaCompressorOpen ||
       Boolean(pendingEncryptedPdf) ||
-      Boolean(unsavedPrompt);
+      Boolean(unsavedPrompt) ||
+      questionOpen;
 
     const onPaste = (e: ClipboardEvent) => {
       if (anyModalOpen) return;
@@ -5538,7 +6092,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             const dt = new DataTransfer();
             dt.items.add(namedFile);
             handleFilesSelected(dt.files, 'new-tab');
-            showToast('Image du presse-papiers ouverte comme nouveau PDF !');
+            showToast(tx`Image du presse-papiers ouverte comme nouveau PDF`);
             return;
           }
 
@@ -5566,7 +6120,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 height: h,
               });
               showToast(
-                `Image collée sur la Page ${activePageIndex + 1} (Ctrl+V)`
+                tx`Image collée sur la Page ${activePageIndex + 1} (Ctrl+V)`
               );
             };
             probe.src = dataUrl;
@@ -5593,9 +6147,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         const dx = nextX - srcAnn.x;
         const dy = nextY - srcAnn.y;
         const cloned: PageAnnotation = {
-          ...srcAnn,
-          id: `ann_paste_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          pageId: curPage.id,
+          ...copyAnnotation(srcAnn, `ann_paste_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, curPage.id),
           x: nextX,
           y: nextY,
           ...(srcAnn.startPoint
@@ -5617,25 +6169,16 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         };
         setAnnotations((prev) => [...prev, cloned]);
         setSelectedAnnotationId(cloned.id);
-        showToast(`Élément collé sur la Page ${activePageIndex + 1}`);
+        showToast(tx`Élément collé sur la Page ${activePageIndex + 1}`);
         return;
       }
 
       const trimmed = plainText.trim();
       if (trimmed && trimmed !== '__KAONA_ANNOTATION_CLIP__' && pages.length > 0) {
         e.preventDefault();
-        const lines = trimmed.split(/\r?\n/);
-        const longest = Math.max(...lines.map((l) => l.length), 12);
-        const w = Math.min(0.68, Math.max(0.22, longest * 0.0085));
-        const h = Math.min(0.45, Math.max(0.045, lines.length * 0.032 + 0.015));
         const { x: hx, y: hy } = lastHoverNormRef.current;
-        placeAnnotationOnActivePage('text', hx, hy, {
-          text: trimmed,
-          width: w,
-          height: h,
-          fontSize: 13,
-        });
-        showToast(`Texte collé sur la Page ${activePageIndex + 1} (Ctrl+V)`);
+        void placeMention(trimmed.replace(/\r\n?/g, '\n'), hx, hy, activePageIndex, { fontSize: 13 });
+        showToast(tx`Texte collé sur la Page ${activePageIndex + 1} (Ctrl+V)`);
       }
     };
 
@@ -5671,10 +6214,11 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     mediaCompressorOpen,
     pendingEncryptedPdf,
     unsavedPrompt,
+    questionOpen,
     pages,
     activePageIndex,
     handleFilesSelected,
-    placeAnnotationOnActivePage,
+    placeMention,
     pushUndo,
     showToast,
     t,
@@ -5711,7 +6255,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       invoiceAccountingOpen ||
       mediaCompressorOpen ||
       Boolean(pendingEncryptedPdf) ||
-      Boolean(unsavedPrompt);
+      Boolean(unsavedPrompt) ||
+      questionOpen;
 
     const onKeyDown = (e: KeyboardEvent) => {
       const targetEl = e.target as HTMLElement | null;
@@ -5764,12 +6309,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         return;
       }
 
-      // Copy native selected PDF text OR selected Kaona annotation (Ctrl+C)
+      // Copy native selected PDF text OR selected Kaolu annotation (Ctrl+C)
       if (mod && e.key.toLowerCase() === 'c' && !isInput && !anyModalOpen) {
         const selText = window.getSelection()?.toString().trim() || '';
         if (selText.length > 0) {
           // Let native browser copy proceed uninterrupted
-          showToast('Texte sélectionné copié dans le presse-papiers (Ctrl+C)');
+          showToast(tx`Texte sélectionné copié dans le presse-papiers (Ctrl+C)`);
           return;
         }
         if (selectedAnnotationId) {
@@ -5784,7 +6329,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               ?.writeText('__KAONA_ANNOTATION_CLIP__')
               .catch(() => {});
             showToast(
-              'Élément copié — Ctrl+V pour le coller sur n’importe quelle page ou onglet'
+              tx`Élément copié — Ctrl+V pour le coller sur n’importe quelle page ou onglet`
             );
             return;
           }
@@ -5864,7 +6409,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         } else {
           handleClonePage(activePageIndex);
         }
-      } else if (e.key === 'Escape' && !isInput && !anyModalOpen) {
+      } else if (e.key === 'Escape' && !e.defaultPrevented && !isInput && !anyModalOpen) {
         if (contextMenu) {
           setContextMenu(null);
         } else if (proStudiosMenuOpen) {
@@ -5929,7 +6474,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         if (e.shiftKey && lower === 's') {
           e.preventDefault();
           setActiveTool((prev) => (prev === 'snippet' ? 'select' : 'snippet'));
-          showToast('Tracez un cadre sur la page pour épingler un extrait (Shift+S)');
+          showToast(tx`Tracez un cadre sur la page pour épingler un extrait (Shift+S)`);
         } else if (lower === 'v') {
           e.preventDefault();
           setActiveTool('select');
@@ -6033,6 +6578,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
     mediaCompressorOpen,
     pendingEncryptedPdf,
     unsavedPrompt,
+    questionOpen,
     contextMenu,
     proStudiosMenuOpen,
     zenMode,
@@ -6096,9 +6642,9 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           exportSettings.imageQuality * 100
         )}%`
       : exportSettings.compressionPreset === 'lossless'
-      ? `PDF • ${t('export.preset.lossless')} (300 DPI)`
+      ? `PDF • ${t('export.preset.lossless')}`
       : exportSettings.compressionPreset === 'balanced'
-      ? `PDF • ${t('export.preset.balanced')} (150 DPI)`
+      ? `PDF • ${t('export.preset.balanced')}`
       : exportSettings.compressionPreset === 'compact'
       ? `PDF • ${t('export.preset.compact')} (110 DPI)`
       : `PDF • ${t('export.preset.extreme')} (80 DPI)`;
@@ -6169,12 +6715,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         categoryKey: 'tools.cat.security' as const,
         title:
           language === 'fr'
-            ? 'Filigrane Officiel Anti-Usurpation & Dossier ≤ 2 Mo'
-            : 'Official Anti-ID-Theft Watermark & Dossier ≤ 2 MB',
+            ? 'Filigrane anti-usurpation et dossier'
+            : 'Watermark against identity theft',
         desc:
           language === 'fr'
-            ? 'Protégez CNI, avis d’impôt et justificatifs en quinconce + guillochis + taille garantie ≤ 2 Mo hors-ligne'
-            : 'Offline diagonal staggered anti-usurpation watermark + administrative dossier assembler',
+            ? 'Marque une pièce d’identité ou un justificatif au nom du destinataire, et réunit les pièces en un PDF'
+            : 'Marks an ID or a supporting document with the recipient’s name, and puts the documents into one PDF',
         keywords:
           'filigrane anti usurpation identite cni passeport dossierfacile justificatif 2mo compression',
         icon: ShieldAlert,
@@ -6186,8 +6732,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         categoryKey: 'tools.cat.aiData' as const,
         title:
           language === 'fr'
-            ? 'Tri Comptable Local & Renommage Factures en Lot'
-            : 'Local Invoice Accounting & Smart Batch Renamer',
+            ? 'Trier et renommer des factures'
+            : 'Sort and rename invoices',
         desc:
           language === 'fr'
             ? 'Extrait Date, Fournisseur, HT/TVA/TTC, détecte les doublons, renomme vos PDF et exporte CSV / Excel'
@@ -6214,12 +6760,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         categoryKey: 'tools.cat.security' as const,
         title:
           language === 'fr'
-            ? 'Signature PDF PKCS#7 avec certificat (.p12), sans horodatage'
-            : 'PDF PKCS#7 signature with certificate (.p12), no timestamp',
+            ? 'Signer avec un certificat (.p12)'
+            : 'Sign with a certificate (.p12)',
         desc:
           language === 'fr'
-            ? 'Signez avec votre certificat .p12/.pfx ou générez un trousseau RSA-2048 X.509 local reconnu par Acrobat'
-            : 'Sign PDFs with PKCS#12 (.p12/.pfx) detached CMS /Adobe.PPKLite ByteRange',
+            ? 'Signez avec votre certificat .p12 / .pfx, ou créez-en un sur cet ordinateur'
+            : 'Sign with your .p12 / .pfx certificate, or create one on this computer',
         keywords: 'pades pkcs7 pkcs12 p12 pfx certificat x509 acrobat bandeau vert eidas',
         icon: BadgeCheck,
         active: enterpriseModalOpen && enterpriseTab === 'crypto-seal',
@@ -6233,13 +6779,13 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         categoryKey: 'tools.cat.layout' as const,
         title:
           language === 'fr'
-            ? 'Vue Scindée Côte-à-Côte (Split View • Ctrl+\\)'
-            : 'Side-by-Side Split View (Ctrl+\\)',
+            ? shortcutLabel('Deux documents côte à côte (Ctrl+\\)')
+            : shortcutLabel('Two documents side by side (Ctrl+\\)'),
         desc:
           language === 'fr'
             ? 'Consultez une annexe du même PDF ou un autre onglet en parallèle avec défilement et zoom indépendants'
             : 'Compare another page of the same PDF or another open tab side by side',
-        keywords: 'split view vue scindee cote a cote annexe reference double ecran',
+        keywords: 'split view vue scindee scinder partagee cote a cote annexe reference double ecran',
         icon: Columns2,
         active: splitViewOpen,
         onRun: () => setSplitViewOpen((v) => !v),
@@ -6249,12 +6795,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         categoryKey: 'tools.cat.aiData' as const,
         title:
           language === 'fr'
-            ? 'Captures d’Extrait Épinglables (Shift+S)'
-            : 'Pin-able Snippet Capture (Shift+S)',
+            ? 'Épingler un extrait (Shift+S)'
+            : 'Pin an excerpt (Shift+S)',
         desc:
           language === 'fr'
-            ? 'Découpez un tableau, article ou montant et gardez-le épinglé en carte flottante (Image HD + OCR)'
-            : 'Crop any region and keep it pinned on screen with 1-click image/OCR copy',
+            ? 'Découpez un tableau, article ou montant et gardez-le sous les yeux, avec son texte'
+            : 'Cut out part of a page and keep it in view, with its text',
         keywords: 'snippet extrait epingle pin capture shift+s',
         icon: Pin,
         active: activeTool === 'snippet',
@@ -6265,12 +6811,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         categoryKey: 'tools.cat.aiData' as const,
         title:
           language === 'fr'
-            ? 'OCR PDF Cherchable Multipage (Couche Texte)'
-            : 'Multi-Page Searchable PDF OCR (Vector Text Layer)',
+            ? 'Rendre un scan cherchable (OCR)'
+            : 'Make a scan searchable (OCR)',
         desc:
           language === 'fr'
-            ? 'Rend tout un scan cherchable (Ctrl+F), sélectionnable (Ctrl+C) et compatible surligneur & Auto-RGPD sans altérer le visuel'
-            : 'Injects an invisible ISO 32000-1 selectable text layer across scanned PDF pages',
+            ? 'Ajoute le texte reconnu sous l’image : recherche, copie et surlignage deviennent possibles'
+            : 'Adds the recognized text under the image, so you can search, copy and highlight',
         keywords:
           'ocr searchable cherchable scan multipage text layer couche texte tesseract ctrl+f copy',
         icon: ScanText,
@@ -6280,11 +6826,11 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       {
         id: 'print-preview',
         categoryKey: 'tools.cat.layout' as const,
-        title: language === 'fr' ? 'Aperçu & Impression (Ctrl+P)' : 'Print Preview & Studio (Ctrl+P)',
+        title: shortcutLabel(language === 'fr' ? 'Aperçu et impression (Ctrl+P)' : 'Print preview (Ctrl+P)'),
         desc:
           language === 'fr'
-            ? 'Aperçu WYSIWYG en direct, échelle 100% réelle (Cerfa/étiquettes), Éco-Toner, 2-Up et impression système'
-            : 'Live WYSIWYG sheet preview, 100% actual scale, Eco-Toner, 2-Up & native system print',
+            ? 'Voir les feuilles avant d’imprimer : taille réelle, économie d’encre, 2 pages par feuille'
+            : 'See the sheets before printing: actual size, ink saver, 2 pages per sheet',
         keywords: 'print imprimer impression preview apercu ctrl+p 100% scale cerfa eco toner 2up copies',
         icon: Printer,
         active: printModalOpen,
@@ -6593,7 +7139,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         categoryKey: 'tools.cat.security' as const,
         title: t('tools.cryptoSeal'),
         desc: t('tools.cryptoSealDesc'),
-        keywords: 'pades eidas sha256 crypto seal certificate verify signature',
+        keywords: 'sha256 fingerprint hash empreinte sceau seal certificate verify signature',
         icon: ShieldCheck,
         active: Boolean(signatureVerification?.isSigned || cryptoSeal.enabled),
         onRun: () => {
@@ -6873,7 +7419,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             : 'Print Preview & System Print…',
         subtitle:
           language === 'fr'
-            ? 'Aperçu WYSIWYG, échelle 100% Cerfa, Éco-Toner, 2-Up'
+            ? 'Taille réelle, économie d’encre, 2 pages par feuille'
             : 'WYSIWYG preview, 100% scale, Eco-Toner, 2-Up',
         category: t('inspector.tab.export'),
         keywords: 'print imprimer impression preview ctrl+p',
@@ -7322,7 +7868,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       }}
       className={`k-app-shell relative flex flex-col w-screen overflow-hidden select-none${
         desktopShell ? ' k-app-shell--desk' : ''
-      }`}
+      }${windowControlsStyle === 'mac' ? ' k-app-shell--mac' : ''}`}
     >
       {/* Optional Zero-Banding TPDF Ambient Backdrop (disabled by default in 'solid' mode) */}
       {appearancePrefs.backgroundMode !== 'solid' && ambientDataUrl && (
@@ -7340,7 +7886,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
       {roundWindow && <WindowResizeHandles />}
 
-      {/* TOP-RIGHT FRAMELESS KAONA WINDOW BAR (.k-winbar — Desktop & Browser Extension) */}
+      {/* TOP-RIGHT FRAMELESS KAOLU WINDOW BAR (.k-winbar — Desktop & Browser Extension) */}
       <div
         className="k-winbar"
         onDoubleClick={() => window.kaonaDesktop?.toggleMaximizeWindow()}
@@ -7383,7 +7929,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   <div className="k-glass-modal k-menu absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-[90] w-72 rounded-xl border border-white/14 p-1.5 shadow-2xl text-start">
                     <div className="px-2.5 py-1.5 border-b border-white/8 mb-1">
                       <div className="text-[10px] uppercase tracking-wider text-[var(--k-dim)] font-semibold">
-                        Document Web intercepté
+                        {tx`Document ouvert depuis le web`}
                       </div>
                       <div className="text-[11px] text-white/85 truncate mt-0.5 font-mono">
                         {activeBrowserSourceUrl}
@@ -7395,12 +7941,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       onClick={() => {
                         navigator.clipboard?.writeText(activeBrowserSourceUrl).catch(() => {});
                         setBrowserSourceMenuOpen(false);
-                        showToast('Lien du PDF copié dans le presse-papiers');
+                        showToast(tx`Lien du PDF copié dans le presse-papiers`);
                       }}
                       className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-white/90 hover:bg-white/8 transition cursor-pointer"
                     >
                       <Copy className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                      <span>Copier l’adresse source</span>
+                      <span>{tx`Copier l’adresse source`}</span>
                     </button>
 
                     <button
@@ -7412,7 +7958,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-white/90 hover:bg-white/8 transition cursor-pointer"
                     >
                       <Download className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                      <span>Télécharger le PDF sur l’ordinateur</span>
+                      <span>{tx`Télécharger le PDF sur l’ordinateur`}</span>
                     </button>
 
                     <button
@@ -7426,8 +7972,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       <Laptop className="h-3.5 w-3.5 text-violet-300 shrink-0" />
                       <span>
                         {isHandoffToDesktopBusy
-                          ? 'Ouverture dans Kaona Files Bureau…'
-                          : 'Ouvrir dans l’app Kaona Files Bureau'}
+                          ? tx`Ouverture dans {appName} Bureau…`
+                          : tx`Ouvrir dans l’app {appName} Bureau`}
                       </span>
                     </button>
 
@@ -7443,7 +7989,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-[var(--k-muted)] hover:text-white hover:bg-white/8 transition cursor-pointer"
                     >
                       <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                      <span>Voir dans le lecteur natif du navigateur</span>
+                      <span>{tx`Voir dans le lecteur natif du navigateur`}</span>
                     </button>
                   </div>
                 </>
@@ -7451,7 +7997,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             </div>
           ) : desktopShell && pages.length === 0 ? null : (
             <>
-              <span>{pages.length > 0 ? metadata.title || 'Kaona Files' : t('app.untitled')}</span>
+              <span>{pages.length > 0 ? metadata.title || APP_NAME : t('app.untitled')}</span>
               {pages.length > 0 && (
                 <>
                   <span className="opacity-40">•</span>
@@ -7464,7 +8010,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
         <div className="flex items-center">
           <div className={`k-winbtns${windowControlsStyle ? ` k-winbtns--${windowControlsStyle}` : ''}`}>
-            {/* Native Minimize, Maximize/Restore, Close ONLY (Unified Kaona Window Bar) */}
+            {/* Native Minimize, Maximize/Restore, Close ONLY (Unified Kaolu Window Bar) */}
             {window.kaonaDesktop?.isDesktop && (
               <>
                 {updateCheckResult?.available && !updateCheckResult.storeManaged && (
@@ -7671,7 +8217,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           {desktopShell ? (
           <aside
             className="hidden md:flex k-island k-side"
-            aria-label="Kaona Files"
+            aria-label={APP_NAME}
             style={{ '--k-side-w': `${shellSideW}px` } as React.CSSProperties}
           >
             {!sidebarRail && (
@@ -7688,7 +8234,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               <div className="brand k-side__brand">
                 <img src="./app-icon.png" alt="" className="brand__logo pointer-events-none" />
                 <span>
-                  Kaona <span className="brand__light">Files</span>
+                  {BRAND_NAME} <span className="brand__light">{APP_WORD}</span>
                 </span>
               </div>
             )}
@@ -7813,7 +8359,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   className="brand__logo pointer-events-none"
                 />
                 <span>
-                  Kaona <span className="brand__light">Files</span>
+                  {BRAND_NAME} <span className="brand__light">{APP_WORD}</span>
                 </span>
               </div>
             </div>
@@ -7824,7 +8370,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   type="button"
                   onClick={() => setActiveStudioModule('develop')}
                   className="k-btn k-btn--primary w-full justify-start py-2 px-3 text-xs mb-1"
-                  title="Revenir au document en cours"
+                  title={tx`Revenir au document en cours`}
                 >
                   <FileText className="h-3.5 w-3.5" />
                   <span className="truncate">Atelier ({metadata.title || 'Document'})</span>
@@ -7902,7 +8448,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 className={`k-btn flex-1 min-w-0 justify-start py-2 px-3 text-xs ${
                   settingsModalOpen ? 'is-active' : ''
                 }`}
-                title={`${t('app.settings')} (Ctrl+,)`}
+                title={`${t('app.settings')} (${shortcutLabel('Ctrl+,')})`}
               >
                 <Settings className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">{t('app.settings')}</span>
@@ -7932,17 +8478,17 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               <div className="brand k-main__brand">
                 <img src="./app-icon.png" alt="" className="brand__logo pointer-events-none" />
                 <span>
-                  Kaona <span className="brand__light">Files</span>
+                  {BRAND_NAME} <span className="brand__light">{APP_WORD}</span>
                 </span>
               </div>
             )}
 
             {/* Native iOS / Android top bar: the suite wordmark (.brand), Settings live in the tab bar */}
-            <div className="k-mbar flex md:hidden items-center justify-between shrink-0">
+            <div className={`k-mbar ${mobileTabsShown ? 'hidden' : 'flex md:hidden'} items-center justify-between shrink-0`}>
               <div className="brand brand--bar">
                 <img src="./app-icon.png" alt="" />
                 <span>
-                  Kaona <span className="brand__light">Files</span>
+                  {BRAND_NAME} <span className="brand__light">{APP_WORD}</span>
                 </span>
               </div>
 
@@ -7986,6 +8532,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             ) : null}
 
             <div
+              ref={mobileScrollRef}
+              onScroll={
+                mobileTabsShown ? (e) => setMobileScrolled(e.currentTarget.scrollTop > 2) : undefined
+              }
               style={{
                 paddingBottom: mobileTabsShown
                   ? MOBILE_TAB_BAR_CLEARANCE
@@ -7994,8 +8544,34 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               }}
               className={`flex-1 min-h-0 overflow-y-auto overscroll-y-contain ${
                 hasDesktopLibrary && libraryPane === 'files' ? 'md:hidden' : ''
-              }`}
+              }${mobileTabsShown && mobileHomeTab === 'home' && !librarySelection ? ' k-mscroll' : ''}`}
             >
+              {/* Phone header, as in Kaolu Voice: the app name on the home, the tab title elsewhere */}
+              {mobileTabsShown &&
+                (mobileHomeTab === 'home' ? (
+                  <MobileBrandHeader
+                    trailing={
+                      libraryEntries.length > 0 && !librarySelection ? (
+                        <GlassCapsule
+                          icon={<CircleCheck strokeWidth={2.2} />}
+                          label={mobileString(language, 'selSelect')}
+                          onClick={() => {
+                            nativeTabBar.haptic('light');
+                            setLibrarySelection(new Set());
+                          }}
+                        />
+                      ) : undefined
+                    }
+                  />
+                ) : (
+                  <MobileTitleHeader
+                    scrolled={mobileScrolled}
+                    title={mobileString(
+                      language,
+                      mobileHomeTab === 'tools' ? 'toolsTitle' : mobileHomeTab === 'explore' ? 'exploreTitle' : 'tabCompress'
+                    )}
+                  />
+                ))}
               {mobileTabsShown && mobileHomeTab === 'explore' ? (
                 <MobileExploreView
                   onOpenFile={() => openFileInputRef.current?.click()}
@@ -8074,6 +8650,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 onToggleLibraryFavorite={handleToggleLibraryFavorite}
                 onRemoveLibraryEntry={handleRemoveLibraryEntry}
                 onClearRecents={handleClearRecentDocs}
+                selectedIds={mobileTabsShown ? librarySelection : null}
+                onSelectionChange={mobileTabsShown ? setLibrarySelection : undefined}
                 onOpenCommandPalette={() => setCommandPaletteOpen(true)}
                 onOpenBatchStudio={() => setBatchStudioOpen(true)}
                 onOpenQrBridge={hasQrBridge ? () => setQrBridgeOpen(true) : undefined}
@@ -8100,15 +8678,38 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               />
               )}
             </div>
+            {/* Layer of the tab pages drawn outside the scroller (Settings), under the tab bar */}
+            {mobileTabsShown && <div ref={setMobileTabLayer} />}
             {mobileTabsShown && (
               <MobileTabBar
                 active={mobileHomeTab}
-                onSelect={setMobileHomeTab}
+                onSelect={(tab) => {
+                  // Settings is a tab here: any other tab leaves it
+                  setSettingsModalOpen(false);
+                  setMobileHomeTab(tab);
+                }}
                 settingsOpen={settingsModalOpen}
                 onOpenSettings={() => {
                   setSettingsInitialSection('app');
                   setSettingsModalOpen(true);
                 }}
+                actions={librarySelectionActions}
+                onAction={(id) => void handleLibrarySelectionAction(id)}
+              />
+            )}
+            {mobileTabsShown && librarySelection && librarySheet === 'move' && (
+              <LibraryMoveSheet
+                count={librarySelection.size}
+                current={librarySelectionCollection}
+                onPick={(target) => void handleMoveLibrarySelection(target)}
+                onClose={() => setLibrarySheet(null)}
+              />
+            )}
+            {mobileTabsShown && librarySelection && librarySheet === 'delete' && (
+              <LibraryDeleteSheet
+                count={librarySelection.size}
+                onConfirm={() => void handleDeleteLibrarySelection()}
+                onClose={() => setLibrarySheet(null)}
               />
             )}
           </div>
@@ -8156,9 +8757,9 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   ? 'calc(var(--k-safe-bottom, 0px) + 1rem)'
                   : undefined,
               }}
-              className="k-glass-side max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:bg-[#0b0d14]/96 relative border-r flex flex-col shrink-0 md:pt-2"
+              className="k-glass-side k-side--doc max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:bg-[#0b0d14]/96 relative border-r flex flex-col shrink-0 md:pt-2"
             >
-              {/* Kaona Brand Header + Collapse Left Panel Button */}
+              {/* Kaolu Brand Header + Collapse Left Panel Button */}
               <div className="flex items-center justify-between px-3.5 pt-1 pb-3">
                 <div className="brand px-1 pb-0">
                   <img
@@ -8167,14 +8768,14 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     className="brand__logo pointer-events-none"
                   />
                   <span>
-                    Kaona <span className="brand__light">Files</span>
+                    {BRAND_NAME} <span className="brand__light">{APP_WORD}</span>
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setLeftSidebarCollapsed(true)}
                   className="rounded-lg p-1 text-[var(--k-dim)] hover:text-white hover:bg-white/10 transition"
-                  title="Masquer le panneau gauche ([)"
+                  title={tx`Masquer le panneau gauche ([)`}
                 >
                   <PanelLeftClose className="h-3.5 w-3.5" />
                 </button>
@@ -8251,7 +8852,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         ? 'bg-white/10 text-[var(--k-fg)]'
                         : 'text-[var(--k-dim)] hover:text-white'
                     }`}
-                    title="Notes Post-it, surlignages et commentaires de relecture"
+                    title={tx`Notes Post-it, surlignages et commentaires de relecture`}
                   >
                     {V('notesTab', { count: reviewAnnotations.length })}
                   </button>
@@ -8262,7 +8863,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     <button
                       type="button"
                       onClick={() => handleClonePage(activePageIndex)}
-                      title={`${t('sidebar.clone')} (Ctrl+D)`}
+                      title={`${t('sidebar.clone')} (${shortcutLabel('Ctrl+D')})`}
                       className="k-btn py-1 px-2 text-[11px] justify-center"
                     >
                       + {t('sidebar.clone')}
@@ -8309,16 +8910,16 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         onChange={(e) => setNotesOnlyUnresolved(e.target.checked)}
                         className="h-3 w-3 accent-[var(--k-accent)]"
                       />
-                      <span>Non résolues</span>
+                      <span>{tx`Non résolues`}</span>
                     </label>
                     <button
                       type="button"
                       onClick={handleExportReviewSheetMarkdown}
                       disabled={reviewAnnotations.length === 0}
                       className="k-btn py-0.5 px-2 text-[10.5px]"
-                      title="Exporter toutes les notes et surlignages en fiche Markdown (.md)"
+                      title={tx`Exporter toutes les notes et surlignages en fiche Markdown (.md)`}
                     >
-                      Exporter .md
+                      {tx`Exporter .md`}
                     </button>
                   </div>
                 )}
@@ -8339,6 +8940,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         sourceDoc={srcDoc}
                         magic={magic}
                         isActive={idx === activePageIndex}
+                        annotations={annotations}
                         annotationCount={annCount}
                         compact={true}
                         onSelect={() => {
@@ -8445,14 +9047,14 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     if (visibleNotes.length === 0) {
                       return (
                         <div className="k-glass-card p-3.5 text-center text-xs text-[var(--k-dim)] space-y-2">
-                          <p>Aucune note ou surlignage sur ce document.</p>
+                          <p>{tx`Aucune note ou surlignage sur ce document.`}</p>
                           <button
                             type="button"
                             onClick={() => setActiveTool('sticky-note')}
                             className="k-btn k-btn--soft w-full text-[11px] py-1.5 justify-center"
                           >
                             <MessageSquare className="h-3.5 w-3.5" />
-                            <span>Poser une Note (N)</span>
+                            <span>{tx`Poser une Note (N)`}</span>
                           </button>
                         </div>
                       );
@@ -8462,15 +9064,15 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       const label =
                         ann.type === 'sticky-note'
                           ? ann.noteResolved
-                            ? 'Résolue'
+                            ? tx`Résolue`
                             : 'Note'
                           : ann.type === 'highlight'
-                          ? 'Surligné'
+                          ? tx`Surligné`
                           : ann.type === 'underline'
-                          ? 'Souligné'
+                          ? tx`Souligné`
                           : ann.type === 'strikethrough'
-                          ? 'Barré'
-                          : 'Légende';
+                          ? tx`Barré`
+                          : tx`Légende`;
                       return (
                         <div
                           key={ann.id}
@@ -8493,13 +9095,15 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                             </span>
                           </div>
                           <p className="text-[11.5px] text-white/85 line-clamp-2 leading-snug">
-                            {(ann.text || ann.snappedText || '(Zone annotée)').trim()}
+                            {touchedByRedaction(ann, annotations)
+                              ? safetyString(language, 'coveredPassage')
+                              : (ann.text || ann.snappedText || tx`(Zone annotée)`).trim()}
                           </p>
                           {(ann.noteAuthor || (ann.noteReplies && ann.noteReplies.length > 0)) && (
                             <div className="flex items-center justify-between text-[10px] text-[var(--k-dim)] pt-0.5">
                               <span className="truncate">{ann.noteAuthor || ''}</span>
                               {ann.noteReplies && ann.noteReplies.length > 0 && (
-                                <span>{ann.noteReplies.length} rép.</span>
+                                <span>{ann.noteReplies.length}{' '}{tx`rép.`}</span>
                               )}
                             </div>
                           )}
@@ -8545,7 +9149,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     className={`k-btn flex-1 min-w-0 justify-start py-2 px-3 text-xs ${
                       settingsModalOpen ? 'is-active' : ''
                     }`}
-                    title={`${t('app.settings')} (Ctrl+,)`}
+                    title={`${t('app.settings')} (${shortcutLabel('Ctrl+,')})`}
                   >
                     <Settings className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">{t('app.settings')}</span>
@@ -8610,8 +9214,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         }
                       }}
                       className="k-btn k-btn--icon shrink-0"
-                      title="Retour à la bibliothèque"
-                      aria-label="Retour"
+                      title={tx`Retour à la bibliothèque`}
+                      aria-label={tx`Retour`}
                     >
                       <ArrowLeft className="rtl-flip h-4 w-4" />
                     </button>
@@ -8629,7 +9233,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       {activeTabIsDirty && (
                         <span
                           className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0 shadow-[0_0_6px_rgba(251,191,36,0.85)]"
-                          title="Modifications non enregistrées"
+                          title={tx`Modifications non enregistrées`}
                         />
                       )}
                     </div>
@@ -8657,8 +9261,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       type="button"
                       onClick={handleMobileSharePdf}
                       className="h-8 w-8 rounded-full bg-white/[0.05] border border-white/10 flex items-center justify-center text-white/85 active:bg-white/12 transition"
-                      title="Partager ou Enregistrer le PDF"
-                      aria-label="Partager"
+                      title={tx`Partager ou Enregistrer le PDF`}
+                      aria-label={tx`Partager`}
                     >
                       <Share2 className="h-3.5 w-3.5 text-[var(--k-accent)]" />
                     </button>
@@ -8683,16 +9287,16 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   </div>
                 </div>
 
-                {/* DESKTOP ROW 1: TABS (LEFT) + UNDO/REDO, PAGE, ZOOM & ACTIONS (RIGHT — NEVER WRAPS TO 3RD LINE) */}
-                <div className="hidden md:flex items-center justify-between gap-2 mx-4 mt-0.5 mb-1.5 shrink-0">
+                {/* DESKTOP ROW 1: TABS (LEFT) + UNDO/REDO, PAGE, ZOOM & ACTIONS (RIGHT). Without room for all, the last actions go to a second line. */}
+                <div className="hidden md:flex flex-wrap items-center justify-end gap-x-1.5 gap-y-1 mx-4 mt-0.5 mb-1.5 shrink-0">
                   {/* Desktop Multi-Tab Bar (kit 1.2.0 pill slides between Library and the open documents) */}
-                  <div ref={studioTabsRef} className="k-pill-soft flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 min-w-0 flex-1">
+                  <div ref={studioTabsRef} className="k-pill-soft flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 min-w-0 grow basis-[180px]">
                     {leftSidebarCollapsed && (
                       <button
                         type="button"
                         onClick={() => setLeftSidebarCollapsed(false)}
                         className="k-btn k-btn--icon py-1 px-2 text-[11px] shrink-0 mr-1"
-                        title="Afficher le panneau gauche ([)"
+                        title={tx`Afficher le panneau gauche ([)`}
                       >
                         <PanelLeftOpen className="h-3.5 w-3.5 text-[var(--k-accent)]" />
                       </button>
@@ -8729,10 +9333,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                           title={
                             tabFilePath
                               ? `${tb.title} — ${tabFilePath}${
-                                  isTabDirty ? ' • Non enregistré (Ctrl+S)' : ''
+                                  isTabDirty ? tx` • Non enregistré (Ctrl+S)` : ''
                                 }`
                               : isTabDirty
-                              ? `${tb.title} • Modifications non enregistrées (Ctrl+S)`
+                              ? tx`${tb.title} • Modifications non enregistrées (Ctrl+S)`
                               : tb.title
                           }
                           aria-current={isActive && activeStudioModule !== 'library' ? 'page' : undefined}
@@ -8751,7 +9355,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                           {isTabDirty && (
                             <span
                               className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0 shadow-[0_0_6px_rgba(251,191,36,0.85)]"
-                              title="Modifications non enregistrées (Ctrl+S)"
+                              title={tx`Modifications non enregistrées (Ctrl+S)`}
                             />
                           )}
                           <span className="text-[10px] font-mono opacity-45">
@@ -8760,7 +9364,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                           <button
                             type="button"
                             onClick={(e) => handleCloseTab(tb.id, e)}
-                            className="rounded p-0.5 text-white/35 hover:bg-white/15 hover:text-white transition"
+                            className="rounded h-6 w-6 inline-flex items-center justify-center shrink-0 text-white/35 hover:bg-white/15 hover:text-white transition"
                             title={t('tabs.closeTab')}
                           >
                             <XIcon className="h-3 w-3" />
@@ -8787,12 +9391,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       title={t('tools.templateGalleryDesc')}
                     >
                       <LayoutTemplate className="h-3 w-3 text-[var(--k-accent)]" />
-                      <span className="hidden xl:inline">Modèles</span>
+                      <span className="hidden 2xl:inline">{tx`Modèles`}</span>
                     </button>
                   </div>
 
-                  {/* Desktop Unified Right Cluster: Undo/Redo + Page Nav + Zoom + Save/Print/Zen/Studios/Inspector */}
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  {/* Desktop Unified Right Cluster: Undo/Redo + Page Nav + Zoom + Save/Print/Zen/Studios/Inspector. No box of its own: each group wraps with the tabs. */}
+                  <div className="contents">
                     <div className="flex items-center gap-0.5">
                       <button
                         type="button"
@@ -8820,9 +9424,9 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         onClick={() => {
                           if (spreadTwoPageMode && !continuousScrollMode) {
                             const prevRow = spreadRows[activeSpreadRowIdx - 1];
-                            if (prevRow) navigateToPage(prevRow[0]);
+                            if (prevRow) turnToPage(prevRow[0]);
                           } else {
-                            navigateToPage(activePageIndex - 1);
+                            turnToPage(activePageIndex - 1);
                           }
                         }}
                         disabled={
@@ -8830,8 +9434,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                             ? activeSpreadRowIdx <= 0
                             : activePageIndex === 0
                         }
-                        className="p-0.5 text-white/60 hover:text-white disabled:opacity-25"
-                        title="Page précédente"
+                        className="h-6 w-6 inline-flex items-center justify-center shrink-0 text-white/60 hover:text-white disabled:opacity-25"
+                        title={tx`Page précédente`}
                       >
                         <ChevronLeft className="rtl-flip h-3.5 w-3.5" />
                       </button>
@@ -8845,9 +9449,9 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         onClick={() => {
                           if (spreadTwoPageMode && !continuousScrollMode) {
                             const nextRow = spreadRows[activeSpreadRowIdx + 1];
-                            if (nextRow) navigateToPage(nextRow[0]);
+                            if (nextRow) turnToPage(nextRow[0]);
                           } else {
-                            navigateToPage(activePageIndex + 1);
+                            turnToPage(activePageIndex + 1);
                           }
                         }}
                         disabled={
@@ -8855,8 +9459,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                             ? activeSpreadRowIdx >= spreadRows.length - 1
                             : activePageIndex >= pages.length - 1
                         }
-                        className="p-0.5 text-white/60 hover:text-white disabled:opacity-25"
-                        title="Page suivante"
+                        className="h-6 w-6 inline-flex items-center justify-center shrink-0 text-white/60 hover:text-white disabled:opacity-25"
+                        title={tx`Page suivante`}
                       >
                         <ChevronRight className="rtl-flip h-3.5 w-3.5" />
                       </button>
@@ -8868,8 +9472,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         onClick={() =>
                           setZoom((z) => Math.max(0.25, +(z - 0.15).toFixed(2)))
                         }
-                        className="p-0.5 text-white/60 hover:text-white"
-                        title="Dézoomer (Ctrl+-)"
+                        className="h-6 w-6 inline-flex items-center justify-center shrink-0 text-white/60 hover:text-white"
+                        title={tx`Dézoomer (Ctrl+-)`}
                       >
                         <ZoomOut className="h-3.5 w-3.5" />
                       </button>
@@ -8877,7 +9481,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         type="button"
                         onClick={handleFitWidth}
                         className="text-[11px] font-mono text-white/90 hover:text-[var(--k-accent)] w-10 text-center transition"
-                        title={`${t('view.fitWidth')} (Ctrl+0)`}
+                        title={`${t('view.fitWidth')} (${shortcutLabel('Ctrl+0')})`}
                       >
                         {Math.round(zoom * 100)}%
                       </button>
@@ -8886,8 +9490,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         onClick={() =>
                           setZoom((z) => Math.min(3.0, +(z + 0.15).toFixed(2)))
                         }
-                        className="p-0.5 text-white/60 hover:text-white"
-                        title="Zoomer (Ctrl++)"
+                        className="h-6 w-6 inline-flex items-center justify-center shrink-0 text-white/60 hover:text-white"
+                        title={tx`Zoomer (Ctrl++)`}
                       >
                         <ZoomIn className="h-3.5 w-3.5" />
                       </button>
@@ -8904,16 +9508,17 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       }`}
                       title={
                         activeOriginFilePath && /\.pdf$/i.test(activeOriginFilePath)
-                          ? `Enregistrer sur place (Ctrl+S) → ${activeOriginFilePath} | Enregistrer sous : Ctrl+Shift+S`
-                          : 'Enregistrer le PDF (Ctrl+S) | Enregistrer sous : Ctrl+Shift+S'
+                          ? tx`Enregistrer sur place (Ctrl+S) → ${activeOriginFilePath} | Enregistrer sous : Ctrl+Shift+S`
+                          : tx`Enregistrer le PDF (Ctrl+S) | Enregistrer sous : Ctrl+Shift+S`
                       }
+                      aria-label={t('tb.save')}
                     >
                       <Save
                         className={`h-3.5 w-3.5 ${
                           activeTabIsDirty ? 'text-amber-300' : 'text-[var(--k-accent)]'
                         }`}
                       />
-                      <span className="hidden lg:inline">
+                      <span className="hidden 2xl:inline">
                         {t('tb.save')}
                       </span>
                       {activeTabIsDirty && (
@@ -8928,7 +9533,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       className={`k-btn py-1 px-2 text-[11px] ${
                         printModalOpen ? 'is-active' : ''
                       }`}
-                      title={`${t('tb.print')} (Ctrl+P)`}
+                      title={`${t('tb.print')} (${shortcutLabel('Ctrl+P')})`}
                       aria-label={t('tb.print')}
                     >
                       <Printer className="h-3.5 w-3.5 text-[var(--k-accent)]" />
@@ -8939,7 +9544,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       onClick={() => setZenMode(true)}
                       disabled={pages.length === 0}
                       className="k-btn py-1 px-2 text-[11px]"
-                      title="Mode Lecture Zen sans distraction (F11)"
+                      title={tx`Mode Lecture Zen sans distraction (F11)`}
                       aria-label="Zen"
                     >
                       <BookMarked className="h-3.5 w-3.5 text-[var(--k-accent)]" />
@@ -8972,7 +9577,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         >
                         <div className="space-y-1">
                           <div className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-                            Intelligence, OCR &amp; Conformité
+                            {tx`Intelligence, OCR & Conformité`}
                           </div>
                           <div className="grid grid-cols-1 gap-1">
                             <button
@@ -8985,7 +9590,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                             >
                               <span className="flex items-center gap-2 font-medium">
                                 <ScanText className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                                OCR PDF Cherchable Multipage
+                                {tx`PDF cherchable (OCR)`}
                               </span>
                               {scannedPageIndices.length > 0 && (
                                 <span className="rounded-full bg-[var(--k-accent)] px-1.5 py-0.5 text-[9.5px] font-bold text-black">
@@ -9003,7 +9608,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                                 className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-start text-[11.5px] bg-black/25 hover:bg-white/10 text-white/85 hover:text-white border border-white/6 transition"
                               >
                                 <Cpu className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                                <span className="truncate">Audit IA &amp; Synthèse</span>
+                                <span className="truncate">{tx`Vérifications et synthèse`}</span>
                               </button>
                               <button
                                 type="button"
@@ -9036,7 +9641,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                                 className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-start text-[11.5px] bg-black/25 hover:bg-white/10 text-white/85 hover:text-white border border-white/6 transition"
                               >
                                 <Receipt className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                                <span className="truncate">Factures &amp; Compta</span>
+                                <span className="truncate">{tx`Factures & Compta`}</span>
                               </button>
                               <button
                                 type="button"
@@ -9055,7 +9660,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
                         <div className="space-y-1 pt-2 border-t border-white/8">
                           <div className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-                            Conversion, Présentations &amp; Réunion
+                            {tx`Conversion, Présentations & Réunion`}
                           </div>
                           <div className="grid grid-cols-2 gap-1">
                             <button
@@ -9079,7 +9684,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                               className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-start text-[11.5px] bg-black/25 hover:bg-white/10 text-white/85 hover:text-white border border-white/6 transition"
                             >
                               <Film className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                              <span className="truncate">PPTX / Vidéo</span>
+                              <span className="truncate">{tx`PPTX / Vidéo`}</span>
                             </button>
                             <button
                               type="button"
@@ -9090,7 +9695,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                               className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-start text-[11.5px] bg-black/25 hover:bg-white/10 text-white/85 hover:text-white border border-white/6 transition"
                             >
                               <Presentation className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                              <span className="truncate">Présentations &amp; Décor</span>
+                              <span className="truncate">{tx`Présentations & Décor`}</span>
                             </button>
                             <button
                               type="button"
@@ -9101,14 +9706,14 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                               className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-start text-[11.5px] bg-black/25 hover:bg-white/10 text-white/85 hover:text-white border border-white/6 transition"
                             >
                               <Maximize2 className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                              <span className="truncate">Scène Réunion (F5)</span>
+                              <span className="truncate">{tx`Scène Réunion (F5)`}</span>
                             </button>
                           </div>
                         </div>
 
                         <div className="space-y-1 pt-2 border-t border-white/8">
                           <div className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-                            Signature Pro, Lot &amp; Mobile
+                            {tx`Signatures, lots et mobile`}
                           </div>
                           <div className="grid grid-cols-2 gap-1">
                             <button
@@ -9120,7 +9725,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                               className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-start text-[11.5px] bg-black/25 hover:bg-white/10 text-white/85 hover:text-white border border-white/6 transition"
                             >
                               <Stamp className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                              <span className="truncate">Parapheur Auto</span>
+                              <span className="truncate">{tx`Parapher les pages`}</span>
                             </button>
                             <button
                               type="button"
@@ -9132,7 +9737,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                               className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-start text-[11.5px] bg-black/25 hover:bg-white/10 text-white/85 hover:text-white border border-white/6 transition"
                             >
                               <Users className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                              <span className="truncate">Multi-Signataires</span>
+                              <span className="truncate">{tx`Plusieurs signataires`}</span>
                             </button>
                             <button
                               type="button"
@@ -9183,8 +9788,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                               <ShieldCheck className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
                               <span className="truncate">
                                 {signatureVerification?.isSigned
-                                  ? `Signatures (${signatureVerification.signatures.length})`
-                                  : 'Scellé SHA-256'}
+                                  ? `Signatures (${signatureVerification.signatures.filter((sig) => sig.kind === 'pdf-signature').length})`
+                                  : t('tools.cryptoSeal')}
                               </span>
                             </button>
                           </div>
@@ -9199,8 +9804,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     className="k-btn py-1 px-2 text-[11px]"
                     title={
                       rightSidebarCollapsed
-                        ? 'Afficher l’inspecteur droit (])'
-                        : 'Masquer l’inspecteur droit (])'
+                        ? tx`Afficher l’inspecteur droit (])`
+                        : tx`Masquer l’inspecteur droit (])`
                     }
                   >
                     {rightSidebarCollapsed ? (
@@ -9360,7 +9965,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                                 ? 'bg-[rgba(var(--k-accent-rgb),0.18)] text-[var(--k-accent)]'
                                 : 'text-[var(--k-dim)] hover:text-white'
                             }`}
-                            title="Vue Double Page Côte à Côte (Mode Livre / Magazine / EPUB / CBZ)"
+                            title={tx`Vue Double Page Côte à Côte (Mode Livre / Magazine / EPUB / CBZ)`}
                           >
                             <Columns2 className="h-3 w-3" />
                             <span>{V('twoPages')}</span>
@@ -9376,9 +9981,9 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                             className={`k-toolbtn text-[11px] ${
                               coverPageSolo ? 'is-active' : ''
                             }`}
-                            title="Isoler la Page 1 comme page de couverture (puis pages 2-3, 4-5 côte à côte)"
+                            title={tx`Isoler la Page 1 comme page de couverture (puis pages 2-3, 4-5 côte à côte)`}
                           >
-                            <span>Couverture seule</span>
+                            <span>{tx`Couverture seule`}</span>
                           </button>
                           <button
                             type="button"
@@ -9386,9 +9991,9 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                             className={`k-toolbtn text-[11px] ${
                               continuousScrollMode ? 'is-active' : ''
                             }`}
-                            title="Basculer entre défilement continu des doubles-pages et double-page unique"
+                            title={tx`Basculer entre défilement continu des doubles-pages et double-page unique`}
                           >
-                            <span>{continuousScrollMode ? 'Défilement' : 'Planche fixe'}</span>
+                            <span>{continuousScrollMode ? tx`Défilement` : tx`Planche fixe`}</span>
                           </button>
                         </>
                       )}
@@ -9443,7 +10048,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         type="button"
                         onClick={() => setSearchOpen((v) => !v)}
                         className={`k-toolbtn ${searchOpen ? 'is-active' : ''}`}
-                        title={`${t('tool.search')} (Ctrl+F)`}
+                        title={`${t('tool.search')} (${shortcutLabel('Ctrl+F')})`}
                       >
                         <Search className="h-3.5 w-3.5" />
                         <span>{t('tool.search')}</span>
@@ -9457,7 +10062,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                             ? 'k-toolbtn--accent'
                             : ''
                         }`}
-                        title="Rendre tout un PDF scanné cherchable (couche texte vectorielle invisible ISO 32000-1)"
+                        title={tx`Rendre tout un PDF scanné cherchable (couche texte vectorielle invisible ISO 32000-1)`}
                       >
                         <ScanText className="h-3.5 w-3.5" />
                         <span>OCR PDF</span>
@@ -9485,7 +10090,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         className={`k-toolbtn ${
                           activeTool === 'snippet' ? 'is-active' : ''
                         }`}
-                        title="Capturer et épingler un extrait flottant HD + texte/OCR (Shift+S)"
+                        title={tx`Épingler un extrait flottant avec son texte (Shift+S)`}
                       >
                         <Pin className="h-3.5 w-3.5" />
                         <span>{V('excerpt')}</span>
@@ -9581,13 +10186,13 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
                       {activeTool === 'freehand' && (
                         <div className="flex items-center gap-1.5 bg-black/35 px-2 py-0.5 rounded-lg border border-white/10">
-                          <input
+                          <input aria-label={tx`Couleur du stylo`}
                             type="color"
                             value={freehandColor}
                             onChange={(e) => setFreehandColor(e.target.value)}
                             className="h-4 w-4 cursor-pointer bg-transparent border-0"
                           />
-                          <input
+                          <input aria-label={tx`Épaisseur du stylo`}
                             type="range"
                             min={1}
                             max={10}
@@ -9687,7 +10292,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         className={`k-toolbtn ${
                           activeTool === 'snippet' ? 'is-active' : ''
                         }`}
-                        title="Capturer et épingler un extrait flottant HD + texte/OCR (Shift+S)"
+                        title={tx`Épingler un extrait flottant avec son texte (Shift+S)`}
                       >
                         <Pin className="h-3.5 w-3.5" />
                         <span>{V('excerpt')}</span>
@@ -9842,7 +10447,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         className={`k-toolbtn ${
                           signatureVerification?.isSigned ? 'k-toolbtn--accent' : ''
                         }`}
-                        title="Signature PDF PKCS#7 détachée avec un certificat .p12 / .pfx, sans horodatage"
+                        title={tx`Signature PDF PKCS#7 détachée avec un certificat .p12 / .pfx, sans horodatage`}
                       >
                         <BadgeCheck className="h-3.5 w-3.5 text-emerald-400" />
                         <span>{t('sign.certificate')}</span>
@@ -9852,7 +10457,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         type="button"
                         onClick={() => setAntiUsurpationOpen(true)}
                         className="k-toolbtn"
-                        title="Filigrane officiel anti-usurpation d’identité & dossier justificatifs ≤ 2 Mo"
+                        title={tx`Filigrane anti-usurpation d’identité & dossier justificatifs ≤ 2 Mo`}
                       >
                         <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
                         <span>{t('welcome.idWatermark')}</span>
@@ -9950,7 +10555,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         className={`k-toolbtn ${
                           activeTool === 'redact' ? 'is-active' : ''
                         }`}
-                        title={`${t('hint.redact')} (Double-clic : ${t('tools.smartAutoRedact')})`}
+                        title={tx`${t('hint.redact')} (Double-clic : ${t('tools.smartAutoRedact')})`}
                       >
                         <Shield className="h-3.5 w-3.5" />
                         <span>{t('tool.redact')}</span>
@@ -10062,7 +10667,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
                     {t('tool.pageTheme')}
                   </span>
-                  <button
+                  <button aria-label={tx`Fermer`}
                     type="button"
                     onClick={() => setThemeMenuOpen(false)}
                     className="text-white/45 hover:text-white p-0.5"
@@ -10109,15 +10714,15 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   <span className="h-2 w-2 rounded-full bg-[var(--k-accent)] shrink-0" />
                   <span className="font-semibold text-white truncate">
                     {activeTool === 'signature'
-                      ? 'Touchez la page pour signer'
+                      ? tx`Touchez la page pour signer`
                       : activeTool === 'freehand'
-                      ? 'Stylo actif'
+                      ? tx`Stylo actif`
                       : activeTool === 'highlight'
-                      ? 'Surligneur actif'
-                      : `Outil : ${activeTool}`}
+                      ? tx`Surligneur actif`
+                      : tx`Outil : ${activeTool}`}
                   </span>
                   {activeTool === 'freehand' && (
-                    <input
+                    <input aria-label={tx`Couleur du stylo`}
                       type="color"
                       value={freehandColor}
                       onChange={(e) => setFreehandColor(e.target.value)}
@@ -10142,7 +10747,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     className="k-btn k-btn--primary py-1 px-2.5 text-[11px] font-semibold"
                   >
                     <Check className="h-3 w-3" />
-                    <span>Terminé</span>
+                    <span>{tx`Terminé`}</span>
                   </button>
                 </div>
               </div>
@@ -10156,9 +10761,9 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   <div className="flex items-center gap-2 min-w-0">
                     <ScanText className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
                     <span className="text-white/90 truncate">
-                      <strong>Scan détecté</strong> ({scannedPageIndices.length} p.)
+                      <strong>{tx`Scan détecté`}</strong> ({scannedPageIndices.length} p.)
                       <span className="hidden md:inline">
-                        {' '}— ajoutez une couche texte invisible pour activer la recherche et la copie.
+                        {' '}{tx`— ajoutez une couche texte invisible pour activer la recherche et la copie.`}
                       </span>
                     </span>
                   </div>
@@ -10180,7 +10785,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         }))
                       }
                       className="rounded p-1 text-white/45 hover:text-white hover:bg-white/10 transition"
-                      title="Masquer"
+                      title={tx`Masquer`}
                     >
                       <XIcon className="h-3.5 w-3.5" />
                     </button>
@@ -10220,7 +10825,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-semibold text-[var(--k-accent)] flex items-center gap-1.5 mr-1">
                     <FileCode2 className="h-3.5 w-3.5" />
-                    Lecteur Markdown (.MD)
+                    {tx`Lecteur Markdown (.MD)`}
                   </span>
 
                   {/* 8 Instant Visual Theme Swatches */}
@@ -10270,7 +10875,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                             markdownSource.orientation || 'portrait'
                           )
                         }
-                        title="Ajuster la taille de police du Markdown"
+                        title={tx`Ajuster la taille de police du Markdown`}
                       >
                         <span className="k-lab">{sz === 'compact' ? 'A-' : sz === 'normal' ? 'A' : 'A+'}</span>
                       </button>
@@ -10291,12 +10896,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       );
                     }}
                     className="k-btn py-1 px-2 text-[11px]"
-                    title="Basculer entre A4 Portrait et A4 Paysage (idéal pour les grands tableaux et blocs de code)"
+                    title={tx`Basculer entre A4 Portrait et A4 Paysage (idéal pour les grands tableaux et blocs de code)`}
                   >
                     <RotateCw className="h-3 w-3" />
                     <span>
                       {markdownSource.orientation === 'landscape'
-                        ? 'Paysage'
+                        ? tx`Paysage`
                         : 'Portrait'}
                     </span>
                   </button>
@@ -10307,10 +10912,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     className={`k-btn py-1 px-2.5 text-[11px] ${
                       mdLiveEditorOpen ? 'is-active' : ''
                     }`}
-                    title="Modifier le texte Markdown en direct"
+                    title={tx`Modifier le texte Markdown en direct`}
                   >
                     <Pencil className="h-3 w-3" />
-                    <span>Éditer .MD</span>
+                    <span>{tx`Éditer .MD`}</span>
                   </button>
 
                   {window.kaonaDesktop?.associateFilesWindows && (
@@ -10322,14 +10927,14 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         });
                         showToast(
                           res?.message ||
-                            'Kaona Files associé aux fichiers .MD et .PDF dans Windows !'
+                            tx`{appName} associé aux fichiers .MD et .PDF dans Windows`
                         );
                       }}
                       className="k-btn k-btn--soft py-1 px-2.5 text-[11px]"
-                      title="Définir Kaona Files comme application par défaut dans Windows pour ouvrir les fichiers .MD"
+                      title={tx`Définir {appName} comme application par défaut dans Windows pour ouvrir les fichiers .MD`}
                     >
                       <Check className="h-3 w-3" />
-                      <span>Ouvrir .MD par défaut</span>
+                      <span>{tx`Ouvrir .MD par défaut`}</span>
                     </button>
                   )}
                 </div>
@@ -10341,13 +10946,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     value={markdownSource.rawText}
                     onChange={(e) => {
                       const nextVal = e.target.value;
-                      setMarkdownSource((prev) =>
-                        prev ? { ...prev, rawText: nextVal } : null
-                      );
+                      setMarkdownSource((prev) => editMarkdown(prev, nextVal));
+                      setActiveTabIsDirty(true);
                     }}
                     rows={7}
                     className="k-input w-full font-mono text-xs leading-relaxed p-2.5"
-                    placeholder="# Modifiez votre fichier Markdown ici..."
+                    placeholder={tx`# Modifiez votre fichier Markdown ici...`}
                   />
                   <div className="flex items-center justify-end gap-2">
                     <button
@@ -10355,24 +10959,24 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       onClick={() => setMdLiveEditorOpen(false)}
                       className="k-btn py-1 px-2.5 text-[11px]"
                     >
-                      Fermer l’éditeur
+                      {tx`Fermer l’éditeur`}
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        handleUpdateMarkdownPresentation(
+                      onClick={async () => {
+                        const rendered = await handleUpdateMarkdownPresentation(
                           readingComfortMode,
                           markdownSource.fontScale || 'normal',
                           markdownSource.orientation || 'portrait',
                           markdownSource.rawText,
                           markdownSource.title
                         );
-                        showToast('Pages PDF mises à jour depuis le Markdown');
+                        if (rendered) showToast(tx`Pages PDF mises à jour depuis le Markdown`);
                       }}
                       className="k-btn k-btn--primary py-1 px-3 text-[11px]"
                     >
                       <Check className="h-3 w-3" />
-                      Actualiser le rendu
+                      {tx`Actualiser le rendu`}
                     </button>
                   </div>
                 </div>
@@ -10387,7 +10991,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-semibold text-[var(--k-accent)] flex items-center gap-1.5">
                   <Highlighter className="h-3.5 w-3.5" />
-                  Surligneur
+                  {tx`Surligneur`}
                 </span>
 
                 <label className="flex items-center gap-1.5 rounded-lg bg-black/30 border border-white/8 px-2 py-0.5 cursor-pointer">
@@ -10398,7 +11002,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     className="h-3 w-3 accent-[var(--k-accent)]"
                   />
                   <span className="text-[11px] text-[var(--k-muted)]">
-                    Auto-Snap Texte
+                    {tx`Auto-Snap Texte`}
                   </span>
                 </label>
 
@@ -10423,7 +11027,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         : 'text-[var(--k-dim)] hover:text-white'
                     }`}
                   >
-                    Temporaire
+                    {tx`Temporaire`}
                   </button>
                 </div>
 
@@ -10440,7 +11044,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                             ? 'border-white scale-110 ring-1 ring-white/50'
                             : 'border-black/40 opacity-70 hover:opacity-100'
                         }`}
-                        title={`Couleur ${c}`}
+                        title={tx`Couleur ${c}`}
                       />
                     )
                   )}
@@ -10451,28 +11055,26 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 {annotations.some((a) => a.type === 'highlight') && (
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
+                      const report = await safeRedactionReport({ sourceDocs, pages, annotations });
                       const texts = annotations
-                        .filter(
-                          (a) =>
-                            a.type === 'highlight' &&
-                            (a.snappedText || a.text)
-                        )
-                        .map((a) => a.snappedText || a.text)
+                        .filter((a) => a.type === 'highlight' && (a.snappedText || a.text))
+                        .map((a) => report.note(a, a.snappedText || a.text || ''))
+                        .filter(Boolean)
                         .join('\n');
                       if (texts) {
                         navigator.clipboard.writeText(texts).catch(() => {});
-                        showToast('Texte surligné copié dans le presse-papiers');
+                        showToast(tx`Texte surligné copié dans le presse-papiers`);
                       } else {
                         showToast(
-                          'Tracez un surlignage sur du texte avec Auto-Snap activé pour pouvoir le copier'
+                          tx`Tracez un surlignage sur du texte avec Auto-Snap activé pour pouvoir le copier`
                         );
                       }
                     }}
                     className="k-btn py-1 px-2 text-[11px]"
                   >
                     <Copy className="h-3 w-3" />
-                    Copier le texte
+                    {tx`Copier le texte`}
                   </button>
                 )}
 
@@ -10492,12 +11094,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                           )
                         );
                         showToast(
-                          'Tous les surlignages temporaires sont désormais permanents'
+                          tx`Tous les surlignages temporaires sont désormais permanents`
                         );
                       }}
                       className="k-btn k-btn--soft py-1 px-2 text-[11px]"
                     >
-                      Rendre permanent
+                      {tx`Rendre permanent`}
                     </button>
                     <button
                       type="button"
@@ -10516,13 +11118,11 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                               : a
                           )
                         );
-                        showToast(
-                          'Surlignages temporaires convertis en Caviardage RGPD'
-                        );
+                        showToast(noticeString(language, 'highlightsRedacted'));
                       }}
                       className="k-btn py-1 px-2 text-[11px]"
                     >
-                      Caviarder
+                      {tx`Caviarder`}
                     </button>
                     <button
                       type="button"
@@ -10533,12 +11133,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                             (a) => !(a.type === 'highlight' && a.isTemporary)
                           )
                         );
-                        showToast('Surlignages temporaires effacés');
+                        showToast(tx`Surlignages temporaires effacés`);
                       }}
                       className="k-btn k-btn--ghost py-1 px-2 text-[11px]"
                     >
                       <Trash2 className="h-3 w-3" />
-                      Effacer
+                      {tx`Effacer`}
                     </button>
                   </>
                 )}
@@ -10548,7 +11148,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     type="button"
                     onClick={() => setActiveTool('select')}
                     className="k-btn k-btn k-btn--icon--ghost p-1"
-                    title="Quitter le mode surligneur"
+                    title={tx`Quitter le mode surligneur`}
                   >
                     <XIcon className="h-3.5 w-3.5" />
                   </button>
@@ -10563,7 +11163,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-semibold text-[var(--k-accent)] flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5" />
-                  Gomme Caméléon
+                  {tx`Gomme Caméléon`}
                 </span>
 
                 <div className="flex flex-wrap items-center rounded-lg bg-black/35 p-0.5 border border-white/8 gap-0.5">
@@ -10576,7 +11176,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         : 'text-[var(--k-dim)] hover:text-white'
                     }`}
                   >
-                    Fond & Grain Papier Auto
+                    {tx`Fond & Grain Papier Auto`}
                   </button>
                   <button
                     type="button"
@@ -10587,7 +11187,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         : 'text-[var(--k-dim)] hover:text-white'
                     }`}
                   >
-                    Retirer Tampon/Stylo (Garder Texte Noir)
+                    {tx`Retirer Tampon/Stylo (Garder Texte Noir)`}
                   </button>
                   <button
                     type="button"
@@ -10598,7 +11198,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         : 'text-[var(--k-dim)] hover:text-white'
                     }`}
                   >
-                    Lissage Doux
+                    {tx`Lissage Doux`}
                   </button>
                 </div>
               </div>
@@ -10612,19 +11212,19 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       setAnnotations((prev) =>
                         prev.filter((a) => a.type !== 'magic-eraser')
                       );
-                      showToast('Patchs Gomme Magique retirés');
+                      showToast(tx`Patchs Gomme Magique retirés`);
                     }}
                     className="k-btn k-btn--ghost py-1 px-2 text-[11px]"
                   >
                     <Trash2 className="h-3 w-3" />
-                    Effacer les patchs
+                    {tx`Effacer les patchs`}
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => setActiveTool('select')}
                   className="k-btn k-btn k-btn--icon--ghost p-1"
-                  title="Quitter le mode Gomme Magique"
+                  title={tx`Quitter le mode Gomme Magique`}
                 >
                   <XIcon className="h-3.5 w-3.5" />
                 </button>
@@ -10639,7 +11239,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-semibold text-[var(--k-accent)] flex items-center gap-1.5">
                   <Languages className="h-3.5 w-3.5" />
-                  Traducteur
+                  {tx`Traducteur`}
                 </span>
 
                 <div className="flex items-center gap-1 rounded-lg bg-black/35 px-2 py-0.5 border border-white/8">
@@ -10647,10 +11247,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     value={translateSourceLang}
                     onChange={(e) => setTranslateSourceLang(e.target.value)}
                     className="bg-transparent text-[11px] text-white font-medium focus:outline-none cursor-pointer"
-                    title="Langue source du document"
+                    title={tx`Langue source du document`}
                   >
                     <option value="auto" className="bg-slate-900">
-                      Détection Auto
+                      {tx`Détection Auto`}
                     </option>
                     {TRANSLATION_LANGUAGES.map((l) => (
                       <option key={l.code} value={l.code} className="bg-slate-900">
@@ -10667,7 +11267,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       )
                     }
                     className="bg-transparent text-[11px] text-[var(--k-accent)] font-semibold focus:outline-none cursor-pointer"
-                    title="Langue cible de la traduction"
+                    title={tx`Langue cible de la traduction`}
                   >
                     {TRANSLATION_LANGUAGES.map((l) => (
                       <option key={l.code} value={l.code} className="bg-slate-900">
@@ -10687,7 +11287,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         : 'text-[var(--k-dim)] hover:text-white'
                     }`}
                   >
-                    Sur Place
+                    {tx`Sur Place`}
                   </button>
                   <button
                     type="button"
@@ -10698,7 +11298,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         : 'text-[var(--k-dim)] hover:text-white'
                     }`}
                   >
-                    Bulle Bilingue
+                    {tx`Bulle Bilingue`}
                   </button>
                 </div>
 
@@ -10712,7 +11312,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         : 'text-[var(--k-dim)] hover:text-white'
                     }`}
                   >
-                    Gravé PDF
+                    {tx`Gravé PDF`}
                   </button>
                   <button
                     type="button"
@@ -10723,7 +11323,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         : 'text-[var(--k-dim)] hover:text-white'
                     }`}
                   >
-                    Temporaire
+                    {tx`Temporaire`}
                   </button>
                 </div>
               </div>
@@ -10737,8 +11337,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 >
                   <Sparkles className="h-3 w-3" />
                   {isTranslatingFullPage
-                    ? 'Traduction en cours…'
-                    : `Traduire toute la Page ${activePageIndex + 1}`}
+                    ? tx`Traduction en cours…`
+                    : tx`Traduire toute la Page ${activePageIndex + 1}`}
                 </button>
 
                 {annotations.some((a) => a.type === 'translation') && (
@@ -10752,13 +11352,13 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                           .join('\n\n');
                         if (allTranslated) {
                           navigator.clipboard.writeText(allTranslated).catch(() => {});
-                          showToast('Toutes les traductions ont été copiées');
+                          showToast(tx`Toutes les traductions ont été copiées`);
                         }
                       }}
                       className="k-btn py-1 px-2 text-[11px]"
                     >
                       <Copy className="h-3 w-3" />
-                      Copier
+                      {tx`Copier`}
                     </button>
                     <button
                       type="button"
@@ -10767,12 +11367,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         setAnnotations((prev) =>
                           prev.filter((a) => a.type !== 'translation')
                         );
-                        showToast('Calques de traduction retirés');
+                        showToast(tx`Calques de traduction retirés`);
                       }}
                       className="k-btn k-btn--ghost py-1 px-2 text-[11px]"
                     >
                       <Trash2 className="h-3 w-3" />
-                      Effacer
+                      {tx`Effacer`}
                     </button>
                   </>
                 )}
@@ -10782,7 +11382,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     type="button"
                     onClick={() => setActiveTool('select')}
                     className="k-btn k-btn k-btn--icon--ghost p-1"
-                    title="Quitter le mode traducteur"
+                    title={tx`Quitter le mode traducteur`}
                   >
                     <XIcon className="h-3.5 w-3.5" />
                   </button>
@@ -10806,7 +11406,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         handleRunSearch(searchQuery, 'text');
                       }
                     }}
-                    placeholder="Rechercher un mot, nom, montant (Entrée)…"
+                    placeholder={tx`Rechercher un mot, nom, montant (Entrée)…`}
                     className="rounded-lg border border-white/12 bg-black/45 pl-8 pr-3 py-1 text-xs text-white w-60 focus:border-[var(--k-accent)] focus:outline-none"
                     autoFocus
                   />
@@ -10817,19 +11417,19 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   onClick={() => handleRunSearch(searchQuery, 'text')}
                   className="k-btn k-btn--soft py-1 px-2.5 text-xs"
                 >
-                  Chercher
+                  {tx`Chercher`}
                 </button>
 
                 <div className="h-3.5 w-px bg-white/10 mx-0.5" />
 
                 <span className="text-[10.5px] text-[var(--k-dim)] font-semibold uppercase">
-                  RGPD :
+                  {tx`RGPD :`}
                 </span>
                 {[
                   { id: 'rgpd-email', label: 'Emails' },
-                  { id: 'rgpd-phone', label: 'Téléphones' },
+                  { id: 'rgpd-phone', label: tx`Téléphones` },
                   { id: 'rgpd-iban', label: 'IBAN' },
-                  { id: 'rgpd-nir', label: 'N° Sécu' },
+                  { id: 'rgpd-nir', label: tx`N° Sécu` },
                 ].map((pat) => (
                   <button
                     key={pat.id}
@@ -10858,9 +11458,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                             (activeMatchIdx - 1 + searchMatches.length) %
                             searchMatches.length;
                           setActiveMatchIdx(prevIdx);
-                          setActivePageIndex(searchMatches[prevIdx].pageIndex);
+                          showSearchMatch(searchMatches[prevIdx]);
                         }}
-                        className="p-0.5 text-white/70 hover:text-white"
+                        aria-label={tx`Occurrence précédente`}
+                        className="h-6 w-6 inline-flex items-center justify-center shrink-0 text-white/70 hover:text-white"
                       >
                         <ChevronLeft className="rtl-flip h-3.5 w-3.5" />
                       </button>
@@ -10872,9 +11473,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         onClick={() => {
                           const nextIdx = (activeMatchIdx + 1) % searchMatches.length;
                           setActiveMatchIdx(nextIdx);
-                          setActivePageIndex(searchMatches[nextIdx].pageIndex);
+                          showSearchMatch(searchMatches[nextIdx]);
                         }}
-                        className="p-0.5 text-white/70 hover:text-white"
+                        aria-label={tx`Occurrence suivante`}
+                        className="h-6 w-6 inline-flex items-center justify-center shrink-0 text-white/70 hover:text-white"
                       >
                         <ChevronRight className="rtl-flip h-3.5 w-3.5" />
                       </button>
@@ -10886,7 +11488,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       className="k-btn py-1 px-2 text-[11px]"
                     >
                       <Highlighter className="h-3 w-3" />
-                      Tout surligner ({searchMatches.length})
+                      {tx`Tout surligner (`}{searchMatches.length})
                     </button>
 
                     <button
@@ -10895,7 +11497,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       className="k-btn k-btn--soft py-1 px-2 text-[11px]"
                     >
                       <Shield className="h-3 w-3" />
-                      Tout caviarder ({searchMatches.length})
+                      {tx`Tout caviarder (`}{searchMatches.length})
                     </button>
                   </>
                 )}
@@ -10907,7 +11509,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     setSearchMatches([]);
                   }}
                   className="k-btn k-btn k-btn--icon--ghost p-1"
-                  title="Fermer la recherche"
+                  title={tx`Fermer la recherche`}
                 >
                   <XIcon className="h-3.5 w-3.5" />
                 </button>
@@ -10980,13 +11582,13 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   activePageIndex < pages.length - 1 &&
                   start.startScrollLeft >= start.maxScrollLeft - 8
                 ) {
-                  navigateToPage(activePageIndex + 1);
+                  turnToPage(activePageIndex + 1);
                 } else if (
                   dx > 0 &&
                   activePageIndex > 0 &&
                   start.startScrollLeft <= 8
                 ) {
-                  navigateToPage(activePageIndex - 1);
+                  turnToPage(activePageIndex - 1);
                 }
               }
             }}
@@ -11094,6 +11696,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   : undefined;
                 if (typeof nextIdx === 'number') {
                   lastWheelPageTurnRef.current = now;
+                  playKaonaFilesSound('page');
                   setActivePageIndex(nextIdx);
                   setSelectedAnnotationId(null);
                   requestAnimationFrame(() => {
@@ -11110,6 +11713,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   : undefined;
                 if (typeof prevIdx === 'number') {
                   lastWheelPageTurnRef.current = now;
+                  playKaonaFilesSound('page');
                   setActivePageIndex(prevIdx);
                   setSelectedAnnotationId(null);
                   requestAnimationFrame(() => {
@@ -11301,13 +11905,13 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                                       );
                                     }}
                                     onTranslateStatus={showToast}
-                                    inlineFormValues={inlineFormValues}
+                                    inlineFormValues={inlineFormValues[pageItem.sourceDocId]}
                                     onChangeInlineFormField={handleInlineFormWidgetChange}
                                     onJumpToSourcePage={handleJumpToSourcePage}
                                     onPointerHoverNormalized={(nx, ny) => {
                                       lastHoverNormRef.current = { x: nx, y: ny };
                                     }}
-                                    authorName={cryptoSeal.signerFullName || 'Relecteur'}
+                                    authorName={cryptoSeal.signerFullName || tx`Relecteur`}
                                     onCaptureSnippet={handleCaptureSnippet}
                                   />
                                 </VirtualizedPageSlot>
@@ -11345,6 +11949,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                           />
                         )}
                         <div
+                          ref={(node) => {
+                            if (node) pageContainerRefs.current.set(pIdx, node);
+                            else pageContainerRefs.current.delete(pIdx);
+                          }}
                           onContextMenu={(e) => {
                             if (activeTool === 'eyedropper') return;
                             e.preventDefault();
@@ -11443,13 +12051,13 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                               );
                             }}
                             onTranslateStatus={showToast}
-                            inlineFormValues={inlineFormValues}
+                            inlineFormValues={inlineFormValues[pageItem.sourceDocId]}
                             onChangeInlineFormField={handleInlineFormWidgetChange}
                             onJumpToSourcePage={handleJumpToSourcePage}
                             onPointerHoverNormalized={(nx, ny) => {
                               lastHoverNormRef.current = { x: nx, y: ny };
                             }}
-                            authorName={cryptoSeal.signerFullName || 'Relecteur'}
+                            authorName={cryptoSeal.signerFullName || tx`Relecteur`}
                             onCaptureSnippet={handleCaptureSnippet}
                           />
                         </div>
@@ -11463,9 +12071,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
           {splitViewOpen && pages.length > 0 && (
             <SplitReferencePane
-              currentDocLabel={metadata.title || 'Document actif'}
+              currentDocLabel={metadata.title || tx`Document actif`}
               currentSourceDocs={sourceDocs}
               currentPages={pages}
+              currentAnnotations={annotations}
               otherTabOptions={tabs
                 .filter((tb) => tb.id !== activeTabId)
                 .map((tb) => ({
@@ -11473,6 +12082,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   label: tb.title,
                   sourceDocs: tb.sourceDocs,
                   pages: tb.pages,
+                  annotations: tb.annotations,
                 }))}
               initialPageIndex={Math.min(pages.length - 1, activePageIndex + 1)}
               readingComfortMode={readingComfortMode}
@@ -11509,8 +12119,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         ? activeSpreadRowIdx <= 0
                         : activePageIndex === 0
                     }
-                    className="p-0.5 text-white/70 hover:text-white disabled:opacity-25"
-                    title="Page précédente"
+                    className="h-6 w-6 inline-flex items-center justify-center shrink-0 text-white/70 hover:text-white disabled:opacity-25"
+                    title={tx`Page précédente`}
                   >
                     <ChevronLeft className="rtl-flip h-3.5 w-3.5" />
                   </button>
@@ -11534,8 +12144,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         ? activeSpreadRowIdx >= spreadRows.length - 1
                         : activePageIndex >= pages.length - 1
                     }
-                    className="p-0.5 text-white/70 hover:text-white disabled:opacity-25"
-                    title="Page suivante"
+                    className="h-6 w-6 inline-flex items-center justify-center shrink-0 text-white/70 hover:text-white disabled:opacity-25"
+                    title={tx`Page suivante`}
                   >
                     <ChevronRight className="rtl-flip h-3.5 w-3.5" />
                   </button>
@@ -11549,7 +12159,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     className={`k-btn py-1 px-2 text-[11px] ${
                       spreadTwoPageMode ? 'is-active' : ''
                     }`}
-                    title="Basculer entre 1 Page et Vue Livre 2 Pages côte à côte"
+                    title={tx`Basculer entre 1 Page et Vue Livre 2 Pages côte à côte`}
                   >
                     <Columns2 className="h-3.5 w-3.5 text-[var(--k-accent)]" />
                     <span>{spreadTwoPageMode ? V('twoPages') : V('onePage')}</span>
@@ -11571,7 +12181,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     handleSelectVisualTheme(nextMode);
                   }}
                   className="k-btn py-1 px-2 text-[11px]"
-                  title="Changer le thème de confort de lecture (Clair / Ivoire Livre / Sombre / OLED)"
+                  title={tx`Changer le thème de confort de lecture (Clair / Ivoire Livre / Sombre / OLED)`}
                 >
                   <Moon className="h-3.5 w-3.5 text-[var(--k-accent)]" />
                   <span>
@@ -11590,7 +12200,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     onClick={() =>
                       setZoom((z) => Math.max(0.25, +(z - 0.15).toFixed(2)))
                     }
-                    className="p-0.5 text-white/70 hover:text-white"
+                    className="h-6 w-6 inline-flex items-center justify-center shrink-0 text-white/70 hover:text-white"
                   >
                     <ZoomOut className="h-3.5 w-3.5" />
                   </button>
@@ -11598,7 +12208,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     type="button"
                     onClick={handleFitWidth}
                     className="font-mono text-[11px] text-white/90 hover:text-[var(--k-accent)] px-1"
-                    title="Ajuster à la largeur (Ctrl+0)"
+                    title={tx`Ajuster à la largeur (Ctrl+0)`}
                   >
                     {Math.round(zoom * 100)}%
                   </button>
@@ -11607,7 +12217,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     onClick={() =>
                       setZoom((z) => Math.min(3.0, +(z + 0.15).toFixed(2)))
                     }
-                    className="p-0.5 text-white/70 hover:text-white"
+                    className="h-6 w-6 inline-flex items-center justify-center shrink-0 text-white/70 hover:text-white"
                   >
                     <ZoomIn className="h-3.5 w-3.5" />
                   </button>
@@ -11620,10 +12230,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   className={`k-btn py-1 px-2 text-[11px] ${
                     voiceReaderOpen ? 'is-active' : ''
                   }`}
-                  title="Lecture vocale neurale"
+                  title={tx`Lecture vocale neurale`}
                 >
                   <Volume2 className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                  <span>Voix</span>
+                  <span>{tx`Voix`}</span>
                 </button>
 
                 {/* Exit Zen Mode */}
@@ -11631,10 +12241,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   type="button"
                   onClick={() => setZenMode(false)}
                   className="k-btn k-btn--primary py-1 px-2.5 text-[11px] font-semibold"
-                  title="Quitter le Mode Lecture Zen (F11 ou Échap)"
+                  title={tx`Quitter le Mode Lecture Zen (F11 ou Échap)`}
                 >
                   <Minimize2 className="h-3.5 w-3.5" />
-                  <span>Quitter Zen</span>
+                  <span>{tx`Quitter Zen`}</span>
                 </button>
               </div>
             </div>
@@ -11645,6 +12255,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             isOpen={voiceReaderOpen}
             sourceDocs={sourceDocs}
             pages={pages}
+            annotations={annotations}
             activePageIndex={activePageIndex}
             onSelectPageIndex={setActivePageIndex}
             onClose={() => setVoiceReaderOpen(false)}
@@ -11669,7 +12280,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
           {/* Mobile Drawer Header */}
           <div className="flex md:hidden items-center justify-between px-3.5 py-2 border-b border-white/8 shrink-0">
-            <span className="text-xs font-semibold text-white">Inspecteur &amp; Export</span>
+            <span className="text-xs font-semibold text-white">{tx`Inspecteur & Export`}</span>
             <button
               type="button"
               onClick={() => setRightSidebarCollapsed(true)}
@@ -11775,7 +12386,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                               placeAnnotationOnActivePage(
                                 sig.category,
                                 sig.category === 'initials' ? 0.78 : 0.32,
-                                sig.category === 'initials' ? 0.84 : 0.76,
+                                visibleMiddleOfActivePage() ?? (sig.category === 'initials' ? 0.84 : 0.76),
                                 {
                                   imageDataUrl: sig.dataUrl,
                                   signatureId: sig.id,
@@ -11861,7 +12472,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   )}
                 </div>
 
-                {/* Smart Autofill Vault (Zero Sensitive Data — Click, Drag & AcroForm Auto-Fill) */}
+                {/* Saved contact details and phrases: click, drag, or fill the form */}
                 <div className="pt-2 border-t border-white/8">
                   <AutofillVaultPanel
                     activePageNumber={activePageIndex + 1}
@@ -11878,7 +12489,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   <div className="k-glass-card p-3 space-y-2.5 border-[var(--k-accent)]/40">
                     <div className="flex items-center justify-between">
                       <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--k-accent)]">
-                        {t('inspector.selectedItem')} • {selectedAnnotationObj.type}
+                        {t('inspector.selectedItem')} • {layerName(language, t, selectedAnnotationObj.type)}
                       </span>
                       <button
                         type="button"
@@ -11988,8 +12599,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                           }`}
                         >
                           <div className="truncate pr-2 flex items-center gap-1.5">
-                            <span className="font-semibold capitalize text-[var(--k-accent)]">
-                              {ann.type}
+                            <span className="font-semibold text-[var(--k-accent)]">
+                              {layerName(language, t, ann.type)}
                             </span>
                             {ann.isTemporary && (
                               <span className="text-[9.5px] px-1 py-0.2 rounded bg-white/10 text-white/60">
@@ -12042,7 +12653,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     value={toolsFilterQuery}
                     onChange={(e) => setToolsFilterQuery(e.target.value)}
                     placeholder={t('tools.searchPlaceholder')}
-                    className="k-input w-full pl-8 pr-7 py-1.5 text-xs"
+                    className="k-input k-input--icon w-full pr-7 py-1.5 text-xs"
                   />
                   {toolsFilterQuery && (
                     <button
@@ -12318,8 +12929,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               onClick={(e) => {
                 const btn = e.currentTarget;
                 if (btn.dataset.kaonaBusy) return;
-                void confirmWork(btn, async () => {
-                  if (!(await handleExportNow())) throw new Error('export');
+                void confirmWork(btn, async (c) => {
+                  const outcome = await handleExportNow();
+                  if (outcome === 'failed') throw new Error('export');
+                  if (outcome === 'not-written') c?.reset();
                 }, {
                   busy: t('export.exporting'),
                   done: t('motion.exported'),
@@ -12343,6 +12956,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       )}
 
       <ShortcutsHost language={language} />
+      <QuestionHost onOpenChange={setQuestionOpen} />
 
       {/* UNIVERSAL COMMAND PALETTE MODAL (Ctrl+K) */}
       {commandPaletteOpen && (
@@ -12357,7 +12971,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
       {/* SHORTCUTS HELP MODAL */}
       {shortcutsOpen && (
-        <div
+        <DialogOverlay onDismiss={() => setShortcutsOpen(false)}
           onClick={() => setShortcutsOpen(false)}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
         >
@@ -12369,7 +12983,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               <h3 className="text-sm font-semibold text-white">
                 {t('app.shortcuts')}
               </h3>
-              <button
+              <button aria-label={tx`Fermer`}
                 type="button"
                 onClick={() => setShortcutsOpen(false)}
                 className="k-btn k-btn k-btn--icon--ghost p-1"
@@ -12381,11 +12995,11 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               {[
                 ['Ctrl + K / F1', t('app.commandPalette')],
                 ['Ctrl + O', t('welcome.openFile')],
-                ['Ctrl + S / Ctrl + Shift + S', 'Enregistrer sur place / Enregistrer sous…'],
-                ['Ctrl + P', 'Aperçu avant impression & Impression'],
-                ['F11', 'Mode Lecture Zen sans barres'],
-                ['[ / ]', 'Masquer / Afficher les panneaux latéraux'],
-                ['Ctrl + C / Ctrl + V', 'Copier sélection ou calque / Coller image ou texte'],
+                ['Ctrl + S / Ctrl + Shift + S', tx`Enregistrer sur place / Enregistrer sous…`],
+                ['Ctrl + P', tx`Aperçu avant impression & Impression`],
+                ['F11', tx`Mode Lecture Zen sans barres`],
+                ['[ / ]', tx`Masquer / Afficher les panneaux latéraux`],
+                ['Ctrl + C / Ctrl + V', tx`Copier sélection ou calque / Coller image ou texte`],
                 ['Ctrl + ,', t('app.settings')],
                 ['Ctrl + F', t('tool.search')],
                 ['Ctrl + T / Ctrl + W', `${t('tabs.openFileTitle')} / ${t('tabs.closeTab')}`],
@@ -12409,7 +13023,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               ))}
             </div>
           </div>
-        </div>
+        </DialogOverlay>
       )}
 
       {/* SETTINGS, LANGUAGE & EXPORT COMPRESSION MODAL */}
@@ -12417,6 +13031,8 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         <Suspense fallback={null}>
           <SettingsExportModal
         isOpen={settingsModalOpen}
+        asTab={mobileTabsShown}
+        tabLayer={mobileTabLayer}
         initialSection={settingsInitialSection}
         exportSettings={exportSettings}
         sourceDocs={sourceDocs}
@@ -12501,17 +13117,17 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             placeAnnotationOnActivePage(
               item.category,
               item.category === 'initials' ? 0.78 : 0.32,
-              item.category === 'initials' ? 0.84 : 0.76,
+              visibleMiddleOfActivePage() ?? (item.category === 'initials' ? 0.84 : 0.76),
               {
                 imageDataUrl: item.dataUrl,
                 signatureId: item.id,
               }
             );
             showToast(
-              `« ${item.name} » enregistrée pour toujours et apposée sur la Page ${activePageIndex + 1}`
+              tx`« ${item.name} » enregistrée et apposée sur la Page ${activePageIndex + 1}`
             );
           } else {
-            showToast(`« ${item.name} » enregistrée pour toujours dans votre coffre`);
+            showToast(tx`« ${item.name} » enregistrée dans vos signatures`);
           }
         }}
         onImportVaultItems={(imported) => {
@@ -12520,7 +13136,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           if (fresh.length > 0) {
             const merged = [...fresh, ...vault];
             persistVault(merged);
-            showToast(`${fresh.length} signature(s) importée(s) dans votre coffre`);
+            showToast(tx`${fresh.length} signature(s) importée(s)`);
           }
         }}
         onSelectFromVault={(item) => {
@@ -12529,18 +13145,18 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           placeAnnotationOnActivePage(
             item.category,
             item.category === 'initials' ? 0.78 : 0.32,
-            item.category === 'initials' ? 0.84 : 0.76,
+            visibleMiddleOfActivePage() ?? (item.category === 'initials' ? 0.84 : 0.76),
             {
               imageDataUrl: item.dataUrl,
               signatureId: item.id,
             }
           );
-          showToast(`« ${item.name} » apposée sur la page`);
+          showToast(tx`« ${item.name} » apposée sur la page`);
         }}
         onDeleteFromVault={(id) => {
           const next = vault.filter((v) => v.id !== id);
           persistVault(next);
-          showToast('Signature retirée du coffre');
+          showToast(tx`Signature supprimée`);
         }}
       />
         </Suspense>
@@ -12578,6 +13194,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         isOpen={compareModalOpen}
         docASources={sourceDocs}
         docAPages={pages}
+        docAAnnotations={annotations}
         docATitle={metadata.title || 'Document A'}
         initialPageIndex={activePageIndex}
         onClose={() => setCompareModalOpen(false)}
@@ -12617,7 +13234,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           placeAnnotationOnActivePage('stamp', 0.68, 0.74, {
             imageDataUrl: dataUrl,
           });
-          showToast(`Tampon apposé sur la Page ${activePageIndex + 1}`);
+          showToast(tx`Tampon apposé sur la Page ${activePageIndex + 1}`);
         }}
         onPlaceQrCodeDataUrl={(dataUrl) => {
           placeAnnotationOnActivePage('image', 0.78, 0.78, {
@@ -12625,7 +13242,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             width: 0.2,
             height: 0.16,
           });
-          showToast(`QR Code apposé sur la Page ${activePageIndex + 1}`);
+          showToast(tx`QR Code apposé sur la Page ${activePageIndex + 1}`);
         }}
         onConvertImagesToPdf={handleConvertImagesToPdf}
         onConvertMarkdownToPdf={handleConvertMarkdownToPdf}
@@ -12641,7 +13258,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         onExportProtectedPdfNow={handleExportNow}
         onUnlockProtectedPdfFile={handleUnlockProtectedPdfFile}
         onSanitizeAndRepairCurrentPdf={handleSanitizeAndRepairCurrentPdf}
-        onSaveExtractedBytes={saveBytesToDisk}
+        onSaveExtractedBytes={(bytes, name, mimeType, ext) => saveBytesToDisk(bytes, name, mimeType, ext)}
       />
         </Suspense>
       )}
@@ -12654,6 +13271,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         initialTab={enterpriseTab}
         docTitle={metadata.title || 'Document'}
         verification={signatureVerification}
+        fingerprint={fileFingerprint({ sourceDocs, pages, originFilePath: activeOriginFilePath, written: writtenFilesRef.current.get(activeTabId) })}
         formFields={formFields}
         cryptoSeal={cryptoSeal}
         legalBates={legalBates}
@@ -12680,14 +13298,14 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         annotations={annotations}
         bookmarks={bookmarks}
         activePageIndex={activePageIndex}
-        docTitle={metadata.title || 'Document'}
+        docTitle={outputTitle}
         currentColorFilter={exportSettings.colorFilter || 'normal'}
         inspectedSamples={inspectedSamples}
         onClearInspectedSamples={() => setInspectedSamples([])}
         onActivateEyedropperTool={() => {
           setActiveTool('eyedropper');
           showToast(
-            'Pipette activée — cliquez sur une couleur ou un texte du PDF pour l’analyser'
+            tx`Pipette activée — cliquez sur une couleur ou un texte du PDF pour l’analyser`
           );
         }}
         onReplaceCurrentPageWithPdfBytes={handleReplaceCurrentPageWithPdfBytes}
@@ -12698,10 +13316,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           persistAppSettings({ exportSettings: next });
           showToast(
             mode === 'eco-ink'
-              ? 'Mode Impression Économie d’Encre (-45% toner) activé'
+              ? tx`Économie d’encre activée`
               : mode === 'bw-1bit'
-              ? 'Mode Noir & Blanc Pur 1-bit activé'
-              : `Filtre couleur : ${mode}`
+              ? tx`Noir et blanc pur (1 bit) activé`
+              : tx`Filtre couleur : ${mode}`
           );
         }}
         onCompileCurrentWorkspacePdf={() =>
@@ -12736,7 +13354,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               : ext === 'jpg' || ext === 'jpeg'
               ? 'image/jpeg'
               : 'application/octet-stream';
-          await saveBytesToDisk(bytes, defaultFilename, mime, ext);
+          return saveThenTell(bytes, defaultFilename, mime, ext);
         }}
         onOpenGeneratedPdfInNewTab={handleOpenGeneratedPdfInNewTab}
         onShowToast={showToast}
@@ -12755,7 +13373,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 </div>
                 <div className="space-y-1">
                   <h3 className="text-sm font-semibold text-white">
-                    Ouverture dans Kaona Files…
+                    {tx`Ouverture dans {appName}…`}
                   </h3>
                   <p className="text-xs text-[var(--k-dim)] break-all line-clamp-2 font-mono">
                     {extensionLoadingUrl}
@@ -12770,11 +13388,13 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 <div className="space-y-1.5">
                   <h3 className="text-sm font-semibold text-white">
                     {extensionLoadError.errorCode === 'FILE_SCHEME_NOT_ALLOWED'
-                      ? 'Autorisation fichiers locaux requise'
-                      : 'Impossible de charger directement ce document'}
+                      ? tx`Autorisation fichiers locaux requise`
+                      : tx`Impossible de charger directement ce document`}
                   </h3>
                   <p className="text-xs text-[var(--k-muted)] leading-relaxed">
-                    {extensionLoadError.message}
+                    {extensionLoadError.errorCode === 'REDIRECT_BLOCKED'
+                      ? plainFact(language, 'redirectBlocked')
+                      : extensionLoadError.message}
                   </p>
                 </div>
                 <div className="flex flex-col gap-2 pt-1">
@@ -12785,9 +13405,9 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       className="k-btn k-btn-accent w-full py-2.5 justify-center text-xs font-semibold"
                     >
                       <Settings className="h-3.5 w-3.5" />
-                      <span>Ouvrir les détails de l’extension Kaona Files</span>
+                      <span>{tx`Ouvrir les détails de l’extension {appName}`}</span>
                     </button>
-                  ) : (
+                  ) : extensionLoadError.errorCode === 'REDIRECT_BLOCKED' ? null : (
                     <button
                       type="button"
                       onClick={() => {
@@ -12798,7 +13418,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                       className="k-btn k-btn-accent w-full py-2.5 justify-center text-xs font-semibold"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
-                      <span>Ouvrir dans le lecteur natif du navigateur</span>
+                      <span>{tx`Ouvrir dans le lecteur natif du navigateur`}</span>
                     </button>
                   )}
                   <button
@@ -12806,7 +13426,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     onClick={() => setExtensionLoadError(null)}
                     className="k-btn w-full py-2 justify-center text-xs"
                   >
-                    Aller à l’accueil Kaona Files Studio
+                    {tx`Aller à l’accueil {appName} Studio`}
                   </button>
                 </div>
               </>
@@ -12880,6 +13500,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         onClose={() => setAiAuditOpen(false)}
         sourceDocs={sourceDocs}
         pages={pages}
+        annotations={annotations}
         onJumpToPage={(pIdx) => {
           navigateToPage(pIdx);
           setAiAuditOpen(false);
@@ -12950,6 +13571,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         onClose={() => setAutoParapheurOpen(false)}
         pages={pages}
         sourceDocsMap={sourceDocsMap}
+        annotations={annotations}
         signatures={vault}
         onApplyBatchAnnotations={handleApplyBatchAnnotations}
         onOpenSignatureVault={() => {
@@ -13028,9 +13650,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         metadata={metadata}
         magic={magic}
         deckState={presentationDeck}
-        onSaveBytesToDisk={async (bytes, name, mime, ext) => {
-          await saveBytesToDisk(bytes, name, mime, ext);
-        }}
+        onSaveBytesToDisk={saveThenTell}
         onNotify={showToast}
       />
         </Suspense>
@@ -13063,11 +13683,10 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         watermark={watermark}
         metadata={metadata}
         magic={magic}
+        exportSettings={exportSettings}
         onApplyBatchAnnotations={handleApplyBatchAnnotations}
         onJumpToPage={(pageIdx) => navigateToPage(pageIdx)}
-        onSaveBytesToDisk={async (bytes, name, mime, ext) => {
-          await saveBytesToDisk(bytes, name, mime, ext);
-        }}
+        onSaveBytesToDisk={(bytes, name, mime, ext) => saveThenTell(bytes, name, mime, ext, ext === 'pdf')}
         onNotify={showToast}
       />
         </Suspense>
@@ -13093,7 +13712,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
 
       {/* v2.1.0: UNSAVED CHANGES CONFIRMATION GUARD MODAL (CLOSE DIRTY TAB OR WINDOW) */}
       {unsavedPrompt && (
-        <div
+        <DialogOverlay onDismiss={() => setUnsavedPrompt(null)}
           onClick={() => setUnsavedPrompt(null)}
           className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
         >
@@ -13107,14 +13726,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
               </div>
               <div className="space-y-1 min-w-0">
                 <h3 className="text-sm font-semibold text-white">
-                  Modifications non enregistrées
+                  {leaveString(language, 'unsavedTitle')}
                 </h3>
                 <p className="text-xs text-[var(--k-muted)] leading-relaxed">
                   {unsavedPrompt.kind === 'close-tab'
-                    ? `Le document « ${unsavedPrompt.title} » contient des modifications qui n’ont pas encore été enregistrées sur le disque.`
-                    : `${unsavedPrompt.dirtyCount} onglet${
-                        unsavedPrompt.dirtyCount > 1 ? 's contiennent' : ' contient'
-                      } des modifications non enregistrées. Voulez-vous enregistrer l’onglet actif avant de quitter ?`}
+                    ? unsavedTabQuestion(language, unsavedPrompt.title)
+                    : unsavedQuitQuestion(language, unsavedPrompt.dirtyCount)}
                 </p>
               </div>
             </div>
@@ -13125,7 +13742,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 onClick={() => setUnsavedPrompt(null)}
                 className="k-btn k-btn--ghost py-1.5 px-3 text-xs"
               >
-                Annuler
+                {t('common.cancel')}
               </button>
 
               <button
@@ -13142,7 +13759,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 }}
                 className="k-btn py-1.5 px-3 text-xs text-rose-300 border-rose-400/25 hover:bg-rose-500/15"
               >
-                Fermer sans enregistrer
+                {leaveString(language, 'discard')}
               </button>
 
               <button
@@ -13163,11 +13780,11 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 className="k-btn k-btn--primary py-1.5 px-3.5 text-xs font-semibold"
               >
                 <Save className="h-3.5 w-3.5" />
-                <span>Enregistrer et fermer</span>
+                <span>{leaveString(language, 'saveClose')}</span>
               </button>
             </div>
           </div>
-        </div>
+        </DialogOverlay>
       )}
 
       {/* v2.2.0: RIGHT-CLICK CONTEXT MENU (PAGE THUMBNAILS & PDF CANVAS) */}
@@ -13193,7 +13810,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           className="fixed z-[92] w-60 k-glass-modal rounded-xl p-1.5 border border-white/15 shadow-2xl text-xs space-y-0.5"
         >
           <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-[var(--k-dim)] border-b border-white/8 mb-0.5">
-            Page {contextMenu.pageIdx + 1} sur {pages.length}
+            {tx`Page`}{' '}{contextMenu.pageIdx + 1}{' '}{tx`sur`}{' '}{pages.length}
           </div>
 
           {contextMenu.kind === 'canvas' && (
@@ -13210,7 +13827,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start text-white/90 hover:bg-white/10 hover:text-white transition"
               >
                 <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                <span>Ajouter une note post-it ici</span>
+                <span>{tx`Ajouter une note post-it ici`}</span>
               </button>
 
               <button
@@ -13225,7 +13842,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start text-white/90 hover:bg-white/10 hover:text-white transition"
               >
                 <Type className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                <span>Ajouter une zone de texte ici</span>
+                <span>{tx`Ajouter une zone de texte ici`}</span>
               </button>
 
               <button
@@ -13256,7 +13873,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start text-white/90 hover:bg-white/10 hover:text-white transition"
               >
                 <PenTool className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                <span>Apposer ma signature ici</span>
+                <span>{tx`Apposer ma signature ici`}</span>
               </button>
 
               <button
@@ -13270,7 +13887,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start text-white/90 hover:bg-white/10 hover:text-white transition"
               >
                 <FilePenLine className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                <span>Modifier le texte natif (E)</span>
+                <span>{tx`Modifier le texte natif (E)`}</span>
               </button>
 
               <div className="h-px bg-white/8 my-1" />
@@ -13288,7 +13905,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start text-white/90 hover:bg-white/10 hover:text-white transition"
           >
             <ScanText className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-            <span>Rendre cherchable par OCR…</span>
+            <span>{tx`Rendre cherchable par OCR…`}</span>
           </button>
 
           <button
@@ -13301,7 +13918,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start text-white/90 hover:bg-white/10 hover:text-white transition"
           >
             <RotateCw className="h-3.5 w-3.5 text-white/70 shrink-0" />
-            <span>Pivoter la page de 90°</span>
+            <span>{tx`Pivoter la page de 90°`}</span>
           </button>
 
           <button
@@ -13314,7 +13931,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start text-white/90 hover:bg-white/10 hover:text-white transition"
           >
             <Copy className="h-3.5 w-3.5 text-white/70 shrink-0" />
-            <span>Dupliquer la page</span>
+            <span>{tx`Dupliquer la page`}</span>
           </button>
 
           <button
@@ -13327,7 +13944,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start text-white/90 hover:bg-white/10 hover:text-white transition"
           >
             <Plus className="h-3.5 w-3.5 text-white/70 shrink-0" />
-            <span>Insérer une page vierge après</span>
+            <span>{tx`Insérer une page vierge après`}</span>
           </button>
 
           {pages.length > 1 && (
@@ -13341,7 +13958,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
             >
               <Columns2 className="h-3.5 w-3.5 text-white/70 shrink-0" />
               <span>
-                {spreadTwoPageMode ? 'Revenir en Vue 1 Page' : 'Activer Vue Livre 2 Pages'}
+                {spreadTwoPageMode ? tx`Revenir en Vue 1 Page` : tx`Activer Vue Livre 2 Pages`}
               </span>
             </button>
           )}
@@ -13359,7 +13976,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                 className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-start text-rose-300 hover:bg-rose-500/15 transition"
               >
                 <Trash2 className="h-3.5 w-3.5 shrink-0" />
-                <span>Supprimer cette page</span>
+                <span>{tx`Supprimer cette page`}</span>
               </button>
             </>
           )}
@@ -13401,7 +14018,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         annotations={annotations}
         activePageIndex={activePageIndex}
         scannedPageIndices={scannedPageIndices}
-        docTitle={metadata.title || 'Document'}
+        docTitle={outputTitle}
         onApplySearchableDocs={handleApplySearchableDocs}
         onSaveExtractedMarkdown={(bytes, fileName) => {
           saveBytesToDisk(bytes, fileName, 'text/markdown;charset=utf-8', 'md');
@@ -13412,11 +14029,12 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
       )}
 
       {/* v2.2.0: INSTANT PASSWORD PROMPT MODAL WHEN OPENING AN ENCRYPTED PDF */}
-      {Boolean(pendingEncryptedPdf) && (
+      {pendingEncryptedPdf && (
         <Suspense fallback={null}>
           <PasswordPromptModal
+        key={pendingEncryptedPdfs.length}
         pendingRequest={pendingEncryptedPdf}
-        onClose={() => setPendingEncryptedPdf(null)}
+        onClose={() => setPendingEncryptedPdfs((prev) => prev.slice(1))}
         onUnlockSubmit={handleUnlockPendingEncryptedPdf}
       />
         </Suspense>
@@ -13447,15 +14065,13 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
         sourceDocs={sourceDocs}
         pages={pages}
         annotations={annotations}
-        docTitle={metadata.title || 'Document'}
+        docTitle={outputTitle}
         defaultApplicantName={cryptoSeal.signerFullName || ''}
         onOpenGeneratedPdfInWorkspace={(bytes, title) => {
           setAntiUsurpationOpen(false);
           handleOpenGeneratedPdfInNewTab(bytes, title);
         }}
-        onSavePdfToDisk={async (bytes, fileName) => {
-          await saveBytesToDisk(bytes, fileName, 'application/pdf', 'pdf');
-        }}
+        onSavePdfToDisk={(bytes, fileName) => saveThenTell(bytes, fileName, 'application/pdf', 'pdf')}
         onNotify={showToast}
       />
         </Suspense>
@@ -13467,9 +14083,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
           <InvoiceAccountingModal
         isOpen={invoiceAccountingOpen}
         onClose={() => setInvoiceAccountingOpen(false)}
-        onSaveBytesToDisk={async (bytes, fileName, mimeType, ext) => {
-          await saveBytesToDisk(bytes, fileName, mimeType, ext);
-        }}
+        onSaveBytesToDisk={saveThenTell}
         onOpenInvoiceInWorkspace={(bytes, fileName) => {
           setInvoiceAccountingOpen(false);
           handleOpenGeneratedPdfInNewTab(bytes, fileName);
@@ -13534,7 +14148,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   <>
                     <div className="flex items-center justify-between border-b border-white/10 pb-2">
                       <span className="text-xs font-semibold text-white">
-                        Affichage &amp; Lecture
+                        {tx`Affichage & Lecture`}
                       </span>
                       <button
                         type="button"
@@ -13584,7 +14198,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                           onClick={() => fitPageToViewport(false)}
                           className="text-[11px] font-mono font-semibold text-[var(--k-accent)] px-1"
                         >
-                          Ajuster ({Math.round(zoom * 100)}%)
+                          {tx`Ajuster (`}{Math.round(zoom * 100)}%)
                         </button>
                         <button
                           type="button"
@@ -13602,7 +14216,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     {pages.length > 1 && (
                       <div>
                         <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--k-dim)] mb-1.5">
-                          Mode de défilement
+                          {tx`Mode de défilement`}
                         </div>
                         <div className="grid grid-cols-3 gap-1.5">
                           <button
@@ -13617,7 +14231,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                                 : 'bg-white/[0.03] border-white/8 text-[var(--k-muted)]'
                             }`}
                           >
-                            Continu
+                            {tx`Continu`}
                           </button>
                           <button
                             type="button"
@@ -13631,7 +14245,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                                 : 'bg-white/[0.03] border-white/8 text-[var(--k-muted)]'
                             }`}
                           >
-                            Page par page
+                            {tx`Page par page`}
                           </button>
                           <button
                             type="button"
@@ -13642,7 +14256,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                                 : 'bg-white/[0.03] border-white/8 text-[var(--k-muted)]'
                             }`}
                           >
-                            Double page
+                            {tx`Double page`}
                           </button>
                         </div>
                       </div>
@@ -13693,7 +14307,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         className="k-btn py-2 justify-center text-xs"
                       >
                         <Maximize2 className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                        <span>Plein écran Zen</span>
+                        <span>{tx`Plein écran Zen`}</span>
                       </button>
                       <button
                         type="button"
@@ -13704,7 +14318,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                         className="k-btn py-2 justify-center text-xs"
                       >
                         <Volume2 className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                        <span>Lecture vocale</span>
+                        <span>{tx`Lecture vocale`}</span>
                       </button>
                     </div>
                   </>
@@ -13715,7 +14329,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   <>
                     <div className="flex items-center justify-between border-b border-white/10 pb-2">
                       <span className="text-xs font-semibold text-white">
-                        Annoter &amp; Relire
+                        {tx`Annoter & Relire`}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <button
@@ -13747,15 +14361,15 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                     <div className="grid grid-cols-3 gap-2">
                       {(
                         [
-                          { tool: 'highlight', label: 'Surligner', icon: Highlighter },
-                          { tool: 'freehand', label: 'Stylo', icon: Pencil },
+                          { tool: 'highlight', label: tx`Surligner`, icon: Highlighter },
+                          { tool: 'freehand', label: tx`Stylo`, icon: Pencil },
                           { tool: 'sticky-note', label: 'Note', icon: MessageSquare },
-                          { tool: 'underline', label: 'Souligner', icon: UnderlineIcon },
-                          { tool: 'strikethrough', label: 'Barrer', icon: Strikethrough },
-                          { tool: 'callout', label: 'Encadré', icon: MessageSquarePlus },
-                          { tool: 'arrow', label: 'Flèche', icon: MoveUpRight },
+                          { tool: 'underline', label: tx`Souligner`, icon: UnderlineIcon },
+                          { tool: 'strikethrough', label: tx`Barrer`, icon: Strikethrough },
+                          { tool: 'callout', label: tx`Encadré`, icon: MessageSquarePlus },
+                          { tool: 'arrow', label: tx`Flèche`, icon: MoveUpRight },
                           { tool: 'rectangle', label: 'Rectangle', icon: SquareIcon },
-                          { tool: 'translate', label: 'Traduire', icon: Languages },
+                          { tool: 'translate', label: tx`Traduire`, icon: Languages },
                         ] as const
                       ).map((item) => {
                         const Icon = item.icon;
@@ -13789,7 +14403,7 @@ Cette demande ne vient pas de l’extension Kaona Files elle-même. Le document 
                   <>
                     <div className="flex items-center justify-between border-b border-white/10 pb-2">
                       <span className="text-xs font-semibold text-white">
-                        Signer &amp; Remplir
+                        {tx`Signer & Remplir`}
                       </span>
                       <button
                         type="button"

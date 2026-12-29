@@ -148,7 +148,7 @@ test('ffmpeg: the app stops every conversion when it quits', () => {
   assert.equal(typeof convert.stopAll, 'function');
   const main = fs.readFileSync(new URL('../electron/main.cjs', import.meta.url), 'utf8');
   const quit = main.slice(main.indexOf("app.on('before-quit'"));
-  assert.match(quit.slice(0, 300), /convertLib\.stopAll\(\)/);
+  assert.match(quit.slice(0, 400), /convertLib\.stopAll\(\)/);
 });
 
 const FFMPEG = convert.findFfmpeg();
@@ -168,7 +168,8 @@ test('ffmpeg: cancelling removes the partial output', { skip: !FFMPEG }, async (
     fs.writeFileSync(input, Buffer.concat([head, Buffer.alloc(bytes)]));
     const control = {};
     const run = convert.convertFile(input, 'flac', { ffmpeg: FFMPEG, control });
-    const deadline = Date.now() + 5000;
+    // L'appli lit d'abord les options de ffmpeg : une machine chargée peut y passer du temps.
+    const deadline = Date.now() + 60000;
     while (!control.cancel && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
     assert.ok(control.cancel, 'the conversion should have started');
     control.cancel();

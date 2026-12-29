@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, safeStorage, nativeImage, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, powerMonitor, safeStorage, nativeImage, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -6,20 +6,40 @@ const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
+const BRAND = require('./brand.json');
+
+// Before anything reads or writes user data: the folder of the current name, filled from the one of the
+// earlier name at the first start. A source checkout keeps its own folder (package.json "name").
+// app.name itself is left alone: on macOS and Linux it names the system keystore entry that opens the
+// sealed files (signatures, session, local network identity).
+if (app.isPackaged) {
+  app.setPath(
+    'userData',
+    require('./data-migration.cjs').resolveUserDataDir({
+      appDataDir: app.getPath('appData'),
+      windowsStore: Boolean(process.windowsStore),
+    })
+  );
+}
 
 let mainWindow = null;
 
-// Shared Kaona window and IPC lock-down (electron/window-security.cjs, copied
-// unchanged from Kaona Wheel). Installed before any IPC handler and before the first window:
+// Shared Kaolu window and IPC lock-down (electron/window-security.cjs, copied
+// unchanged from Kaolu Ring). Installed before any IPC handler and before the first window:
 //  - windows cannot navigate or redirect away from the app's own page, open new windows or
 //    embed webviews;
 //  - every ipcMain.handle / ipcMain.on refuses a caller that is not the app's own page.
 const windowSecurity = require('./window-security.cjs');
+const { createCloseGuard } = require('./close-guard.cjs');
+const appImageUpdate = require('./appimage-update.cjs');
+const { isReleaseVersion, isTrustedDownloadUrl, installerExtension, startVerified } = require('./update-checks.cjs');
+const { watchSetupQuitRequest, removeOldUpdateDownloads, UPDATE_DIR_PREFIX } = require('./windows-setup.cjs');
 const libraryFs = require('./library-fs.cjs');
 const audioTags = require('./audio-tags.cjs');
 const renameLibrary = require('./library-rename.cjs');
-// Service addresses (update service, site, relay): from the environment, never written in the code.
-const SERVICES = require('./services.cjs').loadServices();
+// Service addresses (update service, site, relay): never written in the code. The installed app reads
+// them from the file written at build time, a source checkout from the environment too.
+const SERVICES = require('./services.cjs').loadServices({ packaged: app.isPackaged });
 const photoMeta = require('./photo-metadata.cjs');
 const nameIndexLib = require('./name-index.cjs');
 const duplicatesLib = require('./duplicates.cjs');
@@ -31,14 +51,19 @@ const epubLib = require('./epub.cjs');
 const convertLib = require('./convert.cjs');
 const cleanupLib = require('./cleanup.cjs');
 const confirmDetail = require('./confirm-detail.cjs');
+const { writeFileSafe, writeNewFile, keepOriginal } = require('./safe-write.cjs');
 const trashPlan = require('./trash-plan.cjs');
 const { createDriveConsent } = require('./library-consent.cjs');
 const qrBridge = require('./qr-bridge.cjs');
 const lanInterfaces = require('./lan/interfaces.cjs');
 const lanMain = require('./lan-main.cjs');
+const { nativeString, nativeLocale } = require('./native-strings.cjs');
 const backgroundMode = require('./background-mode.cjs');
 const { createGlobalShortcuts } = require('./global-shortcuts.cjs');
 const { createKaonaAccount } = require('./kaona-account.cjs');
+const { appName: APP_NAME, brandName: BRAND_NAME, brandSlug: BRAND_SLUG } = BRAND;
+// The current scheme, then the earlier ones: installed browser extensions still use kaona-pdf.
+const URL_SCHEMES = [BRAND.urlScheme, ...BRAND.earlierUrlSchemes];
 const IS_DEV = !app.isPackaged && process.env.NODE_ENV !== 'production';
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
 const isAppPageUrl = windowSecurity.createAppPageMatcher({
@@ -71,6 +96,19 @@ ipcMain.handle = (channel, listener) =>
   });
 let pendingStartupFiles = [];
 const approvedDirectSaveFilePaths = new Set();
+/** Documents lus depuis le lancement, quelle que soit leur origine (double-clic, Récents, Bibliothèque). */
+const openedDocuments = new Set();
+
+/** Le même fichier, quelle que soit la casse tapée ou le lien suivi. */
+function documentKey(filePath) {
+  let real = path.resolve(filePath);
+  try {
+    real = fs.realpathSync.native(real);
+  } catch {
+    // pas encore créé
+  }
+  return renameCaseInsensitive() ? real.toLowerCase() : real;
+}
 
 const SUPPORTED_EXT_REGEX = /\.(pdf|epub|fb2|cbz|md|markdown|mdx|txt|key|pptx|docx|odt|xlsx|csv|tsv|html?|png|jpe?g|webp|bmp)$/i;
 
@@ -98,6 +136,7 @@ function readSupportedFile(filePath, shouldApprove = false) {
       if (shouldApprove) {
         approvedDirectSaveFilePaths.add(resolved);
       }
+      openedDocuments.add(documentKey(resolved));
       const ext = path.extname(resolved).toLowerCase().replace(/^\./, '');
       const bytes = fs.readFileSync(resolved);
       const isText = /^(md|markdown|mdx|txt|csv|tsv|html?)$/i.test(ext);
@@ -137,7 +176,7 @@ function readWindowsInstallerLanguage() {
 }
 
 function readWindowsInstallerLanguageFromRegistry() {
-  for (const regKey of ['HKCU\\Software\\Kaona Files', 'HKCU\\Software\\Kaona PDF']) {
+  for (const regKey of [APP_NAME, ...BRAND.earlierAppNames].map((name) => `HKCU\\Software\\${name}`)) {
     try {
       const out = execFileSync(
         'reg.exe',
@@ -187,13 +226,13 @@ function regCommandsToRegFile(regCommands) {
 
 function registerWindowsFileAssociations({ force = false } = {}) {
   if (process.platform !== 'win32') return false;
-  // MSIX: the package manifest declares the file types and the kaona-pdf protocol, and
+  // MSIX: the package manifest declares the file types and the protocols, and
   // registry writes would only land in the package's private hive.
   if (process.windowsStore) return false;
   try {
     const exePath = process.execPath;
-    // Only register when packaged or running as Kaona Files.exe / Kaona PDF.exe
-    if (!app.isPackaged && !/Kaona (Files|PDF)\.exe$/i.test(exePath)) return false;
+    // Only register when packaged or running as Kaolu Files.exe
+    if (!app.isPackaged && path.basename(exePath).toLowerCase() !== `${APP_NAME}.exe`.toLowerCase()) return false;
 
     const marker = { exe: exePath, version: app.getVersion() };
     if (!force) {
@@ -214,10 +253,10 @@ function registerWindowsFileAssociations({ force = false } = {}) {
       installLang === '2060' ||
       (!installLang && sysLocale.startsWith('fr'));
 
-    const openLabel = isFrench ? 'Ouvrir avec Kaona Files' : 'Open with Kaona Files';
-    const mdTypeName = isFrench ? 'Document Markdown Kaona' : 'Kaona Markdown Document';
-    const pdfTypeName = isFrench ? 'Document PDF Kaona' : 'Kaona Files Document';
-    const keyTypeName = isFrench ? 'Présentation Apple Keynote (Kaona)' : 'Apple Keynote Presentation (Kaona)';
+    const openLabel = isFrench ? `Ouvrir avec ${APP_NAME}` : `Open with ${APP_NAME}`;
+    const mdTypeName = isFrench ? `Document Markdown ${BRAND_NAME}` : `${BRAND_NAME} Markdown Document`;
+    const pdfTypeName = isFrench ? `Document PDF ${BRAND_NAME}` : `${APP_NAME} Document`;
+    const keyTypeName = isFrench ? `Présentation Apple Keynote (${BRAND_NAME})` : `Apple Keynote Presentation (${BRAND_NAME})`;
 
     const regCommands = [
       // ProgID for Markdown (.md, .markdown, .mdx)
@@ -256,43 +295,45 @@ function registerWindowsFileAssociations({ force = false } = {}) {
       ['add', 'HKCU\\Software\\Classes\\.key\\OpenWithProgids', '/v', 'KaonaPDF.Keynote', '/t', 'REG_NONE', '/f'],
       ['add', 'HKCU\\Software\\Classes\\.pptx\\OpenWithProgids', '/v', 'KaonaPDF.Keynote', '/t', 'REG_NONE', '/f'],
 
-      // Register in Applications\Kaona Files.exe so Windows "Ouvrir avec" always shows Kaona Files with its icon
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe', '/v', 'FriendlyAppName', '/d', 'Kaona Files', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\DefaultIcon', '/ve', '/d', iconVal, '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\shell\\open\\command', '/ve', '/d', openCmd, '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.md', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.markdown', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.mdx', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.pdf', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.txt', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.key', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.pptx', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.docx', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.odt', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.xlsx', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.csv', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.epub', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.fb2', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes', '/v', '.cbz', '/d', '', '/f'],
+      // Register in Applications\Kaolu Files.exe so Windows "Ouvrir avec" always shows Kaolu Files with its icon
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe`, '/v', 'FriendlyAppName', '/d', APP_NAME, '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\DefaultIcon`, '/ve', '/d', iconVal, '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\shell\\open\\command`, '/ve', '/d', openCmd, '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.md', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.markdown', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.mdx', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.pdf', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.txt', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.key', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.pptx', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.docx', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.odt', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.xlsx', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.csv', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.epub', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.fb2', '/d', '', '/f'],
+      ['add', `HKCU\\Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes`, '/v', '.cbz', '/d', '', '/f'],
 
-      // Custom URI protocol kaona-pdf:// for Chrome / Brave / Edge Extension handoff
-      ['add', 'HKCU\\Software\\Classes\\kaona-pdf', '/ve', '/d', 'URL:Kaona Files Protocol', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\kaona-pdf', '/v', 'URL Protocol', '/d', '', '/f'],
-      ['add', 'HKCU\\Software\\Classes\\kaona-pdf\\DefaultIcon', '/ve', '/d', iconVal, '/f'],
-      ['add', 'HKCU\\Software\\Classes\\kaona-pdf\\shell\\open\\command', '/ve', '/d', openCmd, '/f'],
+      // Custom URI protocols, for Chrome / Brave / Edge Extension handoff
+      ...URL_SCHEMES.flatMap((scheme) => [
+        ['add', `HKCU\\Software\\Classes\\${scheme}`, '/ve', '/d', `URL:${APP_NAME} Protocol`, '/f'],
+        ['add', `HKCU\\Software\\Classes\\${scheme}`, '/v', 'URL Protocol', '/d', '', '/f'],
+        ['add', `HKCU\\Software\\Classes\\${scheme}\\DefaultIcon`, '/ve', '/d', iconVal, '/f'],
+        ['add', `HKCU\\Software\\Classes\\${scheme}\\shell\\open\\command`, '/ve', '/d', openCmd, '/f'],
+      ]),
 
       // Capabilities & RegisteredApplications for Windows 10/11 Default Apps
-      ['add', 'HKCU\\Software\\Kaona Files\\Capabilities', '/v', 'ApplicationName', '/d', 'Kaona Files', '/f'],
-      ['add', 'HKCU\\Software\\Kaona Files\\Capabilities', '/v', 'ApplicationDescription', '/d', 'Kaona Files, PDF, EPUB, Slides & Markdown Studio', '/f'],
-      ['add', 'HKCU\\Software\\Kaona Files\\Capabilities\\FileAssociations', '/v', '.md', '/d', 'KaonaPDF.Markdown', '/f'],
-      ['add', 'HKCU\\Software\\Kaona Files\\Capabilities\\FileAssociations', '/v', '.markdown', '/d', 'KaonaPDF.Markdown', '/f'],
-      ['add', 'HKCU\\Software\\Kaona Files\\Capabilities\\FileAssociations', '/v', '.mdx', '/d', 'KaonaPDF.Markdown', '/f'],
-      ['add', 'HKCU\\Software\\Kaona Files\\Capabilities\\FileAssociations', '/v', '.pdf', '/d', 'KaonaPDF.Document', '/f'],
-      ['add', 'HKCU\\Software\\Kaona Files\\Capabilities\\FileAssociations', '/v', '.epub', '/d', 'KaonaPDF.Document', '/f'],
-      ['add', 'HKCU\\Software\\Kaona Files\\Capabilities\\FileAssociations', '/v', '.fb2', '/d', 'KaonaPDF.Document', '/f'],
-      ['add', 'HKCU\\Software\\Kaona Files\\Capabilities\\FileAssociations', '/v', '.cbz', '/d', 'KaonaPDF.Document', '/f'],
-      ['add', 'HKCU\\Software\\Kaona Files\\Capabilities\\FileAssociations', '/v', '.key', '/d', 'KaonaPDF.Keynote', '/f'],
-      ['add', 'HKCU\\Software\\RegisteredApplications', '/v', 'Kaona Files', '/d', 'Software\\Kaona Files\\Capabilities', '/f'],
+      ['add', `HKCU\\Software\\${APP_NAME}\\Capabilities`, '/v', 'ApplicationName', '/d', APP_NAME, '/f'],
+      ['add', `HKCU\\Software\\${APP_NAME}\\Capabilities`, '/v', 'ApplicationDescription', '/d', `${APP_NAME}, PDF, EPUB, Slides & Markdown Studio`, '/f'],
+      ['add', `HKCU\\Software\\${APP_NAME}\\Capabilities\\FileAssociations`, '/v', '.md', '/d', 'KaonaPDF.Markdown', '/f'],
+      ['add', `HKCU\\Software\\${APP_NAME}\\Capabilities\\FileAssociations`, '/v', '.markdown', '/d', 'KaonaPDF.Markdown', '/f'],
+      ['add', `HKCU\\Software\\${APP_NAME}\\Capabilities\\FileAssociations`, '/v', '.mdx', '/d', 'KaonaPDF.Markdown', '/f'],
+      ['add', `HKCU\\Software\\${APP_NAME}\\Capabilities\\FileAssociations`, '/v', '.pdf', '/d', 'KaonaPDF.Document', '/f'],
+      ['add', `HKCU\\Software\\${APP_NAME}\\Capabilities\\FileAssociations`, '/v', '.epub', '/d', 'KaonaPDF.Document', '/f'],
+      ['add', `HKCU\\Software\\${APP_NAME}\\Capabilities\\FileAssociations`, '/v', '.fb2', '/d', 'KaonaPDF.Document', '/f'],
+      ['add', `HKCU\\Software\\${APP_NAME}\\Capabilities\\FileAssociations`, '/v', '.cbz', '/d', 'KaonaPDF.Document', '/f'],
+      ['add', `HKCU\\Software\\${APP_NAME}\\Capabilities\\FileAssociations`, '/v', '.key', '/d', 'KaonaPDF.Keynote', '/f'],
+      ['add', 'HKCU\\Software\\RegisteredApplications', '/v', APP_NAME, '/d', `Software\\${APP_NAME}\\Capabilities`, '/f'],
     ];
 
     const regDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaona-files-reg-'));
@@ -386,7 +427,7 @@ async function showMainWindow() {
 function rebuildTrayMenu() {
   if (!tray) return;
   const labels = backgroundMode.trayLabels(trayLocale());
-  tray.setToolTip('Kaona Files');
+  tray.setToolTip(APP_NAME);
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: labels.open, click: () => showMainWindow() },
@@ -398,31 +439,31 @@ function rebuildTrayMenu() {
         },
       },
       { type: 'separator' },
-      { label: labels.quit, click: () => requestQuitFromTray() },
+      { label: labels.quit, click: () => app.quit() },
     ])
   );
 }
 
-function quitNow() {
-  if (quitFallbackTimer) clearTimeout(quitFallbackTimer);
-  quitFallbackTimer = null;
-  isQuitting = true;
-  app.quit();
-}
+// Unsaved documents: the page asks before the window closes or the app quits (electron/close-guard.cjs).
+// It answers with kaona:win-show (it asks), kaona:win-close or kaona:app-quit (nothing to save, or
+// the person chose).
+const closeGuard = createCloseGuard({
+  ask: (quit) => {
+    const wc = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+    if (!wc || wc.isLoadingMainFrame() || wc.isCrashed()) return false;
+    wc.send('kaona:request-close', quit);
+    return true;
+  },
+  // The page did not answer: closed without waiting for it.
+  leave: (quit) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+    if (quit) app.quit();
+  },
+});
 
-// Tray "Quit": the window checks for unsaved documents first (same prompt as closing). It answers
-// with kaona:app-quit (nothing to save, or the person chose) or kaona:win-show (it asks). A window
-// that does not answer (still loading, hung) does not keep the app from quitting.
-let quitFallbackTimer = null;
-function requestQuitFromTray() {
-  const wc = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
-  if (!wc || wc.isLoading() || wc.isCrashed()) {
-    quitNow();
-    return;
-  }
-  if (quitFallbackTimer) clearTimeout(quitFallbackTimer);
-  quitFallbackTimer = setTimeout(quitNow, 5000);
-  wc.send('kaona:request-quit');
+function quitNow() {
+  closeGuard.accept();
+  app.quit();
 }
 
 function setupTray() {
@@ -457,7 +498,21 @@ const ROUND_WINDOW = process.platform === 'win32';
 function createWindow({ startHidden = false } = {}) {
   if (process.platform === 'darwin') {
     const macMenu = Menu.buildFromTemplate([
-      { role: 'appMenu' },
+      {
+        // Written out: the default labels use app.name.
+        label: APP_NAME,
+        submenu: [
+          { role: 'about', label: `About ${APP_NAME}` },
+          { type: 'separator' },
+          { role: 'services' },
+          { type: 'separator' },
+          { role: 'hide', label: `Hide ${APP_NAME}` },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit', label: `Quit ${APP_NAME}` },
+        ],
+      },
       { role: 'editMenu' },
       { role: 'viewMenu' },
       { role: 'windowMenu' },
@@ -482,7 +537,7 @@ function createWindow({ startHidden = false } = {}) {
     minHeight: 640,
     frame: false,
     titleBarStyle: 'hidden',
-    title: 'Kaona Files',
+    title: APP_NAME,
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     ...(ROUND_WINDOW
       ? { transparent: true, backgroundColor: '#00000000', hasShadow: false }
@@ -491,6 +546,8 @@ function createWindow({ startHidden = false } = {}) {
     show: !startHidden,
     webPreferences: windowSecurity.secureWebPreferences(path.join(__dirname, 'preload.cjs')),
   });
+  // The page draws the window buttons on every system: a Mac shows no second set.
+  if (process.platform === 'darwin') mainWindow.setWindowButtonVisibility(false);
 
   if (startHidden) {
     // Started minimized: hidden with the tray as the way back, or a plain minimized window.
@@ -511,15 +568,34 @@ function createWindow({ startHidden = false } = {}) {
   mainWindow.on('close', (event) => {
     if (backgroundMode.closeAction(backgroundPrefs, { quitting: isQuitting }) === 'hide') {
       event.preventDefault();
+      closeGuard.reset();
       hideMainWindowToBackground();
+    } else if (closeGuard.holds(isQuitting)) {
+      event.preventDefault();
     }
   });
+  // Windows ends the session, or replaces the app: nothing is asked, nothing is delayed.
+  mainWindow.on('query-session-end', () => closeGuard.sessionEnding());
+  mainWindow.on('session-end', () => closeGuard.sessionEnding());
+  // A page reloaded, gone or frozen no longer holds the menu's shortcuts, nor the window.
+  const { webContents } = mainWindow;
+  const freeShortcuts = () => {
+    if (!webContents.isDestroyed()) webContents.setIgnoreMenuShortcuts(false);
+  };
+  for (const event of ['did-navigate', 'render-process-gone']) {
+    webContents.on(event, () => {
+      closeGuard.reset({ page: true });
+      freeShortcuts();
+    });
+  }
+  mainWindow.on('unresponsive', freeShortcuts);
   mainWindow.on('minimize', () => {
     if (backgroundMode.minimizedPresentation(backgroundPrefs) === 'hide') {
       hideMainWindowToBackground();
     }
   });
   mainWindow.on('closed', () => {
+    closeGuard.reset({ page: true });
     mainWindow = null;
   });
 
@@ -588,7 +664,7 @@ ipcMain.on('kaona:win-resize-end', () => {
   winResize = null;
 });
 
-// Window Controls IPC (matching Kaona Player)
+// Window Controls IPC (matching Kaolu Player)
 ipcMain.handle('kaona:win-minimize', () => {
   if (mainWindow) mainWindow.minimize();
 });
@@ -608,14 +684,23 @@ ipcMain.handle('kaona:app-quit', () => {
   quitNow();
 });
 
-// The window has unsaved documents and asks the person: show it, and stop the quit fallback.
+ipcMain.handle('kaona:unsaved', (_event, unsaved) => {
+  closeGuard.setUnsaved(unsaved);
+});
+
+// The window has unsaved documents and asks the person: show it, and wait for the answer.
 ipcMain.handle('kaona:win-show', async () => {
-  if (quitFallbackTimer) clearTimeout(quitFallbackTimer);
-  quitFallbackTimer = null;
+  closeGuard.asking();
   await showMainWindow();
 });
 
+// A question is open in the page: the menu's own shortcuts (reload, quit) wait for the answer.
+ipcMain.handle('kaona:hold-menu-shortcuts', (_event, held) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setIgnoreMenuShortcuts(held === true);
+});
+
 ipcMain.handle('kaona:win-close', () => {
+  closeGuard.accept();
   if (mainWindow) mainWindow.close();
 });
 
@@ -640,25 +725,72 @@ ipcMain.handle('kaona:win-state', () => {
   };
 });
 
+/** Version caviardée → le document dont elle vient, et ceux dont il venait lui-même. */
+const redactedSources = new Map();
+function redactedSourcesOf(originPath) {
+  // Chemin inconnu ou refusé : aucune provenance, donc une copie est gardée.
+  if (isUnsafePath(originPath)) return new Set();
+  const origin = documentKey(originPath);
+  return new Set([origin, ...(redactedSources.get(origin) || [])]);
+}
+
 // Save PDF or Image/ZIP via native dialog
-ipcMain.handle('kaona:save-pdf', async (_event, { buffer, defaultName, filters }) => {
+ipcMain.handle('kaona:save-pdf', async (_event, { buffer, defaultName, filters, redacted, originPath, keepPath }) => {
   if (!mainWindow) return { canceled: true };
   const result = await dialog.showSaveDialog(mainWindow, {
-    title: 'Kaona Files',
-    defaultPath: defaultName || 'document-kaona.pdf',
+    title: APP_NAME,
+    defaultPath: defaultName || `document-${BRAND_SLUG}.pdf`,
     filters: filters || [{ name: 'Document PDF', extensions: ['pdf'] }],
   });
   if (result.canceled || !result.filePath) {
     return { canceled: true };
   }
   const resolvedSave = path.resolve(result.filePath);
-  fs.writeFileSync(resolvedSave, Buffer.from(buffer));
+  // « Enregistrer sous » sur le document ouvert lui-même : son original est gardé aussi, sauf si
+  // la personne le remplace par sa version caviardée.
+  const target = documentKey(resolvedSave);
+  if (typeof keepPath === 'string' && keepPath && target === documentKey(keepPath)) {
+    return { canceled: true, sameFile: path.basename(resolvedSave) };
+  }
+  const sources = redacted ? redactedSourcesOf(originPath) : new Set();
+  const ownVersion = sources.has(target);
+  const kept = !ownVersion && openedDocuments.has(target) ? keepOriginalOnce(resolvedSave) : {};
+  writeDocument(resolvedSave, buffer, kept.copy);
+  if (sources.size > 0) redactedSources.set(target, sources);
   approvedDirectSaveFilePaths.add(resolvedSave);
-  return { canceled: false, filePath: resolvedSave };
+  return { canceled: false, filePath: resolvedSave, backupName: kept.backupName };
 });
 
+/** Empreintes des contenus écrits par l'appli → copie de l'original gardée à côté, s'il y en a une. */
+const writtenContents = new Map();
+const contentHash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+
+/** Copie le fichier avant son remplacement, sauf si son contenu actuel vient déjà de l'appli. */
+function keepOriginalOnce(filePath) {
+  if (!fs.existsSync(filePath)) return {};
+  const hash = contentHash(fs.readFileSync(filePath));
+  if (writtenContents.has(hash)) return { copy: writtenContents.get(hash) };
+  const copy = keepOriginal(filePath);
+  return { copy, backupName: path.basename(copy) };
+}
+
+/** Une version non caviardée resterait-elle à côté du fichier ? */
+function leavesOriginalBeside(filePath) {
+  if (!fs.existsSync(filePath)) return false;
+  const hash = contentHash(fs.readFileSync(filePath));
+  if (!writtenContents.has(hash)) return true;
+  const copy = writtenContents.get(hash);
+  return Boolean(copy) && fs.existsSync(copy);
+}
+
+function writeDocument(filePath, buffer, copy) {
+  const bytes = Buffer.from(buffer);
+  writeFileSafe(filePath, bytes);
+  writtenContents.set(contentHash(bytes), copy);
+}
+
 // Atomic direct save in-place (Ctrl+S) onto an already opened or previously saved file
-ipcMain.handle('kaona:save-file-direct', async (_event, { filePath, buffer }) => {
+ipcMain.handle('kaona:save-file-direct', async (_event, { filePath, buffer, redacted }) => {
   try {
     if (!filePath || typeof filePath !== 'string' || !buffer) {
       return { ok: false, error: 'Invalid direct save payload' };
@@ -676,19 +808,100 @@ ipcMain.handle('kaona:save-file-direct', async (_event, { filePath, buffer }) =>
     if (!/\.pdf$/i.test(resolved)) {
       return { ok: false, error: 'Direct overwrite is restricted to .pdf files' };
     }
-    const dir = path.dirname(resolved);
-    const tmpPath = path.join(
-      dir,
-      `.kaona_tmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.pdf`
-    );
-    fs.writeFileSync(tmpPath, Buffer.from(buffer));
-    fs.renameSync(tmpPath, resolved);
-    return { ok: true, filePath: resolved };
+    if (redacted && leavesOriginalBeside(resolved)) {
+      return { ok: false, code: 'redacted', error: 'The original still holds the redacted content' };
+    }
+    let kept;
+    try {
+      kept = keepOriginalOnce(resolved);
+    } catch (err) {
+      return { ok: false, code: 'backup-failed', error: String(err && err.message ? err.message : err) };
+    }
+    writeDocument(resolved, buffer, kept.copy);
+    return { ok: true, filePath: resolved, backupName: kept.backupName };
   } catch (err) {
     return {
       ok: false,
+      code: 'write-failed',
       error: String(err && err.message ? err.message : err),
     };
+  }
+});
+
+function openPrintDialog(printWin, { copies, landscape }) {
+  return new Promise((resolve) => {
+    printWin.webContents.print(
+      {
+        silent: false,
+        printBackground: true,
+        copies: Math.max(1, Math.min(99, Number(copies) || 1)),
+        landscape: Boolean(landscape),
+      },
+      (success, failureReason) => {
+        resolve({
+          ok: Boolean(success),
+          canceled: failureReason === 'cancelled' || failureReason === 'Print job canceled',
+          error: success ? undefined : failureReason,
+        });
+      }
+    );
+  });
+}
+
+// True once the built-in viewer has read the whole PDF: printing earlier would give blank sheets.
+async function waitForPdfViewer(printWin, timeoutMs = 20000) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end && !printWin.isDestroyed()) {
+    const viewer = printWin.webContents.mainFrame.framesInSubtree.find((f) =>
+      f.url.startsWith('chrome-extension://')
+    );
+    let state;
+    try {
+      state = await viewer?.executeJavaScript("document.querySelector('pdf-viewer')?.loadState_");
+    } catch {
+      // The viewer page is still being created
+    }
+    if (state === 'success') return true;
+    if (state === 'failed') return false;
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  return false;
+}
+
+// System print dialog on the PDF itself: text and barcodes stay vector
+ipcMain.handle('kaona:print-pdf', async (_event, payload) => {
+  const { data, copies } = payload || {};
+  if (!(data instanceof Uint8Array) || Buffer.from(data.subarray(0, 5)).toString('latin1') !== '%PDF-') {
+    return { ok: false, error: 'Invalid PDF' };
+  }
+  let printWin = null;
+  let tmpDir = null;
+  try {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaona_print_'));
+    const pdfPath = path.join(tmpDir, 'print_job.pdf');
+    fs.writeFileSync(pdfPath, data);
+    printWin = new BrowserWindow({
+      width: 900,
+      height: 1100,
+      show: false,
+      hiddenInMissionControl: true,
+      skipTaskbar: true,
+      webPreferences: windowSecurity.secureWebPreferences(undefined, { plugins: true }),
+    });
+    printWin.hide();
+    printWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    await printWin.loadFile(pdfPath);
+    if (!(await waitForPdfViewer(printWin))) return { ok: false, code: 'viewer-unavailable' };
+    return await openPrintDialog(printWin, { copies, landscape: false });
+  } catch (err) {
+    return { ok: false, code: 'viewer-unavailable', error: String(err && err.message ? err.message : err) };
+  } finally {
+    if (printWin && !printWin.isDestroyed()) printWin.close();
+    if (tmpDir) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
   }
 });
 
@@ -720,7 +933,7 @@ ipcMain.handle('kaona:print-pages', async (_event, payload) => {
       // Never shown: kept out of Mission Control and the window list (macOS "ghost window").
       hiddenInMissionControl: true,
       skipTaskbar: true,
-      title: title || 'Kaona Files',
+      title: title || APP_NAME,
       webPreferences: windowSecurity.secureWebPreferences(undefined),
     });
     printWin.hide();
@@ -744,7 +957,7 @@ ipcMain.handle('kaona:print-pages', async (_event, payload) => {
 <head>
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline';" />
-<title>${String(title || 'Document Kaona Files').replace(/[<>&"]/g, '')}</title>
+<title>${String(title || `Document ${APP_NAME}`).replace(/[<>&"]/g, '')}</title>
 <style>
   @page {
     size: ${landscape ? 'landscape' : 'auto'};
@@ -786,25 +999,7 @@ ${pagesHtml}
     // Small settle delay so all embedded dataURLs finish decoding before spooling
     await new Promise((r) => setTimeout(r, 180));
 
-    const printResult = await new Promise((resolve) => {
-      printWin.webContents.print(
-        {
-          silent: false,
-          printBackground: true,
-          copies: Math.max(1, Math.min(99, Number(copies) || 1)),
-          landscape: Boolean(landscape),
-        },
-        (success, failureReason) => {
-          resolve({
-            ok: Boolean(success),
-            canceled: failureReason === 'cancelled' || failureReason === 'Print job canceled',
-            error: success ? undefined : failureReason,
-          });
-        }
-      );
-    });
-
-    return printResult;
+    return await openPrintDialog(printWin, { copies, landscape });
   } catch (err) {
     return {
       ok: false,
@@ -859,6 +1054,19 @@ async function decryptFromDisk(raw) {
 }
 
 // Persistent Signature Vault (Encrypted at rest via safeStorage)
+/** Présent mais illisible (abîmé, ou clé du système perdue) : on n'écrit jamais par-dessus. */
+async function isVaultUnreadable(file) {
+  if (!fs.existsSync(file)) return false;
+  try {
+    const raw = fs.readFileSync(file);
+    if (raw.length === 0) return false;
+    const { text } = await decryptFromDisk(raw);
+    return !Array.isArray(JSON.parse(text));
+  } catch {
+    return true;
+  }
+}
+
 ipcMain.handle('kaona:load-vault', async () => {
   try {
     const file = getVaultFilePath();
@@ -871,7 +1079,7 @@ ipcMain.handle('kaona:load-vault', async () => {
     // Legacy plaintext file, or rotated key: rewrite it encrypted with the current key
     if ((!encrypted || shouldReEncrypt) && (await isDiskEncryptionAvailable())) {
       try {
-        fs.writeFileSync(file, await encryptForDisk(JSON.stringify(items, null, 2)));
+        writeFileSafe(file, await encryptForDisk(JSON.stringify(items, null, 2)));
       } catch {
         // keep the readable copy
       }
@@ -879,6 +1087,7 @@ ipcMain.handle('kaona:load-vault', async () => {
     return items;
   } catch (err) {
     console.error('Failed to read vault:', err);
+    return { unreadable: true, path: getVaultFilePath() };
   }
   return null;
 });
@@ -886,8 +1095,9 @@ ipcMain.handle('kaona:load-vault', async () => {
 ipcMain.handle('kaona:save-vault', async (_event, items) => {
   try {
     const file = getVaultFilePath();
+    if (await isVaultUnreadable(file)) return { ok: false, code: 'unreadable', path: file };
     const jsonStr = JSON.stringify(items, null, 2);
-    fs.writeFileSync(file, await encryptForDisk(jsonStr));
+    writeFileSafe(file, await encryptForDisk(jsonStr));
     return { ok: true, path: file };
   } catch (err) {
     console.error('Failed to save vault:', err);
@@ -994,7 +1204,7 @@ ipcMain.handle('kaona:set-ui-locale', async (_event, locale) => {
   return { ok: true };
 });
 
-// ─── Kaona ID: "Sign in with your browser", electron/kaona-account.cjs ───
+// ─── Kaolu Account: "Sign in with your browser", electron/kaona-account.cjs ───
 // The session token and the poll token stay in this process: the window gets the state only.
 let kaonaAccount = null;
 
@@ -1007,7 +1217,7 @@ function setupKaonaAccount() {
     apiBase: SERVICES.api,
     approvePage: SERVICES.approvePage,
     openExternal: (url) => shell.openExternal(url),
-    deviceName: () => `Kaona Files (${plat} · ${os.hostname() || 'PC'})`.slice(0, 80),
+    deviceName: () => `${APP_NAME} (${plat} · ${os.hostname() || 'PC'})`.slice(0, 80),
     onChange: (state) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('kaona:account-changed', state);
     },
@@ -1036,7 +1246,7 @@ ipcMain.handle('kaona:account-sign-out', async () => {
   return { ok: true, revoked: res.revoked, state: res.state };
 });
 
-// ─── Kaona Update Check & Auto-Install (matching Kaona Player) ───
+// ─── Kaolu Update Check & Auto-Install (matching Kaolu Player) ───
 function fetchJson(url) {
   return new Promise((resolve, reject) => {
     const client = url.startsWith('https') ? https : http;
@@ -1068,10 +1278,7 @@ function fetchJson(url) {
   });
 }
 
-// Update hosts allowed to serve installers (HTTPS only, no redirects followed).
-// Empty when KAONA_UPDATE_HOSTS is not set: every address is then refused.
-const UPDATE_ALLOWED_HOST_SUFFIXES = SERVICES.updateHosts;
-// Ed25519 public key (PEM) of the Kaona Electron suite (shared by its apps,
+// Ed25519 public key (PEM) of the Kaolu Electron suite (shared by its apps,
 // hex c8a7c653…389a). The private key lives offline on the build machine (file named by
 // KAONA_UPDATE_SIGNING_KEY) and scripts/sign-update.mjs writes
 // "<installer>.sig" (128 lowercase hex) next to each installer (upload it as
@@ -1089,7 +1296,8 @@ const UPDATE_MAX_BYTES = 800 * 1024 * 1024;
 
 // Last offer validated by the main process: the renderer can only ask to install THIS one.
 let lastUpdateOffer = null;
-// Why the last offer cannot be installed ('signature' when its Ed25519 signature is missing or wrong).
+// Why the last offer cannot be installed: 'signature' (Ed25519 signature missing or wrong) or
+// 'address' (not an installer of this platform on the update service).
 let lastUpdateRefusal = '';
 
 function compareSemver(a, b) {
@@ -1099,29 +1307,6 @@ function compareSemver(a, b) {
     if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
   }
   return 0;
-}
-
-function isAllowedUpdateUrl(rawUrl) {
-  try {
-    const u = new URL(String(rawUrl || ''));
-    if (u.protocol !== 'https:') return false;
-    const host = u.hostname.toLowerCase();
-    return UPDATE_ALLOWED_HOST_SUFFIXES.some((suf) => host === suf || host.endsWith(`.${suf}`));
-  } catch {
-    return false;
-  }
-}
-
-function normalizeSha512(raw) {
-  const v = String(raw || '').trim();
-  if (/^[a-f0-9]{128}$/i.test(v)) return v.toLowerCase();
-  try {
-    const buf = Buffer.from(v, 'base64');
-    if (buf.length === 64) return buf.toString('hex');
-  } catch {
-    // ignore
-  }
-  return null;
 }
 
 // Same payload as scripts/sign-update.mjs.
@@ -1137,6 +1322,7 @@ function verifyUpdateSignature(offer, signatureHex) {
   if (!UPDATE_SIGNING_PUBLIC_KEY_PEM) return false;
   // The build signs the sha256 digest (the update API's `signature: "sha256:<hex>"`), and the
   // download is then checked against that same digest before the installer runs.
+  if (!isReleaseVersion(offer.version)) return false;
   if (offer.algo !== 'sha256' || !/^[a-f0-9]{64}$/.test(offer.digest)) return false;
   const raw = String(signatureHex || '').trim().toLowerCase();
   if (!/^[a-f0-9]{128}$/.test(raw)) return false;
@@ -1159,7 +1345,7 @@ function fetchUpdateSignature(installerUrl) {
     } catch {
       return resolve('');
     }
-    if (!isAllowedUpdateUrl(sigUrl)) return resolve('');
+    if (!isTrustedDownloadUrl(sigUrl, SERVICES.api)) return resolve('');
     const req = https.get(sigUrl, { timeout: 8000 }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
@@ -1205,9 +1391,9 @@ ipcMain.handle('kaona:check-update', async () => {
   if (app.isPackaged && !/^https:\/\//i.test(apiBase)) {
     return { available: false, currentVersion, offlineOrUnpublished: true, message: 'Insecure update API' };
   }
-  // Linux: the AppImage runtime sets APPIMAGE; otherwise the app came from the .deb. kaona-api
+  // Linux: running from an AppImage, otherwise the app came from the .deb. kaona-api
   // then offers the same kind of package (linux-x86_64-deb, else linux-x86_64 = AppImage).
-  const bundle = target === 'linux' ? `?bundle=${process.env.APPIMAGE ? 'appimage' : 'deb'}` : '';
+  const bundle = target === 'linux' ? `?bundle=${appImageUpdate.runningAppImage() ? 'appimage' : 'deb'}` : '';
   const endpoint = `${apiBase.replace(/\/+$/, '')}/v1/updates/pdf/${target}/${arch}/${encodeURIComponent(
     currentVersion
   )}${bundle}`;
@@ -1217,21 +1403,19 @@ ipcMain.handle('kaona:check-update', async () => {
     lastUpdateOffer = null;
     lastUpdateRefusal = '';
     // Only strictly newer versions are offered (no downgrade).
-    if (!data || !data.version || compareSemver(data.version, currentVersion) <= 0) {
-      return { available: false, currentVersion };
+    if (!data || !data.version) return { available: false, currentVersion };
+    if (!isReleaseVersion(data.version)) {
+      return { available: false, currentVersion, offlineOrUnpublished: true, message: 'Invalid update answer' };
     }
+    if (compareSemver(data.version, currentVersion) <= 0) return { available: false, currentVersion };
     const url = String(data.url || '');
-    // Digest of the installer: `signature: "sha256:<hex>"` (the convention the Kaona update API
-    // already uses for non-Tauri apps such as Kaona Capture) or an explicit `sha512` field.
+    // Digest of the installer: `signature: "sha256:<hex>"` (the convention the Kaolu update API
+    // already uses for non-Tauri apps such as Kaolu Capture).
     const sha256Match = /^sha256:([a-f0-9]{64})$/i.exec(String(data.signature || '').trim());
-    const sha512 = normalizeSha512(data.sha512);
-    const digest = sha512
-      ? { algo: 'sha512', hex: sha512 }
-      : sha256Match
-      ? { algo: 'sha256', hex: sha256Match[1].toLowerCase() }
-      : null;
-    if (isAllowedUpdateUrl(url) && digest) {
-      const offer = { version: String(data.version), url, algo: digest.algo, digest: digest.hex };
+    if (!installerExtension(url, apiBase, process.platform)) {
+      lastUpdateRefusal = 'address';
+    } else if (sha256Match) {
+      const offer = { version: data.version, url, algo: 'sha256', digest: sha256Match[1].toLowerCase() };
       const signature = UPDATE_SIGNING_PUBLIC_KEY_PEM
         ? data.ed25519 || (await fetchUpdateSignature(url))
         : '';
@@ -1262,7 +1446,7 @@ ipcMain.handle('kaona:check-update', async () => {
 // The renderer payload is ignored on purpose: only the offer validated in check-update can be installed.
 ipcMain.handle('kaona:install-update', async () => {
   if (process.windowsStore) {
-    return { ok: false, storeManaged: true, error: 'Kaona Files is updated by the Microsoft Store.' };
+    return { ok: false, storeManaged: true, error: `${APP_NAME} is updated by the Microsoft Store.` };
   }
   const offer = lastUpdateOffer;
   if (!offer) {
@@ -1271,27 +1455,25 @@ ipcMain.handle('kaona:install-update', async () => {
       error:
         lastUpdateRefusal === 'signature'
           ? 'Mise à jour non signée par Kaonaya (signature Ed25519 absente ou invalide) : installation automatique refusée.'
+          : lastUpdateRefusal === 'address'
+          ? 'Mise à jour non reconnue (adresse ou type d’installeur inattendu) : installation automatique refusée.'
           : 'Mise à jour non vérifiable (empreinte de l’installeur absente du serveur) : installation automatique refusée.',
     };
   }
 
-  const urlPathLower = offer.url.split('?')[0].toLowerCase();
-  const ext =
-    process.platform === 'win32'
-      ? '.exe'
-      : process.platform === 'darwin'
-      ? urlPathLower.endsWith('.zip')
-        ? '.zip'
-        : '.dmg'
-      : urlPathLower.endsWith('.deb')
-      ? '.deb'
-      : '.AppImage';
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaona-pdf-update-'));
-  const tempFile = path.join(tempDir, `KaonaPDF-update-setup${ext}`);
+  const ext = installerExtension(offer.url, SERVICES.api, process.platform);
+  const appImage = ext === '.AppImage' ? appImageUpdate.runningAppImage() : '';
+  if (appImage && !appImageUpdate.canReplace(appImage)) {
+    return {
+      ok: false,
+      error: `Le dossier de l’application n’est pas modifiable (${path.dirname(appImage)}) : déplacez l’AppImage dans un dossier à vous, puis réessayez.`,
+    };
+  }
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), UPDATE_DIR_PREFIX));
+  const tempFile = path.join(tempDir, `${BRAND.appSlug}-update-setup${ext}`);
 
   try {
-    const digestHex = await new Promise((resolve, reject) => {
-      const hash = crypto.createHash(offer.algo);
+    await new Promise((resolve, reject) => {
       const fileStream = fs.createWriteStream(tempFile);
       https
         .get(offer.url, (res) => {
@@ -1308,7 +1490,6 @@ ipcMain.handle('kaona:install-update', async () => {
               res.destroy(new Error('Update too large'));
               return;
             }
-            hash.update(chunk);
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('kaona:update-progress', {
                 phase: 'downloading',
@@ -1321,30 +1502,44 @@ ipcMain.handle('kaona:install-update', async () => {
           });
           res.on('error', reject);
           res.pipe(fileStream);
-          fileStream.on('finish', () => fileStream.close(() => resolve(hash.digest('hex'))));
+          fileStream.on('finish', () => fileStream.close(() => resolve()));
           fileStream.on('error', reject);
         })
         .on('error', reject);
     });
 
-    if (digestHex !== offer.digest) {
-      throw new Error('Empreinte du fichier téléchargé invalide : installation annulée.');
-    }
+    // The digest is read back from the file, just before it is started.
+    startVerified(tempFile, offer.digest, (file) => {
+      // Silent setup: it waits for the app to close, then opens it again (/REOPEN).
+      if (process.platform === 'win32') {
+        const child = spawn(file, ['/S', '/REOPEN'], {
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.unref();
+      } else if (appImage) {
+        // Verified once more on the copy that takes its place, and only then made executable.
+        appImageUpdate.replaceAppImage({ downloaded: file, sha256Hex: offer.digest, appImage });
+      } else {
+        shell.openPath(file);
+      }
+    });
   } catch (err) {
     fs.rmSync(tempDir, { recursive: true, force: true });
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
 
-  // Launch NSIS installer silently and relaunch
-  if (process.platform === 'win32') {
-    const child = spawn(tempFile, ['/S'], {
-      detached: true,
-      stdio: 'ignore',
+  if (process.platform === 'win32') quitNow();
+  if (appImage) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    // Unsaved documents: the page asks first. Staying open is fine, the next start is the new version.
+    const until = Date.now() + appImageUpdate.REOPEN_WITHIN_MS;
+    app.once('will-quit', () => {
+      if (Date.now() > until || closeGuard.sessionIsEnding()) return;
+      const args = process.argv.slice(1).filter((arg) => arg.startsWith('--'));
+      appImageUpdate.reopenAfterExit({ appImage, args, cwd: os.homedir() });
     });
-    child.unref();
     app.quit();
-  } else {
-    shell.openPath(tempFile);
   }
   return { ok: true };
 });
@@ -1366,10 +1561,10 @@ ipcMain.handle('kaona:associate-files-windows', async (_event, options = {}) => 
   const registered = registerWindowsFileAssociations({ force: true });
   if (process.platform === 'win32' && options && options.openDefaultAppsSettings) {
     try {
-      // Create a tiny sample .md file in temp and invoke Windows "Open With" dialog so user can check "Always use Kaona Files" in 1 click
-      const sampleMdPath = path.join(os.tmpdir(), 'Kaona-Association.md');
+      // Create a tiny sample .md file in temp and invoke Windows "Open With" dialog so user can check "Always use Kaolu Files" in 1 click
+      const sampleMdPath = path.join(os.tmpdir(), `${BRAND_NAME}-Association.md`);
       if (!fs.existsSync(sampleMdPath)) {
-        fs.writeFileSync(sampleMdPath, '# Kaona Files Markdown Association\n', 'utf8');
+        fs.writeFileSync(sampleMdPath, `# ${APP_NAME} Markdown Association\n`, 'utf8');
       }
       const child = spawn('rundll32.exe', ['shell32.dll,OpenAs_RunDLL', sampleMdPath], {
         detached: true,
@@ -1383,7 +1578,7 @@ ipcMain.handle('kaona:associate-files-windows', async (_event, options = {}) => 
   return {
     ok: registered,
     message: registered
-      ? 'Kaona Files est enregistré dans Windows pour ouvrir les fichiers .md et .pdf !'
+      ? `${APP_NAME} est enregistré dans Windows pour ouvrir les fichiers .md et .pdf !`
       : 'Associations enregistrées.',
   };
 });
@@ -1396,7 +1591,7 @@ const approvedBatchOutputDirs = new Set();
 ipcMain.handle('kaona:choose-directory', async () => {
   if (!mainWindow) return { canceled: true };
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: 'Kaona Files',
+    title: APP_NAME,
     properties: ['openDirectory', 'createDirectory'],
   });
   if (result.canceled || !result.filePaths || !result.filePaths[0]) {
@@ -1469,8 +1664,8 @@ ipcMain.handle('kaona:write-output-file', async (_event, payload) => {
       return { ok: false, error: 'Invalid file name' };
     }
     const targetPath = path.join(resolvedDir, safeBaseName);
-    fs.writeFileSync(targetPath, Buffer.from(payload.buffer));
-    return { ok: true, filePath: targetPath };
+    const written = writeNewFile(targetPath, Buffer.from(payload.buffer));
+    return { ok: true, filePath: written };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
@@ -1517,8 +1712,8 @@ const driveConsent = createDriveConsent({
       buttons: fr ? ['Autoriser', 'Annuler'] : ['Allow', 'Cancel'],
       defaultId: 0,
       cancelId: 1,
-      title: 'Kaona Files',
-      message: fr ? `Autoriser Kaona Files à parcourir ${drive.path} ?` : `Allow Kaona Files to browse ${drive.path}?`,
+      title: APP_NAME,
+      message: fr ? `Autoriser ${APP_NAME} à parcourir ${drive.path} ?` : `Allow ${APP_NAME} to browse ${drive.path}?`,
       detail: fr
         ? 'La Library pourra lister et ouvrir les fichiers de ce lecteur. Le choix est mémorisé sur cet ordinateur ; rien n’est envoyé.'
         : 'The Library will be able to list and open the files of this drive. The choice is remembered on this computer; nothing is sent.',
@@ -1553,7 +1748,7 @@ ipcMain.handle('kaona:library-roots', async () => {
 ipcMain.handle('kaona:library-add-folder', async () => {
   if (!mainWindow) return { canceled: true };
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: 'Kaona Files',
+    title: APP_NAME,
     properties: ['openDirectory'],
   });
   if (result.canceled || !result.filePaths || !result.filePaths[0]) return { canceled: true };
@@ -1697,7 +1892,7 @@ ipcMain.handle('kaona:tags-write', async (event, payload = {}) => {
       buttons: fr ? ['Modifier', 'Annuler'] : ['Modify', 'Cancel'],
       defaultId: 0,
       cancelId: 1,
-      title: 'Kaona Files',
+      title: APP_NAME,
       message: fr
         ? `Modifier les tags de ${allowed.length} fichier(s) audio ?`
         : `Modify the tags of ${allowed.length} audio file(s)?`,
@@ -1828,7 +2023,7 @@ async function runRenameBatch(event, ops, confirmText) {
     buttons: confirmText.buttons,
     defaultId: 0,
     cancelId: 1,
-    title: 'Kaona Files',
+    title: APP_NAME,
     message: confirmText.message,
     detail: `${where}\n\n${sample.join('\n')}\n\n${confirmText.detail}`,
   });
@@ -1860,8 +2055,8 @@ ipcMain.handle('kaona:library-rename', async (event, payload = {}) => {
     folders: fr ? 'dossiers' : 'folders',
     message: fr ? `Renommer ${ops.length} élément(s) ?` : `Rename ${ops.length} item(s)?`,
     detail: fr
-      ? "Aucun fichier n'est écrasé. Vous pourrez annuler ce renommage tant que Kaona Files reste ouvert."
-      : 'No file is overwritten. You can undo this rename while Kaona Files stays open.',
+      ? `Aucun fichier n'est écrasé. Vous pourrez annuler ce renommage tant que ${APP_NAME} reste ouvert.`
+      : `No file is overwritten. You can undo this rename while ${APP_NAME} stays open.`,
   });
   if (res.ok) lastRenameJournal = res.journal;
   delete res.journal;
@@ -1956,7 +2151,7 @@ ipcMain.handle('kaona:photometa-clean', async (event, payload = {}) => {
     buttons: fr ? [replace ? 'Remplacer les originaux' : 'Créer les copies', 'Annuler'] : [replace ? 'Replace originals' : 'Create copies', 'Cancel'],
     defaultId: replace ? 1 : 0,
     cancelId: 1,
-    title: 'Kaona Files',
+    title: APP_NAME,
     message: fr ? `Retirer ${what} de ${allowed.length} photo(s) ?` : `Remove ${what} from ${allowed.length} photo(s)?`,
     detail: `${confirmDetail.folderSummary(allowed.map((a) => a.resolved))}\n\n${
       replace
@@ -2263,7 +2458,7 @@ ipcMain.handle('kaona:dup-trash', async (_event, payload = {}) => {
     buttons: fr ? ['Mettre à la corbeille', 'Annuler'] : ['Move to Recycle Bin', 'Cancel'],
     defaultId: 0,
     cancelId: 1,
-    title: 'Kaona Files',
+    title: APP_NAME,
     message: fr ? `Mettre ${count} doublon(s) à la corbeille ?` : `Move ${count} duplicate(s) to the Recycle Bin?`,
     detail: `${confirmDetail.folderSummary(allowed.map((a) => a.resolved))}\n\n${
       fr
@@ -2384,7 +2579,7 @@ ipcMain.handle('kaona:zip-extract', async (event, payload = {}) => {
         buttons: fr ? ['Extraire', 'Annuler'] : ['Extract', 'Cancel'],
         defaultId: 1,
         cancelId: 1,
-        title: 'Kaona Files',
+        title: APP_NAME,
         message: fr
           ? `Extraire ${humanSize(plan.bytes)} (${plan.files} fichiers) ?`
           : `Extract ${humanSize(plan.bytes)} (${plan.files} files)?`,
@@ -2450,7 +2645,7 @@ ipcMain.handle('kaona:zip-create', async (event, payload = {}) => {
     });
     return { ok: true, path: zipPath, entries: res.entries, bytes: res.bytes, total: res.total };
   } catch (err) {
-    return { ok: false, error: (err && err.code) || 'failed' };
+    return { ok: false, error: (err && err.code) || 'failed', file: err && err.file };
   }
 });
 
@@ -2517,7 +2712,7 @@ ipcMain.handle('kaona:usage-trash', async (_event, payload = {}) => {
     buttons: fr ? ['Mettre à la corbeille', 'Annuler'] : ['Move to Recycle Bin', 'Cancel'],
     defaultId: 0,
     cancelId: 1,
-    title: 'Kaona Files',
+    title: APP_NAME,
     message: fr ? `Mettre ${allowed.length} fichier(s) à la corbeille ?` : `Move ${allowed.length} file(s) to the Recycle Bin?`,
     detail: `${confirmDetail.folderSummary(allowed.map((a) => a.resolved))}\n\n${
       fr ? 'Vous pourrez les restaurer depuis la corbeille.' : 'You can restore them from the Recycle Bin.'
@@ -2584,7 +2779,7 @@ ipcMain.handle('kaona:epub-write', async (event, payload = {}) => {
     buttons: fr ? ['Modifier', 'Annuler'] : ['Modify', 'Cancel'],
     defaultId: 0,
     cancelId: 1,
-    title: 'Kaona Files',
+    title: APP_NAME,
     message: fr ? `Modifier les informations de ${allowed.length} livre(s) ?` : `Modify the information of ${allowed.length} book(s)?`,
     detail: `${confirmDetail.folderSummary(allowed.map((a) => a.resolved))}\n\n${
       fr
@@ -2648,7 +2843,7 @@ ipcMain.handle('kaona:pick-local-files', async (_event, options = {}) => {
       ? options.extensions
       : ['pdf', 'png', 'jpg', 'jpeg', 'webp'];
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: options.title || 'Kaona Files',
+    title: options.title || APP_NAME,
     properties: ['openFile', 'multiSelections'],
     filters: [{ name: 'Documents & Factures', extensions }],
   });
@@ -2910,7 +3105,7 @@ ipcMain.handle('kaona:convert-run', async (event, payload = {}) => {
 ipcMain.handle('kaona:install-trusted-cert', async (_event, payload) => {
   try {
     const cerBytes = payload && payload.cerBytes ? Buffer.from(payload.cerBytes) : null;
-    const commonName = String((payload && payload.commonName) || 'Kaona_PAdES')
+    const commonName = String((payload && payload.commonName) || `${BRAND_NAME}_PAdES`)
       .replace(/[^a-zA-Z0-9_-]+/g, '_')
       .slice(0, 48);
     if (!cerBytes || cerBytes.length < 64) {
@@ -2940,12 +3135,12 @@ ipcMain.handle('kaona:install-trusted-cert', async (_event, payload) => {
       defaultId: 1,
       cancelId: 1,
       noLink: true,
-      title: 'Kaona Files',
+      title: APP_NAME,
       message: 'Ajouter ce certificat à vos certificats de confiance ?',
       detail:
         `Sujet :\n${String(x509.subject).slice(0, 400)}\n\n` +
         `Empreinte SHA-256 :\n${x509.fingerprint256}\n\n` +
-        'N’acceptez que si vous venez de le demander dans Kaona Files.',
+        `N’acceptez que si vous venez de le demander dans ${APP_NAME}.`,
     };
     const choice =
       mainWindow && !mainWindow.isDestroyed()
@@ -2955,7 +3150,7 @@ ipcMain.handle('kaona:install-trusted-cert', async (_event, payload) => {
       return { ok: false, installed: false, error: 'Installation du certificat annulée.' };
     }
 
-    // Own temp folder; the file is only deleted when Kaona Files itself finished importing it
+    // Own temp folder; the file is only deleted when Kaolu Files itself finished importing it
     const tmpCerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaona-cert-'));
     const tmpCer = path.join(tmpCerDir, `${commonName}.cer`);
     fs.writeFileSync(tmpCer, cerBytes);
@@ -3073,7 +3268,7 @@ ipcMain.handle('kaona:cleanup-run', async (event, payload = {}) => {
     buttons: fr ? ['Mettre à la corbeille', 'Annuler'] : ['Move to Recycle Bin', 'Cancel'],
     defaultId: 0,
     cancelId: 1,
-    title: 'Kaona Files',
+    title: APP_NAME,
     message: fr ? `Mettre ${count} élément(s) à la corbeille ?` : `Move ${count} item(s) to the Recycle Bin?`,
     detail: `${folderLines.join('\n')}\n\n${
       fr
@@ -3106,13 +3301,17 @@ function getQrNacl() {
   return qrNaclModule;
 }
 
-function buildQrMobileWebHtml(token) {
+function buildQrMobileWebHtml(token, uiLanguage) {
+  const lang = nativeLocale(uiLanguage);
+  // Textes dans le HTML, puis dans le script de la page (chaîne JSON, sans « < »).
+  const h = (key) => nativeString(lang, key).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const js = (key) => JSON.stringify(nativeString(lang, key)).replace(/</g, '\\u003c');
   return `<!DOCTYPE html>
-<html lang="fr">
+<html lang="${lang}" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-<title>Kaona Files</title>
+<title>${APP_NAME}</title>
 <style>
   :root {
     --bg: #0b0c0f;
@@ -3147,71 +3346,72 @@ function buildQrMobileWebHtml(token) {
   .chk { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); margin-top: 10px; }
   .toast { margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: 12px; display: none; background: rgba(16,185,129,0.15); border: 1px solid rgba(16,185,129,0.32); color: #a7f3d0; text-align: center; }
   .hidden { display: none !important; }
-  input[type="text"], textarea { width: 100%; background: #0e1015; border: 1px solid var(--border); color: var(--fg); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+  button, input, textarea { font-family: inherit; }
+  input[type="text"], textarea { width: 100%; background: #0e1015; border: 1px solid var(--border); color: var(--fg); border-radius: 10px; padding: 10px 12px; font-size: 16px; }
   .nav-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
   .preview-img { width: 100%; max-height: 240px; object-fit: contain; border-radius: 10px; margin-top: 10px; background: #090a0d; }
 </style>
 </head>
 <body>
   <div class="hdr">
-    <div class="brand">Kaona Files · Mobile Bridge</div>
-    <div class="pill">Réseau Local Direct</div>
+    <div class="brand">${APP_NAME} · Mobile Bridge</div>
+    <div class="pill">${h('localDirect')}</div>
   </div>
 
   <div class="tabs">
-    <button class="tab active" onclick="switchTab('sign', this)">Signature</button>
-    <button class="tab" onclick="switchTab('scan', this)">Scan A4</button>
-    <button class="tab" onclick="switchTab('remote', this)">Télécommande</button>
+    <button class="tab active" onclick="switchTab('sign', this)">${h('tabSign')}</button>
+    <button class="tab" onclick="switchTab('scan', this)">${h('tabScan')}</button>
+    <button class="tab" onclick="switchTab('remote', this)">${h('tabRemote')}</button>
   </div>
 
   <div id="pane-sign" class="card">
-    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">Signez au doigt ou au stylet ci-dessous :</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">${h('signHint')}</div>
     <div class="pad-wrap">
       <canvas id="sigCanvas"></canvas>
       <div class="guide"></div>
     </div>
     <div class="row">
       <div class="swatches">
-        <button class="sw active" style="background:#09090b" onclick="setInk('#09090b', this)" aria-label="Noir"></button>
-        <button class="sw" style="background:#1d4ed8" onclick="setInk('#1d4ed8', this)" aria-label="Bleu"></button>
-        <button class="sw" style="background:#b91c1c" onclick="setInk('#b91c1c', this)" aria-label="Rouge"></button>
+        <button class="sw active" style="background:#09090b" onclick="setInk('#09090b', this)" aria-label="${h('black')}"></button>
+        <button class="sw" style="background:#1d4ed8" onclick="setInk('#1d4ed8', this)" aria-label="${h('blue')}"></button>
+        <button class="sw" style="background:#b91c1c" onclick="setInk('#b91c1c', this)" aria-label="${h('red')}"></button>
       </div>
-      <button class="btn" onclick="clearPad()">Effacer</button>
+      <button class="btn" onclick="clearPad()">${h('clear')}</button>
     </div>
     <label class="chk">
       <input type="checkbox" id="saveVaultChk" checked />
-      Enregistrer aussi dans mon coffre PC
+      ${h('saveVault')}
     </label>
-    <button class="btn btn-primary" onclick="sendSignature()">Envoyer la signature sur le PDF</button>
+    <button class="btn btn-primary" onclick="sendSignature()">${h('sendSignature')}</button>
   </div>
 
   <div id="pane-scan" class="card hidden">
-    <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Prenez en photo un document papier ou choisissez une image :</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">${h('scanHint')}</div>
     <input type="file" id="camInput" accept="image/*" capture="environment" style="display:none" onchange="onPhotoPicked(event)" />
-    <button class="btn btn-primary" style="margin-top:0" onclick="document.getElementById('camInput').click()">Prendre une photo A4</button>
-    <img id="scanPreview" class="preview-img hidden" alt="Aperçu" />
+    <button class="btn btn-primary" style="margin-top:0" onclick="document.getElementById('camInput').click()">${h('takePhoto')}</button>
+    <img id="scanPreview" class="preview-img hidden" alt="${h('preview')}" />
     <div id="scanActions" class="hidden">
       <label class="chk">
         <input type="radio" name="scanTarget" value="scan-modal" checked />
-        Ouvrir l’atelier Scan A4 (recadrage 4 coins & N&B)
+        ${h('openScanStudio')}
       </label>
       <label class="chk">
         <input type="radio" name="scanTarget" value="append-page" />
-        Ajouter directement comme nouvelle page A4
+        ${h('appendPage')}
       </label>
-      <button class="btn btn-primary" onclick="sendScanPhoto()">Transférer vers Kaona Files</button>
+      <button class="btn btn-primary" onclick="sendScanPhoto()">${h('transfer')}</button>
     </div>
   </div>
 
   <div id="pane-remote" class="card hidden">
-    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">Contrôler la page active sur votre PC :</div>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">${h('remoteHint')}</div>
     <div class="nav-grid">
-      <button class="btn" style="padding:18px" onclick="sendNav('prev')">← Page préc.</button>
-      <button class="btn" style="padding:18px" onclick="sendNav('next')">Page suiv. →</button>
+      <button class="btn" style="padding:18px" onclick="sendNav('prev')">${h('prevPage')}</button>
+      <button class="btn" style="padding:18px" onclick="sendNav('next')">${h('nextPage')}</button>
     </div>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Envoyer une note / mention rapide sur la page :</div>
-    <textarea id="quickNoteInput" rows="2" placeholder="Ex : Lu et approuvé, Vérifié le..."></textarea>
-    <button class="btn btn-primary" onclick="sendQuickNote()">Poser cette note sur la page</button>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">${h('noteHint')}</div>
+    <textarea id="quickNoteInput" rows="2" placeholder="${h('notePlaceholder')}"></textarea>
+    <button class="btn btn-primary" onclick="sendQuickNote()">${h('placeNote')}</button>
   </div>
 
   <div id="toast" class="toast"></div>
@@ -3249,7 +3449,7 @@ function buildQrMobileWebHtml(token) {
 
   async function postEvent(body) {
     if (!SESSION_KEY) {
-      showToast('Lien incomplet : rescannez le code QR affiché sur le PC.');
+      showToast(${js('incompleteLink')});
       throw new Error('missing session key');
     }
     const plain = new TextEncoder().encode(JSON.stringify(body));
@@ -3265,7 +3465,7 @@ function buildQrMobileWebHtml(token) {
       body: sealed,
     });
     if (!res.ok) {
-      showToast('Envoi refusé : rescannez le code QR affiché sur le PC.');
+      showToast(${js('refused')});
       throw new Error('HTTP ' + res.status);
     }
     return res.json();
@@ -3276,8 +3476,8 @@ function buildQrMobileWebHtml(token) {
   } else {
     window.addEventListener('load', () => {
       const pill = document.querySelector('.pill');
-      if (pill) pill.textContent = 'Lien incomplet';
-      showToast('Lien incomplet : rescannez le code QR affiché sur le PC.');
+      if (pill) pill.textContent = ${js('incompletePill')};
+      showToast(${js('incompleteLink')});
     });
   }
 
@@ -3386,12 +3586,12 @@ function buildQrMobileWebHtml(token) {
   }
 
   async function sendSignature() {
-    if (!hasStrokes) { showToast('Dessinez votre signature avant d’envoyer.'); return; }
+    if (!hasStrokes) { showToast(${js('drawFirst')}); return; }
     const dataUrl = cropSignatureTransparentPng();
     if (!dataUrl) return;
     const saveToVault = document.getElementById('saveVaultChk').checked;
     await postEvent({ kind: 'signature', dataUrl, inkColor, saveToVault });
-    showToast('Signature envoyée : validez-la sur le PC.');
+    showToast(${js('signatureSent')});
   }
 
   function onPhotoPicked(ev) {
@@ -3426,7 +3626,7 @@ function buildQrMobileWebHtml(token) {
     const targetEl = document.querySelector('input[name="scanTarget"]:checked');
     const scanTarget = targetEl ? targetEl.value : 'scan-modal';
     await postEvent({ kind: 'scan-photo', dataUrl: preparedScanDataUrl, scanTarget });
-    showToast('Photo A4 transmise à Kaona Files !');
+    showToast(${js('photoSent')});
   }
 
   async function sendNav(direction) {
@@ -3439,7 +3639,7 @@ function buildQrMobileWebHtml(token) {
     if (!noteText) return;
     await postEvent({ kind: 'quick-note', noteText });
     inp.value = '';
-    showToast('Note posée sur la page active !');
+    showToast(${js('notePosted')});
   }
 </script>
 </body>
@@ -3483,7 +3683,8 @@ ipcMain.handle('kaona:qr-bridge-start', async () => {
       session,
       listen: targets,
       port: () => port,
-      buildHtml: buildQrMobileWebHtml,
+      buildHtml: (token) => buildQrMobileWebHtml(token, trayLocale()),
+      text: (key) => nativeString(trayLocale(), key),
       naclSource: () => fs.readFileSync(QR_NACL_FILE),
       onEvent: (ev) => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('kaona:qr-bridge-event', ev);
@@ -3578,6 +3779,7 @@ const lanController = lanMain.registerLan({
   clipboard: require('electron').clipboard,
   getMainWindow: () => mainWindow,
   isProtected: (p) => protectedPaths.isProtectedPath(p, protectedEnv()),
+  getLocale: () => trayLocale(),
 });
 
 let extensionHandoffServer = null;
@@ -3702,6 +3904,7 @@ async function startExtensionHandoffLoopbackServer() {
       // so it can tell the real desktop app from another program listening on this port.
       if (req.method === 'GET' && reqUrl.pathname === '/kaona-extension-ping') {
         const nonce = String(reqUrl.searchParams.get('nonce') || '');
+        // Installed extensions only accept this answer, or 'Kaona Files'.
         const body = { ok: true, app: 'Kaona PDF', paired: Boolean(storedToken) };
         if (storedToken && /^[a-f0-9]{32,128}$/i.test(nonce)) {
           body.proof = crypto.createHmac('sha256', storedToken).update(nonce, 'utf8').digest('hex');
@@ -3733,14 +3936,14 @@ async function startExtensionHandoffLoopbackServer() {
           defaultId: 1,
           cancelId: 1,
           noLink: true,
-          title: 'Kaona Files',
+          title: APP_NAME,
           message: storedToken
-            ? 'Cette extension est déjà associée à Kaona Files. La réassocier ?'
-            : 'Autoriser cette extension de navigateur à envoyer des documents à Kaona Files ?',
+            ? `Cette extension est déjà associée à ${APP_NAME}. La réassocier ?`
+            : `Autoriser cette extension de navigateur à envoyer des documents à ${APP_NAME} ?`,
           detail:
             `Extension : ${extensionId}\n\n` +
             `Code de vérification : ${code.slice(0, 3)} ${code.slice(3)}\n\n` +
-            'N’autorisez que si vous venez de cliquer sur « Ouvrir dans l’app Kaona Files Bureau » ' +
+            `N’autorisez que si vous venez de cliquer sur « Ouvrir dans l’app ${APP_NAME} Bureau » ` +
             'et que l’extension affiche le même code.',
         };
         const hasWindow = mainWindow && !mainWindow.isDestroyed();
@@ -3850,7 +4053,12 @@ async function startExtensionHandoffLoopbackServer() {
   }
 }
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (closeGuard.holds(true)) {
+    event.preventDefault();
+    return;
+  }
+  closeGuard.accept();
   isQuitting = true;
   userGlobalShortcuts.clear();
   convertLib.stopAll();
@@ -3867,7 +4075,7 @@ app.on('before-quit', () => {
   }
 });
 
-// Single-instance lock so double-clicking a .md or .pdf in Windows Explorer opens it in the active Kaona Files window
+// Single-instance lock so double-clicking a .md or .pdf in Windows Explorer opens it in the active Kaolu Files window
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
@@ -3911,13 +4119,24 @@ if (!gotSingleInstanceLock) {
   app.on('will-quit', purgeZipCopies);
 
   app.whenReady().then(() => {
+    if (app.isPackaged && !process.windowsStore) {
+      watchSetupQuitRequest({ userDataDir: app.getPath('userData'), onQuit: () => app.quit() });
+      removeOldUpdateDownloads(os.tmpdir());
+    }
+    // macOS and Linux: the system shuts down or logs out.
+    powerMonitor.on('shutdown', () => closeGuard.sessionEnding());
+    // The signal sent to every program when a Linux or macOS session ends.
+    process.on('SIGTERM', () => {
+      closeGuard.sessionEnding();
+      app.quit();
+    });
     purgeZipCopies();
     if (process.platform === 'win32') {
       app.setAppUserModelId('fr.lucasmoreau.kaona.pdf');
       registerWindowsFileAssociations();
     }
     if (app.isPackaged) {
-      app.setAsDefaultProtocolClient('kaona-pdf');
+      for (const scheme of URL_SCHEMES) app.setAsDefaultProtocolClient(scheme);
     }
 
     startExtensionHandoffLoopbackServer().catch((err) => {

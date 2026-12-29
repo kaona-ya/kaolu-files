@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   parseAdminUrl,
+  parsePublicUrl,
   resolvePublishTarget,
   resolveUpdatesToken,
   resolveSshUpload,
@@ -156,4 +157,27 @@ test("the publication and signing files describe usage only, no infrastructure o
 test("without a public address the script stops, it has no default", () => {
   assert.throws(() => resolvePublishTarget({}, { readFile: noFile }), /KAONA_API_URL/);
   assert.throws(() => resolvePublishTarget({ KAONA_API_URL: "  " }, { readFile: noFile }), /KAONA_API_URL/);
+});
+
+test("public address: an https origin, nothing else", () => {
+  assert.equal(parsePublicUrl(" https://api.example.com/ "), PUBLIC_API);
+  for (const bad of [
+    "http://api.example.com",
+    "http://localhost:8080",
+    "https://user:pass@api.example.com",
+    "https://api.example.com/v1",
+    "https://api.example.com/?x=1",
+    "ftp://api.example.com",
+    "api.example.com",
+  ]) {
+    assert.throws(() => target({ KAONA_API_URL: bad }), /KAONA_API_URL/, bad);
+    assert.throws(() => target({ KAONA_API_URL: bad, KAONA_API_ADMIN_URL: ADMIN }), /KAONA_API_URL/, bad);
+  }
+});
+
+test("every upload refuses redirects", () => {
+  const src = fs.readFileSync(path.join(root, "scripts", "publish-release.mjs"), "utf8");
+  const puts = src.match(/method: 'PUT',/g) || [];
+  assert.equal(puts.length, 2);
+  assert.equal((src.match(/method: 'PUT',\s+redirect: 'error',/g) || []).length, puts.length);
 });

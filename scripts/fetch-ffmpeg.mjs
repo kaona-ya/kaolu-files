@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { APP_NAME } from './brand.mjs';
 
 const require = createRequire(import.meta.url);
 const { extractZip } = require('../electron/zip.cjs');
@@ -38,10 +39,10 @@ for (const name of NOTICE_FILES) {
 }
 
 function sourceNotice() {
-  return `FFmpeg shipped with Kaona Files
+  return `FFmpeg shipped with ${APP_NAME}
 ===============================
 
-This folder contains FFmpeg ${FFMPEG_VERSION}, a separate program that Kaona Files starts to
+This folder contains FFmpeg ${FFMPEG_VERSION}, a separate program that ${APP_NAME} starts to
 convert files. FFmpeg is free software, licensed under the GNU Lesser General Public License
 version 3 (LGPL v3). It was built without any GPL-only part (no --enable-gpl, no x264/x265).
 
@@ -67,7 +68,7 @@ Licences in this folder
   THIRD-PARTY-NOTICES.txt   copyright notices and licences of the libraries in the DLLs
 
 Using your own FFmpeg
-  You may replace this FFmpeg with another build: in Kaona Files, open the Convert window and
+  You may replace this FFmpeg with another build: in ${APP_NAME}, open the Convert window and
   choose "Use another ffmpeg…". The bundled copy is then no longer used.
 `;
 }

@@ -1,6 +1,6 @@
 # Contribuer
 
-Le code de Kaona Files est visible pour être lu, compris et vérifié. **Pour l'instant, je n'accepte pas de pull requests de l'extérieur.** Une pull request ouverte sera fermée sans être lue, pour ne rien intégrer dont les droits ne seraient pas clairs.
+Le code de Kaolu Files est visible pour être lu, compris et vérifié. **Pour l'instant, je n'accepte pas de pull requests de l'extérieur.** Une pull request ouverte sera fermée sans être lue, pour ne rien intégrer dont les droits ne seraient pas clairs.
 
 Ce qui aide vraiment :
 - **Un bug :** ouvrez une issue. Donnez la version, la plateforme, les étapes et ce que vous attendiez. N'y joignez pas de document personnel : un fichier d'exemple suffit.

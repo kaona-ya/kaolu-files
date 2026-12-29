@@ -1,3 +1,4 @@
+import { APP_NAME, BRAND_NAME } from '../config/brand.ts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -25,16 +26,19 @@ import {
 } from '../utils/invoiceAccountingEngine';
 import { KaonaSelect } from './KaonaSelect';
 import { getKaonaMotion, KaonaDrawnCheck } from '../utils/kaonaKit';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 interface InvoiceAccountingModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** False when nothing was written: no success to announce. */
   onSaveBytesToDisk: (
     bytes: Uint8Array,
     fileName: string,
     mimeType: string,
     ext: string
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   onOpenInvoiceInWorkspace?: (bytes: Uint8Array, fileName: string) => void;
   onNotify: (msg: string) => void;
 }
@@ -90,20 +94,20 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
   const ingestRawInputs = async (inputs: RawInvoiceInputFile[]) => {
     if (inputs.length === 0) return;
     setIsAnalyzing(true);
-    setProgressText(`Analyse locale de ${inputs.length} facture(s)…`);
+    setProgressText(tx`Analyse locale de ${inputs.length} facture(s)…`);
     try {
       const parsed = await analyzeInvoicesBatchLocally(
         inputs,
         enableOcrForScans,
         (cur, tot, name) => {
-          setProgressText(`Lecture & extraction (${cur}/${tot}) : ${name}…`);
+          setProgressText(tx`Lecture & extraction (${cur}/${tot}) : ${name}…`);
         }
       );
       setRecords((prev) => [...prev, ...parsed]);
-      onNotify(`${parsed.length} facture(s) analysée(s) localement`);
+      onNotify(tx`${parsed.length} facture(s) analysée(s) localement`);
     } catch (err) {
       console.error('Invoice batch analysis error:', err);
-      onNotify('Erreur lors de l’analyse des factures');
+      onNotify(tx`Erreur lors de l’analyse des factures`);
     } finally {
       setIsAnalyzing(false);
       setProgressText('');
@@ -132,7 +136,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
       return;
     }
     const res = await window.kaonaDesktop.pickLocalFiles({
-      title: 'Kaona Files',
+      title: APP_NAME,
       extensions: ['pdf', 'png', 'jpg', 'jpeg', 'webp'],
     });
     if (res.canceled || !res.files || res.files.length === 0) return;
@@ -195,10 +199,10 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
           })
         );
         onNotify(
-          `${res.renamedCount} facture(s) renommée(s) directement dans leur dossier !`
+          tx`${res.renamedCount} facture(s) renommée(s) directement dans leur dossier`
         );
       } else {
-        onNotify('Aucun fichier n’a pu être renommé (vérifiez qu’ils ne sont pas verrouillés).');
+        onNotify(tx`Aucun fichier n’a pu être renommé (vérifiez qu’ils ne sont pas verrouillés).`);
       }
     } finally {
       setIsExporting(false);
@@ -215,13 +219,14 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
         organizeByMonth
       );
       const stamp = new Date().toISOString().slice(0, 10);
-      await onSaveBytesToDisk(
+      const saved = await onSaveBytesToDisk(
         zipBytes,
-        `Factures_Triees_Kaona_${stamp}.zip`,
+        `Factures_Triees_${BRAND_NAME}_${stamp}.zip`,
         'application/zip',
         'zip'
       );
-      onNotify(`Archive .ZIP comptable générée (${stats.selectedCount} factures + CSV/Excel)`);
+      if (!saved) return;
+      onNotify(tx`Archive .ZIP comptable générée (${stats.selectedCount} factures + CSV/Excel)`);
     } finally {
       setIsExporting(false);
     }
@@ -231,9 +236,10 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
     const active = records.filter((r) => r.selected);
     if (active.length === 0) return;
     const stamp = new Date().toISOString().slice(0, 10);
+    let saved: boolean;
     if (kind === 'csv') {
       const bytes = buildAccountingCsvBytes(active, patternId);
-      await onSaveBytesToDisk(
+      saved = await onSaveBytesToDisk(
         bytes,
         `Livre_Comptable_${stamp}.csv`,
         'text/csv;charset=utf-8',
@@ -241,18 +247,18 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
       );
     } else {
       const bytes = buildAccountingExcelSpreadsheetBytes(active, patternId);
-      await onSaveBytesToDisk(
+      saved = await onSaveBytesToDisk(
         bytes,
         `Livre_Comptable_${stamp}.xls`,
         'application/vnd.ms-excel',
         'xls'
       );
     }
-    onNotify(`Récapitulatif comptable .${kind.toUpperCase()} exporté`);
+    if (saved) onNotify(tx`Récapitulatif comptable .${kind.toUpperCase()} exporté`);
   };
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} unsaved={isAnalyzing || isExporting}
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
     >
@@ -268,14 +274,14 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-white">
-                Tri Comptable Local &amp; Renommage Intelligent de Factures en Lot
+                {tx`Tri Comptable Local & Renommage Intelligent de Factures en Lot`}
               </h2>
               <p className="text-[11.5px] text-[var(--k-muted)]">
-                Transforme vos « scan_004.pdf » en « 2026-11-12_Fournisseur_TTC.pdf », détecte les doublons et génère votre tableau Excel / CSV hors-ligne
+                {tx`Transforme vos « scan_004.pdf » en « 2026-11-12_Fournisseur_TTC.pdf », détecte les doublons et génère votre tableau Excel / CSV hors-ligne`}
               </p>
             </div>
           </div>
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
             onClick={onClose}
             className="k-btn k-btn k-btn--icon--ghost p-1.5"
@@ -306,7 +312,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                 className="k-btn k-btn--primary py-1.5 px-3 text-xs font-semibold"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
-                <span>Importer des factures (avec renommage disque)</span>
+                <span>{tx`Importer des factures (avec renommage disque)`}</span>
               </button>
             ) : (
               <button
@@ -316,7 +322,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                 className="k-btn k-btn--primary py-1.5 px-3 text-xs font-semibold"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>Ajouter des factures / reçus</span>
+                <span>{tx`Ajouter des factures / reçus`}</span>
               </button>
             )}
 
@@ -328,13 +334,13 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                 className="h-3.5 w-3.5 accent-[var(--k-accent)]"
               />
               <span className="text-[11px] text-[var(--k-muted)]">
-                OCR auto sur factures scannées / photos
+                {tx`OCR auto sur factures scannées / photos`}
               </span>
             </label>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] text-[var(--k-dim)]">Modèle de nom :</span>
+            <span className="text-[11px] text-[var(--k-dim)]">{tx`Modèle de nom :`}</span>
             <KaonaSelect
               value={patternId}
               onChange={(e) => setPatternId(e.target.value as InvoiceNamingPatternId)}
@@ -355,7 +361,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                 className="h-3.5 w-3.5 accent-[var(--k-accent)]"
               />
               <span className="text-[11px] text-[var(--k-muted)]">
-                Sous-dossiers AAAA-MM dans le ZIP
+                {tx`Sous-dossiers AAAA-MM dans le ZIP`}
               </span>
             </label>
           </div>
@@ -384,10 +390,10 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
             >
               <Receipt className="h-10 w-10 text-[var(--k-accent)] mb-3 opacity-85" />
               <div className="text-sm font-semibold text-white">
-                Glissez-déposez vos factures &amp; justificatifs en vrac ici
+                {tx`Glissez-déposez vos factures & justificatifs en vrac ici`}
               </div>
               <div className="text-xs text-[var(--k-muted)] mt-1 max-w-lg">
-                PDF natifs, scans PDF ou photos de tickets (.JPG / .PNG). Kaona extrait localement la date, le fournisseur et les montants HT / TVA / TTC sans aucun envoi cloud.
+                {tx`PDF natifs, scans PDF ou photos de tickets (.JPG / .PNG). {appName} extrait localement la date, le fournisseur et les montants HT / TVA / TTC sans aucun envoi cloud.`}
               </div>
             </div>
           ) : (
@@ -396,21 +402,21 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="k-glass-card p-3">
                   <div className="text-[10.5px] uppercase tracking-wider text-[var(--k-dim)]">
-                    Pièces retenues
+                    {tx`Pièces retenues`}
                   </div>
                   <div className="text-base font-bold text-white mt-0.5 font-mono">
                     {/* Kit 1.2.0 counter: the number of selected invoices jumps up / deflates */}
                     <span ref={selectedCountRef} className="inline-block">{stats.selectedCount}</span>
                     {stats.duplicatesCount > 0 && (
                       <span className="ml-2 text-[11px] font-normal text-amber-300">
-                        ({stats.duplicatesCount} doublon{stats.duplicatesCount > 1 ? 's' : ''})
+                        ({stats.duplicatesCount}{' '}{tx`doublon`}{stats.duplicatesCount > 1 ? 's' : ''})
                       </span>
                     )}
                   </div>
                 </div>
                 <div className="k-glass-card p-3">
                   <div className="text-[10.5px] uppercase tracking-wider text-[var(--k-dim)]">
-                    Total HT (hors doublons)
+                    {tx`Total HT (hors doublons)`}
                   </div>
                   <div className="text-base font-bold text-white mt-0.5 font-mono">
                     {stats.totalHt.toFixed(2)} €
@@ -418,7 +424,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                 </div>
                 <div className="k-glass-card p-3">
                   <div className="text-[10.5px] uppercase tracking-wider text-[var(--k-dim)]">
-                    Total TVA déductible
+                    {tx`Total TVA déductible`}
                   </div>
                   <div className="text-base font-bold text-[var(--k-accent)] mt-0.5 font-mono">
                     {stats.totalTva.toFixed(2)} €
@@ -426,7 +432,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                 </div>
                 <div className="k-glass-card p-3 border-emerald-400/25">
                   <div className="text-[10.5px] uppercase tracking-wider text-[var(--k-dim)]">
-                    Total TTC
+                    {tx`Total TTC`}
                   </div>
                   <div className="text-base font-bold text-emerald-300 mt-0.5 font-mono">
                     {stats.totalTtc.toFixed(2)} €
@@ -441,12 +447,12 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                     <tr className="border-b border-white/10 bg-white/[0.04] text-[10.5px] uppercase tracking-wider text-[var(--k-dim)]">
                       <th className="py-2.5 px-2.5 w-8"><KaonaDrawnCheck className="h-3 w-3" animate={false} /></th>
                       <th className="py-2.5 px-2">Date</th>
-                      <th className="py-2.5 px-2">Fournisseur</th>
-                      <th className="py-2.5 px-2">Catégorie</th>
+                      <th className="py-2.5 px-2">{tx`Fournisseur`}</th>
+                      <th className="py-2.5 px-2">{tx`Catégorie`}</th>
                       <th className="py-2.5 px-2 w-24 text-right">HT</th>
-                      <th className="py-2.5 px-2 w-24 text-right">TVA</th>
-                      <th className="py-2.5 px-2 w-28 text-right">TTC</th>
-                      <th className="py-2.5 px-2">Aperçu Nouveau Nom</th>
+                      <th className="py-2.5 px-2 w-24 text-right">{tx`TVA`}</th>
+                      <th className="py-2.5 px-2 w-28 text-right">{tx`TTC`}</th>
+                      <th className="py-2.5 px-2">{tx`Aperçu Nouveau Nom`}</th>
                       <th className="py-2.5 px-2 w-16"></th>
                     </tr>
                   </thead>
@@ -461,7 +467,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                           }`}
                         >
                           <td className="py-2 px-2.5">
-                            <input
+                            <input aria-label={tx`Choisir cette facture`}
                               type="checkbox"
                               checked={rec.selected}
                               onChange={(e) =>
@@ -471,7 +477,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                             />
                           </td>
                           <td className="py-2 px-2">
-                            <input
+                            <input aria-label={tx`Date de la facture`}
                               type="date"
                               value={rec.invoiceDate}
                               onChange={(e) =>
@@ -481,7 +487,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                             />
                           </td>
                           <td className="py-2 px-2">
-                            <input
+                            <input aria-label={tx`Fournisseur`}
                               type="text"
                               value={rec.vendor}
                               onChange={(e) =>
@@ -491,7 +497,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                             />
                           </td>
                           <td className="py-2 px-2">
-                            <input
+                            <input aria-label={tx`Catégorie`}
                               type="text"
                               value={rec.category}
                               onChange={(e) =>
@@ -556,7 +562,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                               {rec.duplicateOfId && (
                                 <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 px-1.5 text-[9.5px] text-amber-300 font-semibold">
                                   <AlertTriangle className="h-2.5 w-2.5" />
-                                  Doublon
+                                  {tx`Doublon`}
                                 </span>
                               )}
                             </div>
@@ -570,7 +576,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                                     onOpenInvoiceInWorkspace(rec.bytes, renamedPreview);
                                     onClose();
                                   }}
-                                  title="Ouvrir cette facture dans Kaona Files"
+                                  title={tx`Ouvrir cette facture dans {appName}`}
                                   className="text-white/45 hover:text-[var(--k-accent)] p-1"
                                 >
                                   <FolderOpen className="h-3.5 w-3.5" />
@@ -582,7 +588,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                                   setRecords((prev) => prev.filter((it) => it.id !== rec.id))
                                 }
                                 className="text-white/40 hover:text-rose-300 p-1"
-                                title="Retirer de la liste"
+                                title={tx`Retirer de la liste`}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -602,14 +608,14 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3.5 border-t border-white/10 bg-black/30">
           <div className="flex items-center gap-2 text-xs text-[var(--k-muted)]">
             <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-            <span>Extraction comptable 100 % hors-ligne</span>
+            <span>{tx`Extraction comptable 100 % hors-ligne`}</span>
             {records.length > 0 && (
               <button
                 type="button"
                 onClick={() => setRecords([])}
                 className="ml-2 text-rose-300/80 hover:text-rose-300 underline"
               >
-                Tout vider
+                {tx`Tout vider`}
               </button>
             )}
           </div>
@@ -643,7 +649,7 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
                 className="k-btn k-btn--soft py-1.5 px-3.5 text-xs font-semibold"
               >
                 <FolderSync className="h-3.5 w-3.5" />
-                <span>Renommer sur le disque</span>
+                <span>{tx`Renommer sur le disque`}</span>
               </button>
             )}
 
@@ -654,11 +660,11 @@ export const InvoiceAccountingModal: React.FC<InvoiceAccountingModalProps> = ({
               className="k-btn k-btn--primary py-1.5 px-4 text-xs font-semibold"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Télécharger .ZIP Renommé + Compta</span>
+              <span>{tx`Télécharger .ZIP Renommé + Compta`}</span>
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

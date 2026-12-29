@@ -11,6 +11,7 @@ import {
   GripVertical,
 } from 'lucide-react';
 import type { AutofillCustomSnippet, AutofillProfile } from '../types/pdf';
+import { snippetText } from '../i18n/mentionStrings';
 import { viewerString } from '../i18n/viewerStrings';
 import { useI18n } from '../i18n/I18nContext';
 
@@ -243,10 +244,10 @@ export const AutofillVaultPanel: React.FC<AutofillVaultPanelProps> = ({
       }}
     >
       {/* Header Row */}
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <UserCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--k-accent)' }} />
-          <span className="text-[11.5px] font-semibold truncate">{t('autofill.title')}</span>
+          <span className="text-[11.5px] font-semibold">{t('autofill.title')}</span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <span
@@ -348,7 +349,7 @@ export const AutofillVaultPanel: React.FC<AutofillVaultPanelProps> = ({
               type="text"
               value={profile.email}
               onChange={(e) => updateSafeField('email', e.target.value)}
-              placeholder="name@example.com"
+              placeholder={viewerString(language, 'email')}
               className="k-input rounded-lg px-2.5 py-1.5 text-[11px]"
             />
             <input
@@ -447,7 +448,7 @@ export const AutofillVaultPanel: React.FC<AutofillVaultPanelProps> = ({
         {/* Reusable Wording Mentions */}
         <div className="flex flex-wrap gap-1">
           {profile.customSnippets.map((sn) => {
-            const resolved = resolveAutofillSnippetValue(sn.value, profile, localeBcp47);
+            const resolved = resolveAutofillSnippetValue(snippetText(language, sn), profile, localeBcp47);
             return (
               <div
                 key={sn.id}

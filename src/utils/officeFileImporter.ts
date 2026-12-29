@@ -1,6 +1,9 @@
 import type { ReadingComfortMode } from '../types/pdf';
 import { convertMarkdownOrTextToPdfBytes } from './pdfProTools';
 import { openSafeZipFile, type SafeZip } from './safeUnzip';
+import { canConvertOfficeNatively, convertOfficeToPdfNatively } from './nativeOffice';
+import { docxTableBorders } from './docxTableBorders';
+import { tx } from '../i18n/phrases.ts';
 
 function escapeMdCell(raw: string): string {
   return raw.replace(/\|/g, '\\|').replace(/\r?\n+/g, ' ').trim();
@@ -79,7 +82,7 @@ function parseCsvOrTsvText(raw: string, delimiter?: ',' | ';' | '\t'): string[][
 
 async function extractDocxToMarkdown(zip: SafeZip): Promise<string> {
   if (!zip.has('word/document.xml')) {
-    throw new Error('Fichier .docx invalide (word/document.xml introuvable)');
+    throw new Error(tx`Ce fichier .docx n’est pas valide`);
   }
   const xmlText = await zip.readText('word/document.xml');
   const xml = new DOMParser().parseFromString(xmlText, 'application/xml');
@@ -147,7 +150,7 @@ async function extractDocxToMarkdown(zip: SafeZip): Promise<string> {
 
 async function extractOdtToMarkdown(zip: SafeZip): Promise<string> {
   if (!zip.has('content.xml')) {
-    throw new Error('Fichier LibreOffice .odt invalide (content.xml introuvable)');
+    throw new Error(tx`Ce fichier .odt n’est pas valide`);
   }
   const xmlText = await zip.readText('content.xml');
   const xml = new DOMParser().parseFromString(xmlText, 'application/xml');
@@ -324,14 +327,22 @@ export async function convertIncomingOfficeOrWebFileToPdf(
   extractedMarkdown: string;
   orientation: 'portrait' | 'landscape';
   title: string;
+  /** True when the system reader kept the document's own layout: it is then a PDF like any other. */
+  faithful: boolean;
 }> {
   const ext = (file.name.split('.').pop() || '').toLowerCase();
   const title = file.name.replace(/\.[^.]+$/, '');
   let markdown = '';
   let orientation: 'portrait' | 'landscape' = 'portrait';
+  let tableBorders: boolean[] = [];
 
   if (ext === 'docx') {
-    markdown = await extractDocxToMarkdown(await openSafeZipFile(file));
+    const zip = await openSafeZipFile(file);
+    markdown = await extractDocxToMarkdown(zip);
+    if (canConvertOfficeNatively(file.name)) {
+      const styles = zip.has('word/styles.xml') ? await zip.readText('word/styles.xml') : null;
+      tableBorders = docxTableBorders(await zip.readText('word/document.xml'), styles);
+    }
   } else if (ext === 'odt') {
     markdown = await extractOdtToMarkdown(await openSafeZipFile(file));
   } else if (ext === 'xlsx') {
@@ -348,19 +359,25 @@ export async function convertIncomingOfficeOrWebFileToPdf(
     const raw = await file.text();
     markdown = extractHtmlToMarkdown(raw, title);
   } else {
-    throw new Error(`Format non supporté : .${ext}`);
+    throw new Error(tx`Format non supporté : .${ext}`);
   }
 
-  const pdfBytes = await convertMarkdownOrTextToPdfBytes(markdown, title, {
-    theme,
-    fontScale: 'normal',
-    orientation,
-  });
+  // On the iPhone a Word file keeps its own layout (system reader); the extracted text still feeds the
+  // search index. Elsewhere, or if the reader fails, the text is typeset again.
+  const nativePdf = ext === 'docx' ? await convertOfficeToPdfNatively(file, tableBorders) : null;
+  const pdfBytes =
+    nativePdf ??
+    (await convertMarkdownOrTextToPdfBytes(markdown, title, {
+      theme,
+      fontScale: 'normal',
+      orientation,
+    }));
 
   return {
     pdfBytes,
     extractedMarkdown: markdown,
     orientation,
     title,
+    faithful: nativePdf !== null,
   };
 }

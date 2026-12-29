@@ -1,12 +1,65 @@
+/* Fenêtre de l'extension Kaolu Files : mêmes jetons (direction G, src/theme-g.css), même verre
+   (.k-liquid, src/aura-g.css) et mêmes rangées de barre latérale (.k-nav__i, src/shell.css) que
+   l'appli de bureau. Les valeurs sont recopiées telles quelles : les changer là-bas, puis ici. */
+
+@font-face {
+  font-family: 'Kaona Inter';
+  src: url('./inter-latin-ext.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Kaona Inter';
+  src: url('./inter-latin.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
-  --bg: #0b0d14;
-  --card: rgba(255, 255, 255, 0.045);
-  --line: rgba(255, 255, 255, 0.1);
-  --fg: #f3f4f8;
-  --muted: rgba(243, 244, 248, 0.72);
-  --dim: rgba(243, 244, 248, 0.45);
-  --accent: #d8ce78;
-  --accent-fg: #0b0c10;
+  color-scheme: dark;
+  --kg-font: 'Kaona Inter', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --kg-tint: #d6bd4f;
+  --kg-tint-soft: color-mix(in srgb, var(--kg-tint) 14%, transparent);
+  --kg-tint-line: color-mix(in srgb, var(--kg-tint) 38%, transparent);
+  --kg-tint-ink: color-mix(in srgb, var(--kg-tint) 70%, white);
+  --kg-fg: #f3f4f8;
+  --kg-muted: rgba(243, 244, 248, 0.66);
+  --kg-dim: rgba(243, 244, 248, 0.44);
+  --kg-base: #0b0c10;
+  --kg-win-top: rgba(20, 21, 28, 0.8);
+  --kg-win-bottom: rgba(11, 12, 16, 0.88);
+  --kg-island: rgba(255, 255, 255, 0.045);
+  --kg-island-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.032), inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 10px 28px -16px rgba(0, 0, 0, 0.45);
+  --kg-line: rgba(255, 255, 255, 0.075);
+  --kg-panel-2: rgba(255, 255, 255, 0.075);
+  --kg-hover: rgba(255, 255, 255, 0.06);
+  --kg-switch-off: rgba(255, 255, 255, 0.14);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --kg-tint-soft: color-mix(in srgb, var(--kg-tint) 18%, transparent);
+    --kg-tint-line: color-mix(in srgb, var(--kg-tint) 50%, transparent);
+    --kg-tint-ink: color-mix(in srgb, var(--kg-tint) 62%, black);
+    --kg-fg: #1c1e24;
+    --kg-muted: rgba(28, 30, 36, 0.68);
+    --kg-dim: rgba(28, 30, 36, 0.48);
+    --kg-base: #e6e8ed;
+    --kg-win-top: rgba(232, 234, 239, 0.74);
+    --kg-win-bottom: rgba(221, 224, 230, 0.84);
+    --kg-island: rgba(255, 255, 255, 0.26);
+    --kg-island-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 8px 24px -14px rgba(20, 24, 34, 0.2);
+    --kg-line: rgba(28, 32, 42, 0.085);
+    --kg-panel-2: rgba(255, 255, 255, 0.58);
+    --kg-hover: rgba(20, 24, 34, 0.04);
+    --kg-switch-off: rgba(28, 32, 42, 0.16);
+  }
 }
 
 * {
@@ -15,177 +68,276 @@
   padding: 0;
 }
 
+/* La fenêtre d'une extension est forcément opaque : le fond de l'appli (base + voile de fenêtre), avec
+   une touche de la teinte de Files en haut, et les îlots en verre par-dessus. */
 body {
   width: 340px;
-  background: var(--bg);
-  color: var(--fg);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif;
-  font-size: 12.5px;
+  background:
+    radial-gradient(120% 60% at 0% 0%, color-mix(in srgb, var(--kg-tint) 10%, transparent), transparent 62%),
+    linear-gradient(180deg, var(--kg-win-top), var(--kg-win-bottom)),
+    var(--kg-base);
+  color: var(--kg-fg);
+  font-family: var(--kg-font);
+  font-size: 13px;
   -webkit-font-smoothing: antialiased;
 }
 
 .popup-shell {
-  padding: 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-}
-
-.popup-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.brand-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.brand-orb {
-  width: 28px;
-  height: 28px;
-  object-fit: contain;
-  flex-shrink: 0;
-}
-
-.brand-titles h1 {
-  font-size: 14px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  color: #fff;
-}
-
-.brand-titles p {
-  font-size: 11px;
-  color: var(--dim);
-  margin-top: 1px;
-}
-
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.icon-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background: var(--card);
-  color: var(--muted);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
-}
-
-.icon-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
-}
-
-.icon-btn svg {
-  width: 15px;
-  height: 15px;
-}
-
-.actions-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.primary-btn,
-.secondary-btn {
-  width: 100%;
-  border-radius: 10px;
-  padding: 9px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   gap: 8px;
-  cursor: pointer;
-  transition: transform 0.1s ease, filter 0.14s ease, background 0.14s ease;
-}
-
-.primary-btn {
-  background: var(--accent);
-  color: var(--accent-fg);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-}
-
-.primary-btn:hover {
-  filter: brightness(1.06);
-}
-
-.secondary-btn {
-  background: rgba(255, 255, 255, 0.055);
-  color: var(--fg);
-  border: 1px solid var(--line);
-}
-
-.secondary-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.primary-btn svg,
-.secondary-btn svg {
-  width: 15px;
-  height: 15px;
-  flex-shrink: 0;
 }
 
 .hidden {
   display: none !important;
 }
 
-.card {
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 11px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.divider {
-  height: 1px;
-  background: rgba(255, 255, 255, 0.07);
-}
-
-.toggle-row {
+/* ── En-tête : icône carrée aux coins arrondis, puis « Kaolu Files » (.brand de l'appli) ── */
+.popup-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  padding: 2px 2px 6px 6px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-weight: 800;
+  font-size: 18px;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+  color: var(--kg-fg);
+  white-space: nowrap;
+}
+
+.brand__light {
+  font-weight: 300;
+  opacity: 0.9;
+}
+
+.brand__logo {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: block;
+  object-fit: contain;
+  border-radius: 8px;
+  pointer-events: none;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* ── Verre « Givré » (.k-liquid, aura-g.css) ── */
+.k-liquid {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 12px;
   cursor: pointer;
+  white-space: nowrap;
+  font: 500 13px/1 var(--kg-font);
+  color: var(--kg-fg);
+  background: rgba(255, 255, 255, 0.07);
+  -webkit-backdrop-filter: blur(22px) saturate(1.3);
+  backdrop-filter: blur(22px) saturate(1.3);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition: transform 0.35s cubic-bezier(0.34, 1.3, 0.64, 1), background 0.3s;
+}
+.k-liquid:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.k-liquid:active {
+  transform: scale(0.97);
+  transition-duration: 0.12s;
+}
+.k-liquid svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.k-liquid--accent {
+  background: color-mix(in srgb, var(--kg-tint) 13%, rgba(255, 255, 255, 0.05));
+}
+.k-liquid--accent:hover {
+  background: color-mix(in srgb, var(--kg-tint) 18%, rgba(255, 255, 255, 0.06));
+}
+.k-liquid--sm {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-size: 12.5px;
+}
+.k-liquid--sm.k-liquid--icon {
+  width: 32px;
+  padding: 0;
+}
+.k-liquid--icon {
+  color: var(--kg-muted);
+}
+.k-liquid--icon:hover {
+  color: var(--kg-fg);
+}
+.k-liquid:focus-visible,
+.k-nav__i:focus-visible,
+.file-tip:focus-visible {
+  outline: 2px solid var(--kg-tint-line);
+  outline-offset: 2px;
+}
+@media (prefers-color-scheme: light) {
+  .k-liquid {
+    color: #1c1e24;
+    background: rgba(255, 255, 255, 0.55);
+    box-shadow: inset 0 0 0 1px rgba(20, 24, 34, 0.07);
+  }
+  .k-liquid:hover {
+    background: rgba(255, 255, 255, 0.72);
+  }
+  .k-liquid--accent {
+    background: color-mix(in srgb, var(--kg-tint) 22%, rgba(255, 255, 255, 0.5));
+  }
+  .k-liquid--accent:hover {
+    background: color-mix(in srgb, var(--kg-tint) 28%, rgba(255, 255, 255, 0.6));
+  }
+  .k-liquid--icon {
+    color: var(--kg-muted);
+  }
+}
+
+/* ── Îlots : la matière de la barre latérale de l'appli ── */
+.island {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--kg-island);
+  box-shadow: var(--kg-island-edge);
+}
+
+/* Le bouton principal de la barre latérale (.k-cta) : teinté, aligné à gauche */
+.k-cta {
+  justify-content: flex-start;
+  width: 100%;
+  padding-inline: 12px 10px;
+  margin-bottom: 4px;
+  text-align: start;
+}
+.k-cta svg {
+  color: var(--kg-tint-ink);
+}
+.k-cta .k-nav__l {
+  flex: 1;
+  min-width: 0;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Une rangée de la barre latérale (.k-nav__i) */
+.k-nav__i {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--kg-muted);
+  font: 500 13px/16px var(--kg-font);
+  text-align: start;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.k-nav__i svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--kg-dim);
+  transition: color 0.12s ease, transform 0.2s ease;
+}
+.k-nav__i:hover {
+  background: var(--kg-hover);
+  color: var(--kg-fg);
+}
+.k-nav__i:hover svg {
+  color: var(--kg-tint-ink);
+}
+.k-nav__l {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-nav__go {
+  width: 14px !important;
+  height: 14px !important;
+}
+.k-nav__i:hover .k-nav__go {
+  transform: translateX(2px);
+}
+html[dir='rtl'] .k-nav__go {
+  transform: scaleX(-1);
+}
+html[dir='rtl'] .k-nav__i:hover .k-nav__go {
+  transform: scaleX(-1) translateX(2px);
+}
+
+/* ── Interrupteurs ── */
+.island--rows {
+  gap: 0;
+  padding: 4px 8px;
+}
+
+.toggle-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 4px;
+  cursor: pointer;
+}
+.toggle-row + .toggle-row {
+  border-top: 1px solid var(--kg-line);
 }
 
 .toggle-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 
 .toggle-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--kg-fg);
 }
 
 .toggle-desc {
-  font-size: 10.5px;
-  line-height: 1.35;
-  color: var(--dim);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--kg-dim);
 }
 
 .toggle-row input {
@@ -194,88 +346,107 @@ body {
   pointer-events: none;
 }
 
+/* L'interrupteur du kit (.ktoggle) : verre teinté quand il est allumé, jamais un aplat */
 .switch-ui {
-  width: 36px;
-  height: 20px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.14);
   position: relative;
-  flex-shrink: 0;
-  transition: background 0.16s ease, border-color 0.16s ease;
+  width: 40px;
+  height: 24px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--kg-switch-off);
+  transition: background 0.2s ease, box-shadow 0.2s ease;
 }
-
 .switch-ui::after {
   content: '';
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
   background: #fff;
-  transition: transform 0.16s ease, background 0.16s ease;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  transition: transform 0.28s cubic-bezier(0.3, 1.4, 0.5, 1);
 }
-
 .toggle-row input:checked + .switch-ui {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--kg-tint) 52%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--kg-tint) 55%, transparent);
 }
-
 .toggle-row input:checked + .switch-ui::after {
   transform: translateX(16px);
-  background: #0b0c10;
 }
-
+.toggle-row input:focus-visible + .switch-ui {
+  outline: 2px solid var(--kg-tint-line);
+  outline-offset: 2px;
+}
 html[dir='rtl'] .switch-ui::after {
   left: auto;
   right: 2px;
 }
-
 html[dir='rtl'] .toggle-row input:checked + .switch-ui::after {
   transform: translateX(-16px);
 }
 
+/* ── Conseil d'accès aux fichiers locaux : une teinte légère et une icône, pas un bandeau plein ── */
 .file-tip {
-  width: 100%;
-  text-align: start;
-  background: rgba(216, 206, 120, 0.08);
-  border: 1px solid rgba(216, 206, 120, 0.28);
-  border-radius: 10px;
-  padding: 8px 10px;
-  color: #ece5a8;
-  font-size: 11px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--kg-tint-soft);
+  box-shadow: inset 0 0 0 1px var(--kg-tint-line);
+  color: var(--kg-fg);
+  font: 500 12px/1.35 var(--kg-font);
+  text-align: start;
   cursor: pointer;
+  transition: background 0.15s ease;
 }
-
 .file-tip:hover {
-  background: rgba(216, 206, 120, 0.14);
+  background: color-mix(in srgb, var(--kg-tint) 20%, transparent);
+}
+.file-tip svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--kg-tint-ink);
 }
 
-.file-tip-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex-shrink: 0;
-}
-
+/* ── Pied ── */
 .popup-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10.5px;
-  color: var(--dim);
-  padding-top: 2px;
+  gap: 8px;
+  padding: 4px 6px 0;
+  font-size: 11.5px;
+  color: var(--kg-dim);
 }
 
-.ver-pill {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  padding: 2px 6px;
+/* Une touche discrète du kit (.k-key) pour la version */
+.k-key {
+  display: inline-grid;
+  place-items: center;
+  height: 20px;
+  padding: 0 6px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--kg-hover);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+  color: var(--kg-muted);
+  font: 500 11px/1 var(--kg-font);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-liquid,
+  .k-nav__i,
+  .k-nav__i svg,
+  .switch-ui,
+  .switch-ui::after,
+  .file-tip {
+    transition: none;
+  }
 }

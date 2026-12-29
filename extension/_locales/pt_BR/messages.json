@@ -1,17 +1,17 @@
 {
   "extName": {
-    "message": "Kaona Files — Leitor, Editor e Assinatura de Documentos"
+    "message": "Kaolu Files — Leitor, Editor e Assinatura de Documentos"
   },
   "extDescription": {
     "message": "Leia, anote, assine, adicione marca d’água, comprima e organize PDFs e EPUBs diretamente no navegador. 100% local."
   },
   "ctxOpenLink": {
-    "message": "Abrir link no Kaona Files"
+    "message": "Abrir link no Kaolu Files"
   },
   "ctxOpenPage": {
-    "message": "Abrir documento no Kaona Files"
+    "message": "Abrir documento no Kaolu Files"
   },
   "ctxOpenStudio": {
-    "message": "Abrir Kaona Files Studio"
+    "message": "Abrir Kaolu Files Studio"
   }
 }

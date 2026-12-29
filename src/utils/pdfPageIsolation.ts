@@ -23,24 +23,27 @@ import {
   PDFName,
   PDFNull,
   PDFObject,
+  PDFObjectCopier,
+  PDFPage,
   PDFPageLeaf,
   PDFRef,
   PDFStream,
   PDFString,
 } from 'pdf-lib';
+import { markLayers, writeLayers } from './pdfLayers.ts';
 
 const PLACEHOLDER_PREFIX = 'KaonaDetachedPageRef:';
 const TYPE = PDFName.of('Type');
 const PARENT = PDFName.of('Parent');
 const ANNOTS = PDFName.of('Annots');
 
-function isPageDict(obj: PDFObject | undefined): boolean {
+export function isPageDict(obj: PDFObject | undefined): boolean {
   if (!obj) return false;
   if (obj instanceof PDFPageLeaf) return true;
   return obj instanceof PDFDict && obj.get(TYPE) === PDFName.of('Page');
 }
 
-function isTreeOrCatalog(obj: PDFObject | undefined): boolean {
+export function isTreeOrCatalog(obj: PDFObject | undefined): boolean {
   if (!(obj instanceof PDFDict)) return false;
   const type = obj.get(TYPE);
   return type === PDFName.of('Pages') || type === PDFName.of('Catalog');
@@ -52,7 +55,7 @@ const ownersCache = new WeakMap<PDFDocument, Map<PDFRef, number>>();
  * Map of every annotation reference to the index of the page whose /Annots lists it. Computed once
  * per document: detaching never edits a page's own /Annots list, so the map stays valid.
  */
-function annotationOwners(doc: PDFDocument): Map<PDFRef, number> {
+export function annotationOwners(doc: PDFDocument): Map<PDFRef, number> {
   const cached = ownersCache.get(doc);
   if (cached) return cached;
   const owners = new Map<PDFRef, number>();
@@ -194,6 +197,48 @@ export function resolvePagePlaceholders(doc: PDFDocument, resolve: (key: string)
   }
 }
 
+/** Images and fonts already written in a destination, by source document: source ref -> copied ref. */
+const copiedOnce = new WeakMap<PDFDocument, WeakMap<PDFDocument, Map<PDFRef, PDFRef>>>();
+
+/**
+ * Objects that hold no page content of their own and can serve every page. A Type3 font is left
+ * out: its glyphs are drawings with their own resources.
+ */
+function isShareable(obj: PDFObject | undefined): boolean {
+  if (obj instanceof PDFStream) return obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image');
+  if (obj instanceof PDFDict && obj.get(TYPE) === PDFName.of('OCG')) return true;
+  return (
+    obj instanceof PDFDict &&
+    obj.get(TYPE) === PDFName.of('Font') &&
+    obj.has(PDFName.of('BaseFont')) &&
+    obj.get(PDFName.of('Subtype')) !== PDFName.of('Type3')
+  );
+}
+
+/**
+ * Like `copyPages` for one page, except that an image or font already copied for another page is
+ * referenced again instead of being written once per page.
+ */
+async function copyPageSharing(dest: PDFDocument, src: PDFDocument, pageIndex: number): Promise<PDFPage> {
+  await src.flush();
+  markLayers(src);
+  if (!copiedOnce.has(dest)) copiedOnce.set(dest, new WeakMap());
+  const bySource = copiedOnce.get(dest)!;
+  if (!bySource.has(src)) bySource.set(src, new Map());
+  const shared = bySource.get(src)!;
+  const copier = PDFObjectCopier.for(src.context, dest.context);
+  // The copier's own table of what it has copied: filling it in advance is what makes it reuse.
+  const { traversedObjects } = copier as unknown as { traversedObjects: Map<PDFObject, PDFObject> };
+  shared.forEach((copy, ref) => traversedObjects.set(ref, copy));
+  const node = copier.copy(src.getPage(pageIndex).node);
+  for (const [from, to] of traversedObjects) {
+    if (from instanceof PDFRef && to instanceof PDFRef && !shared.has(from) && isShareable(src.context.lookup(from))) {
+      shared.set(from, to);
+    }
+  }
+  return PDFPage.of(node, dest.context.register(node), dest);
+}
+
 /**
  * Copies page `pageIndex` of `src` into `dest` (not added) after detaching its references to
  * other pages. Placeholders must be resolved with `resolvePagePlaceholders` once all pages exist.
@@ -205,8 +250,7 @@ export async function copyPageDetached(
   keyFor: PageKeyFor
 ) {
   detachPageReferences(src, pageIndex, keyFor);
-  const [copied] = await dest.copyPages(src, [pageIndex]);
-  return copied;
+  return copyPageSharing(dest, src, pageIndex);
 }
 
 /** Key function for a document whose pages are named by their index in its page tree. */
@@ -221,7 +265,7 @@ export function pageIndexKeyFor(doc: PDFDocument, prefix = ''): PageKeyFor {
 
 /** Number of page dictionaries stored in the file that are not reachable from its page tree. */
 export async function countDetachedPageObjects(bytes: Uint8Array): Promise<number> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false });
   const inTree = new Set<PDFRef>(doc.getPages().map((p) => p.ref));
   let detached = 0;
   for (const [ref, obj] of doc.context.enumerateIndirectObjects()) {
@@ -255,6 +299,7 @@ export async function assembleRedactedPdf(
       throw new Error('Caviardage : une page caviardée n’a pas été produite.');
     }
   }
+  writeLayers(out);
   resolvePagePlaceholders(out, (key) => {
     const index = Number(key);
     return Number.isInteger(index) && index >= 0 && index < out.getPageCount() ? out.getPage(index).ref : null;

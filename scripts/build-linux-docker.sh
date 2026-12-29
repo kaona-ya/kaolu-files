@@ -5,7 +5,14 @@
 # Works on a copy of the sources (no node_modules / android / ios / release), in the
 # node:22-bookworm image; the packages land in release/. The update signatures (.sig) are made
 # on the host afterwards, so the private key never enters the container.
+# Package metadata comes from the environment (nothing personal is kept in the repository):
+#   KAONA_MAINTAINER  required, name and address of the package maintainer
+#   KAONA_HOMEPAGE    optional, home page written in the .deb
 set -euo pipefail
+
+: "${KAONA_MAINTAINER:?KAONA_MAINTAINER is required: name and address of the package maintainer.}"
+export KAONA_MAINTAINER
+export KAONA_HOMEPAGE="${KAONA_HOMEPAGE:-}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/release/linux-docker-out"
@@ -14,7 +21,7 @@ rm -f "$OUT"/*.AppImage "$OUT"/*.deb
 # Docker on Windows needs a Windows path for the volumes (Git Bash: pwd -W).
 host_path() { (cd "$1" && (pwd -W 2>/dev/null || pwd)); }
 
-MSYS_NO_PATHCONV=1 docker run --rm --name "kaona-files-linux-build-$$" \
+MSYS_NO_PATHCONV=1 docker run --rm -e KAONA_MAINTAINER -e KAONA_HOMEPAGE --name "kaona-files-linux-build-$$" \
   -v "$(host_path "$ROOT"):/src:ro" -v "$(host_path "$OUT"):/out" node:22-bookworm bash -c '
 set -e
 mkdir /work && cd /src
@@ -22,7 +29,9 @@ tar --exclude=./node_modules --exclude=./release --exclude=./android --exclude=.
 cd /work
 npm ci --no-audit --no-fund >/dev/null 2>&1
 npm run build:desktop >/dev/null
-npx electron-builder --linux AppImage deb --x64 --publish never
+EB_ARGS=("-c.linux.maintainer=$KAONA_MAINTAINER")
+[ -z "${KAONA_HOMEPAGE:-}" ] || EB_ARGS+=("-c.extraMetadata.homepage=$KAONA_HOMEPAGE")
+npx electron-builder --linux AppImage deb --x64 --publish never "${EB_ARGS[@]}"
 cp release/*.AppImage release/*.deb /out/
 '
 mv -f "$OUT"/*.AppImage "$OUT"/*.deb "$ROOT/release/"

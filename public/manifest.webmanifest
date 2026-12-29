@@ -1,6 +1,6 @@
 {
-  "name": "Kaona Files",
-  "short_name": "Kaona Files",
+  "name": "Kaolu Files",
+  "short_name": "Kaolu Files",
   "description": "Lecteur EPUB/PDF, Signature PAdES, Filigrane Anti-Usurpation, OCR & Tri Comptable 100% hors-ligne",
   "start_url": "/",
   "display": "standalone",

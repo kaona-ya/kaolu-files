@@ -1,3 +1,4 @@
+import { BRAND_SLUG } from '../config/brand.ts';
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { PDFDocument, PDFOperator, PDFOperatorNames, PDFNumber, popGraphicsState, pushGraphicsState, StandardFonts } from 'pdf-lib';
 import { getPdfjsProxy, clearPdfjsCache } from './pdfEngine';
@@ -8,6 +9,9 @@ import {
   throwIfAborted,
   videoBitrateForTarget,
 } from './targetSize';
+import { loadWritablePdf } from './pdfProtection';
+import { isRedactedFile, withRedactedMark } from './redactedMark';
+import { tx } from '../i18n/phrases.ts';
 
 export type MediaKind = 'image' | 'video' | 'pdf' | 'audio';
 export type VideoCompressionPreset = 'compact' | 'balanced' | 'high';
@@ -25,7 +29,7 @@ export interface MediaCompressorSettings {
   pdfPreset: PdfCompressionPreset;
   /** AAC bitrate on iPhone and Android: 64, 128 or 192 kbit/s (stereo) */
   audioPreset: AudioCompressionPreset;
-  /** Largest output wanted, in MB (0 = off). Used by the browser and desktop paths. */
+  /** Largest output wanted, in MB (0 = off). Browser and desktop paths, and the iPhone's compressor. */
   targetMaxMb: number;
 }
 
@@ -103,6 +107,8 @@ interface KaonaMediaCompressorNativePlugin {
     imageFormat?: 'jpeg' | 'heic' | 'webp';
     stripExif?: boolean;
     audioPreset?: AudioCompressionPreset;
+    /** iPhone only: the encoders aim under this many bytes. */
+    targetBytes?: number;
   }): Promise<{
     outputPath: string;
     outputFileName: string;
@@ -132,6 +138,15 @@ interface KaonaMediaCompressorNativePlugin {
     compressedBytes: number;
     hadLocation: boolean;
   }>;
+  estimateMedia(options: {
+    localPath: string;
+    kind: MediaKind;
+    videoPreset?: VideoCompressionPreset;
+    preferHevc?: boolean;
+    imageQuality?: number;
+    imageMaxDimension?: number;
+    imageFormat?: 'jpeg' | 'heic' | 'webp';
+  }): Promise<{ bytes: number }>;
   addListener(
     eventName: 'compressionProgress',
     listenerFunc: (data: { id: string; progress: number }) => void
@@ -254,6 +269,32 @@ export async function readCompressedQueueItemBytes(
   return null;
 }
 
+/**
+ * Size the current settings would give, measured by the native compressor (a photo encoded in
+ * memory, a video's export preset). 0 when there is no native file or no figure.
+ */
+export async function estimateNativeMediaBytes(
+  item: MediaQueueItem,
+  settings: MediaCompressorSettings
+): Promise<number> {
+  if (!hasNativeIosMediaCompressor() || nativeMediaPlatform() !== 'ios' || !item.nativeLocalPath) return 0;
+  if (item.kind !== 'image' && item.kind !== 'video') return 0;
+  try {
+    const res = await KaonaMediaCompressorNative.estimateMedia({
+      localPath: item.nativeLocalPath,
+      kind: item.kind,
+      videoPreset: settings.videoPreset,
+      preferHevc: settings.preferHevc,
+      imageQuality: settings.imageQuality,
+      imageMaxDimension: settings.imageMaxDimension,
+      imageFormat: settings.imageFormat === 'heic' ? 'heic' : 'jpeg',
+    });
+    return Number.isFinite(res?.bytes) && res.bytes > 0 ? Math.round(res.bytes) : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function compressMediaQueueItem(
   item: MediaQueueItem,
   settings: MediaCompressorSettings,
@@ -271,6 +312,8 @@ export async function compressMediaQueueItem(
         : platform === 'android' && settings.imageFormat === 'webp'
           ? 'webp'
           : 'jpeg';
+    // The iPhone's compressor aims at a size; Android's keeps its presets
+    const targetBytes = platform === 'ios' ? targetMbToBytes(settings.targetMaxMb) : 0;
     const res = await KaonaMediaCompressorNative.compressMedia({
       id: item.id,
       localPath: item.nativeLocalPath,
@@ -282,6 +325,7 @@ export async function compressMediaQueueItem(
       imageFormat: nativeFormat,
       stripExif: settings.stripExif,
       audioPreset: settings.audioPreset,
+      ...(targetBytes > 0 ? { targetBytes } : {}),
     });
     return {
       status: 'done',
@@ -293,6 +337,7 @@ export async function compressMediaQueueItem(
       outputMimeType: res.mimeType,
       nativeOutputPath: res.outputPath,
       thumbnailDataUrl: res.thumbnailDataUrl || item.thumbnailDataUrl,
+      ...(targetBytes > 0 ? { targetBytes, targetReached: res.compressedBytes <= targetBytes } : {}),
     };
   }
 
@@ -584,7 +629,7 @@ async function compressImageInBrowser(
       ...(targetBytes > 0 ? { targetBytes, targetReached } : {}),
       compressedWidth: outW,
       compressedHeight: outH,
-      outputFileName: `${baseName}_kaona.${ext}`,
+      outputFileName: `${baseName}_${BRAND_SLUG}.${ext}`,
       outputMimeType: mimeType,
       outputBlob: blob,
       outputPreviewUrl,
@@ -611,7 +656,7 @@ function compressVideoInBrowser(
     if (typeof MediaRecorder === 'undefined') {
       reject(
         new Error(
-          'La compression vidéo dans ce navigateur nécessite l’application iOS/Desktop native.'
+          tx`Ce navigateur ne peut pas compresser de vidéo. Utilisez l’application {appName}.`
         )
       );
       return;
@@ -681,7 +726,7 @@ function compressVideoInBrowser(
       if (!ctx || typeof canvas.captureStream !== 'function') {
         detach();
         URL.revokeObjectURL(objUrl);
-        reject(new Error('Capture vidéo non supportée par ce moteur Web.'));
+        reject(new Error(tx`Ce navigateur ne peut pas enregistrer de vidéo.`));
         return;
       }
 
@@ -713,7 +758,7 @@ function compressVideoInBrowser(
       } catch {
         detach();
         URL.revokeObjectURL(objUrl);
-        reject(new Error('Impossible d’initialiser l’encodeur vidéo dans ce navigateur.'));
+        reject(new Error(tx`Impossible d’initialiser l’encodeur vidéo dans ce navigateur.`));
         return;
       }
 
@@ -750,7 +795,7 @@ function compressVideoInBrowser(
           compressedWidth: tw,
           compressedHeight: th,
           ...(targetBytes > 0 ? { targetBytes, targetReached: blob.size <= targetBytes } : {}),
-          outputFileName: `${baseName}_kaona.${ext}`,
+          outputFileName: `${baseName}_${BRAND_SLUG}.${ext}`,
           outputMimeType: chosenMime,
           outputBlob: blob,
           outputPreviewUrl: URL.createObjectURL(blob),
@@ -782,7 +827,7 @@ function compressVideoInBrowser(
       if (aborted) return;
       detach();
       URL.revokeObjectURL(objUrl);
-      reject(new Error('Format vidéo non décodable sur cette plateforme.'));
+      reject(new Error(tx`Ce format vidéo ne peut pas être lu sur cet appareil.`));
     };
 
     video.src = objUrl;
@@ -915,7 +960,8 @@ async function compressPdfInBrowser(
   const baseName = file.name.replace(/\.[^.]+$/, '') || 'document';
   const targetBytes = targetMbToBytes(settings.targetMaxMb);
 
-  const finish = (outBytes: Uint8Array, extra: Partial<MediaQueueItem> = {}): Partial<MediaQueueItem> => {
+  const finish = async (compressed: Uint8Array, extra: Partial<MediaQueueItem> = {}): Promise<Partial<MediaQueueItem>> => {
+    const outBytes = (await isRedactedFile(inputBytes)) ? await withRedactedMark(compressed) : compressed;
     const blob = new Blob([new Uint8Array(outBytes)], { type: 'application/pdf' });
     onProgress?.(100);
     return {
@@ -939,7 +985,7 @@ async function compressPdfInBrowser(
     // A target first tries the lossless pass: if the document already fits, nothing is rasterized.
     if (preset === 'lossless' || targetBytes > 0) {
       onProgress?.(25);
-      const doc = await PDFDocument.load(inputBytes, { ignoreEncryption: true });
+      const doc = await loadWritablePdf(inputBytes);
       throwIfAborted(signal);
       onProgress?.(45);
       const lossless = await doc.save({ useObjectStreams: true });

@@ -8,9 +8,10 @@
 // listens only while "Be visible", a pairing window or a share link is open (private addresses,
 // random port), and the mDNS announcement stops by itself (10 minutes, or the share's end).
 //
-// Share links: the service's link (KAONA_SHARE_URL in services.cjs) plus a fragment that lets a Kaona app on the
-// same network fetch the file directly. Opening a pasted link asks first, before any connection.
+// Share links work on the local network only (lan-links.cjs), while this app stays open. Opening a
+// pasted link asks first, before any connection.
 
+const { appName: APP_NAME } = require('./brand.json');
 const fs = require('fs');
 const path = require('path');
 const { LanNode } = require('./lan/node.cjs');
@@ -21,36 +22,27 @@ const { displaySafe } = require('./lan/paths.cjs');
 const mdns = require('./lan/mdns.cjs');
 const lanInterfaces = require('./lan/interfaces.cjs');
 const shareLink = require('./lan/share-link.cjs');
-const { createR2Transport } = require('./share/share-client.cjs');
-const { makeShareLink, linkAddresses, fetchFromService } = require('./share/lan-transport.cjs');
-const { loadServices } = require('./services.cjs');
-
-/** The share service's origin (KAONA_SHARE_URL, see services.cjs): https only, or a local test server. */
-function shareOrigin(value = loadServices().shareUrl) {
-  try {
-    const u = new URL(String(value || '').trim());
-    if (u.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(u.hostname)) return '';
-    if (u.username || u.password) return '';
-    return u.origin;
-  } catch {
-    return '';
-  }
-}
+const { nativeString, countedString, nativeLocale } = require('./native-strings.cjs');
+const { makeLocalLink, readLink, linkAddresses } = require('./lan-links.cjs');
 
 const PLATFORM = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform] || 'unknown';
-const PLATFORM_LABEL = { windows: 'PC Windows', macos: 'Mac', linux: 'PC Linux', ios: 'iPhone / iPad', android: 'Android', unknown: 'Appareil' };
+/** Noms de plateformes : ceux à traduire portent une clé de native-strings.cjs. */
+const PLATFORM_NAME = { macos: 'Mac', ios: 'iPhone / iPad', android: 'Android' };
+const PLATFORM_KEY = { windows: 'devicePc', linux: 'deviceLinux' };
 const VISIBLE_MS = 10 * 60 * 1000;
 
-function formatBytes(n) {
-  if (n < 1024) return `${n} o`;
-  const units = ['Ko', 'Mo', 'Go', 'To'];
+function formatBytes(n, locale) {
+  const french = locale === 'fr';
+  if (n < 1024) return `${n} ${french ? 'o' : 'B'}`;
+  const units = french ? ['Ko', 'Mo', 'Go', 'To'] : ['KB', 'MB', 'GB', 'TB'];
   let v = n;
   let i = -1;
   do {
     v /= 1024;
     i += 1;
   } while (v >= 1024 && i < units.length - 1);
-  return `${v.toFixed(v < 10 ? 1 : 0).replace('.', ',')} ${units[i]}`;
+  const digits = v < 10 ? 1 : 0;
+  return `${new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }).format(v)} ${units[i]}`;
 }
 
 const groupCode = (code) => code.replace(/(\d{3})(?=\d)/g, '$1 ');
@@ -59,12 +51,16 @@ const groupCode = (code) => code.replace(/(\d{3})(?=\d)/g, '$1 ');
  * deps: { app, ipcMain, dialog, shell, safeStorage, clipboard?, getMainWindow, isProtected(dir) }
  * Returns { shutdown() } for before-quit.
  */
-function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getMainWindow, isProtected }) {
+function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getMainWindow, isProtected, getLocale = () => 'fr' }) {
+  // La langue de la fenêtre, lue à chaque boîte.
+  const locale = () => nativeLocale(getLocale());
+  const say = (key, vars) => nativeString(locale(), key, vars);
+  const platformName = (platform, fallback) =>
+    PLATFORM_NAME[platform] || (PLATFORM_KEY[platform] ? say(PLATFORM_KEY[platform]) : say(fallback));
   let node = null;
   let shareAdvertiser = null;
   let shareAdvertisedTags = '';
   let shareTimer = null;
-  let r2 = null;
   let copiedPairUri = null;
   let pairUri = null; // the link of the open QR pairing window
   let nodePromise = null;
@@ -122,7 +118,7 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
           peers,
           // no host name on the wire: whoever connects during a pairing window would learn it,
           // and the peer never uses it anyway (the nickname is chosen locally)
-          deviceName: 'Kaona Files',
+          deviceName: APP_NAME,
           platform: PLATFORM,
           hooks: { confirmPairing, consentOffer, isProtected },
         });
@@ -157,38 +153,37 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
   // ---- human decisions (native dialogs) --------------------------------------------------------
   async function confirmPairing(req) {
     // the platform is what the peer claims, shown for context only: the code is the check
-    const named = `Type annoncé : ${PLATFORM_LABEL[req.platform] || 'appareil inconnu'}.\n`;
+    const named = `${say('announcedType', { type: platformName(req.platform, 'unknownDevice') })}\n`;
     const how =
-      req.mode === 'code'
-        ? 'Comparez ce code avec celui affiché sur l’autre appareil. N’appairez que s’ils sont identiques, et confirmez aussi sur l’autre appareil.'
-        : 'Vérifiez que l’autre appareil affiche le même code.';
+      say(req.mode === 'code' ? 'compareCode' : 'sameCode');
     const r = await box({
       type: 'question',
-      buttons: ['Refuser', 'Appairer'],
+      buttons: [say('refuse'), say('pair')],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
-      title: 'Kaona Files',
-      message: `Appairer l’appareil ${req.peerShortId} ?`,
-      detail: `${named}\nCode : ${groupCode(req.code)}\n\n${how}\n\nUn appareil appairé pourra vous proposer des fichiers ; chaque envoi vous sera demandé.`,
+      title: APP_NAME,
+      message: say('pairQuestion', { id: req.peerShortId }),
+      detail: `${named}\n${say('code', { code: groupCode(req.code) })}\n\n${how}\n\n${say('pairedNote')}`,
     });
     if (r.response !== 1) return { accept: false };
     // LAN: the name shown later is chosen here, never the one the peer sent
-    return { accept: true, nickname: `${PLATFORM_LABEL[req.platform] || 'Appareil'} ${req.peerShortId}` };
+    return { accept: true, nickname: `${platformName(req.platform, 'device')} ${req.peerShortId}` };
   }
 
   async function consentOffer(s) {
-    const what = [s.files ? `${s.files} fichier${s.files > 1 ? 's' : ''}` : null, s.dirs ? `${s.dirs} dossier${s.dirs > 1 ? 's' : ''}` : null].filter(Boolean).join(' et ');
-    const more = s.count > s.names.length ? `\n… et ${s.count - s.names.length} autre(s)` : '';
+    const parts = [s.files ? countedString(locale(), 'files', s.files) : null, s.dirs ? countedString(locale(), 'folders', s.dirs) : null].filter(Boolean);
+    const what = parts.length > 1 ? say('and', { a: parts[0], b: parts[1] }) : parts[0] || '';
+    const more = s.count > s.names.length ? `\n${say('more', { count: s.count - s.names.length })}` : '';
     const r = await box({
       type: 'question',
-      buttons: ['Refuser', 'Choisir le dossier et accepter'],
+      buttons: [say('refuse'), say('chooseAccept')],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
-      title: 'Kaona Files',
-      message: `« ${s.peer.nickname} » veut vous envoyer ${what} (${formatBytes(s.totalBytes)}).`,
-      detail: `${s.names.join('\n')}${more}\n\nAppareil : ${s.peer.shortId}\nRien n’est écrit tant que vous n’acceptez pas. Aucun fichier existant ne sera remplacé.`,
+      title: APP_NAME,
+      message: say('offer', { name: s.peer.nickname, what, size: formatBytes(s.totalBytes, locale()) }),
+      detail: `${s.names.join('\n')}${more}\n\n${say('offerNote', { id: s.peer.shortId })}`,
     });
     if (r.response !== 1) return { accept: false };
     const w = front();
@@ -197,10 +192,10 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
     return { accept: true, destDir: pick.filePaths[0] };
   }
   const pickOpts = () => ({
-    title: 'Dossier de réception',
+    title: say('receiveFolder'),
     defaultPath: app.getPath('downloads'),
     properties: ['openDirectory', 'createDirectory'],
-    buttonLabel: 'Recevoir ici',
+    buttonLabel: say('receiveHere'),
   });
 
   // ---- visibility (listening + mDNS) -----------------------------------------------------------
@@ -243,48 +238,6 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
   }
 
   // ---- share links: the sender ---------------------------------------------------------------
-  /** The service transport, its installation token sealed like the identity (memory only without a keystore). */
-  function getR2() {
-    if (r2) return r2;
-    const dir = path.join(app.getPath('userData'), 'kaona-lan');
-    const tokenPath = path.join(dir, 'share-install.json');
-    let memoryToken = null;
-    r2 = createR2Transport({
-      origin: () => shareOrigin(),
-      fetch: (...args) => fetch(...args),
-      fs,
-      statePath: path.join(dir, 'share-uploads.json'),
-      loadToken: async () => {
-        const store = await secretStore();
-        if (!store.available) return memoryToken;
-        try {
-          const raw = JSON.parse(fs.readFileSync(tokenPath, 'utf8'));
-          return await store.unprotect(Buffer.from(String(raw.token), 'base64'));
-        } catch {
-          return null;
-        }
-      },
-      saveToken: async (token) => {
-        const store = await secretStore();
-        if (!store.available) {
-          memoryToken = token;
-          return;
-        }
-        if (!token) {
-          fs.rmSync(tokenPath, { force: true });
-          return;
-        }
-        fs.mkdirSync(dir, { recursive: true });
-        const sealed = Buffer.from(await store.protect(token)).toString('base64');
-        fs.writeFileSync(`${tokenPath}.tmp`, JSON.stringify({ token: sealed }));
-        fs.renameSync(`${tokenPath}.tmp`, tokenPath);
-      },
-      // large files go in parts only with an administrator grant, which Kaona Files does not ask
-      adminGrant: async () => null,
-    });
-    return r2;
-  }
-
   function stopShareAdvert() {
     if (shareAdvertiser) shareAdvertiser.stop('share-ended');
     shareAdvertiser = null;
@@ -327,13 +280,13 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
   async function confirmLinkFile({ name, size }) {
     const r = await box({
       type: 'question',
-      buttons: ['Refuser', 'Choisir le dossier…'],
+      buttons: [say('refuse'), say('chooseFolder')],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
-      title: 'Kaona Files',
-      message: `Recevoir « ${displaySafe(name, 120)} » (${formatBytes(size)}) ?`,
-      detail: 'Ce fichier vient d’un lien de partage. Il sera marqué comme venu d’Internet. N’ouvrez que des fichiers de personnes que vous connaissez.',
+      title: APP_NAME,
+      message: say('linkQuestion', { name: displaySafe(name, 120), size: formatBytes(size, locale()) }),
+      detail: say('linkNote'),
     });
     if (r.response !== 1) return { accept: false };
     const w = front();
@@ -362,7 +315,6 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
       listening: info.listening.map((a) => `${a.host}:${a.port}`),
       visibleUntil,
       pairing: info.pairing,
-      shareOn: Boolean(shareOrigin()),
       shares: n.listShares().map((sh) => ({ key: sh.key, name: displaySafe(sh.name, 120), size: sh.size, expiresAt: sh.expiresAt, remaining: sh.remaining, single: sh.single, fetched: sh.fetches.length })),
       peers: n.peers.list().map((p) => ({
         id: p.id,
@@ -437,9 +389,9 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
     if (!peer) return { ok: false, error: 'not-paired' };
     const w = front();
     const opts = {
-      title: `Envoyer à ${peer.nickname}`,
+      title: say('sendTo', { name: peer.nickname }),
       properties: kind === 'folder' ? ['openDirectory'] : ['openFile', 'multiSelections'],
-      buttonLabel: 'Envoyer',
+      buttonLabel: say('send'),
     };
     const pick = await (w ? dialog.showOpenDialog(w, opts) : dialog.showOpenDialog(opts));
     if (pick.canceled || !pick.filePaths || !pick.filePaths.length) return { ok: false, error: 'canceled' };
@@ -482,30 +434,21 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
     return { ok: true };
   });
 
-  handle('kaona:lan-share-create', async ({ localOnly, single, withAddress }) => {
-    const origin = shareOrigin();
-    if (!origin) return { ok: false, error: 'share_off' };
+  handle('kaona:lan-share-create', async ({ single, withAddress }) => {
     const w = front();
-    const opts = { title: 'Partager un fichier par lien', properties: ['openFile'], buttonLabel: 'Créer le lien' };
+    const opts = { title: say('shareTitle'), properties: ['openFile'], buttonLabel: say('createLink') };
     const pick = await (w ? dialog.showOpenDialog(w, opts) : dialog.showOpenDialog(opts));
     if (pick.canceled || !pick.filePaths || !pick.filePaths[0]) return { ok: false, error: 'canceled' };
     const n = await ensureListening();
-    const res = await makeShareLink(
-      { path: pick.filePaths[0] },
-      {
-        node: n,
-        r2: getR2(),
-        origin,
-        localOnly: localOnly === true,
-        single: single === true,
-        // only when the person asks: for networks where discovery is blocked
-        addresses: withAddress === true ? n.addresses : [],
-        onProgress: ({ sent, total }) => emit({ kind: 'send-progress', doneBytes: sent, totalBytes: total }),
-      }
-    );
+    const res = await makeLocalLink(pick.filePaths[0], {
+      node: n,
+      single: single === true,
+      // only when the person asks: for networks where discovery is blocked
+      addresses: withAddress === true ? n.addresses : [],
+    });
     refreshShares();
     if (!res.ok) return { ok: false, error: res.error };
-    return { ok: true, url: res.url, localOnly: res.localOnly, expiresIn: res.expiresIn || null, r2Error: res.r2Error || null, directExpiresAt: res.direct.expiresAt };
+    return { ok: true, url: res.url, directExpiresAt: res.direct.expiresAt };
   });
 
   handle('kaona:lan-share-close', async ({ key }) => {
@@ -516,61 +459,49 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
   });
 
   handle('kaona:lan-link-receive', async ({ url }) => {
-    const origin = shareOrigin();
-    if (!origin) return { ok: false, error: 'share_off' };
-    const parsed = shareLink.parseShareLink(String(url || ''), { origin });
-    if (!parsed) return { ok: false, error: 'bad-link' };
+    const { link: parsed, error } = readLink(url);
+    if (!parsed) return { ok: false, error };
     // the link comes from someone else: nothing is looked up on the network before a yes
     const ask = await box({
       type: 'question',
-      buttons: ['Annuler', 'Récupérer'],
+      buttons: [say('cancel'), say('fetch')],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
-      title: 'Kaona Files',
-      message: 'Récupérer le fichier de ce lien ?',
+      title: APP_NAME,
+      message: say('fetchQuestion'),
       detail:
-        'Kaona Files cherche d’abord, sur ce réseau local, l’appareil qui a créé le lien. S’il n’y est pas, le fichier est téléchargé depuis le service de partage. Qui a le lien a le fichier : n’ouvrez que des liens de personnes que vous connaissez.',
+        say('fetchNote'),
     });
     if (ask.response !== 1) return { ok: false, error: 'canceled' };
 
-    // one question, whichever path asks first: a slow answer is not asked again by the other
-    let pending = null;
-    const confirm = (req) => {
-      if (!pending) pending = confirmLinkFile(req);
-      return pending;
-    };
-    const done = (file) => {
-      receivedDirs.add(path.dirname(file));
-      emit({ kind: 'received', files: 1, destDir: path.dirname(file), error: null, accepted: true });
-      return { ok: true, via: 'lan', destDir: path.dirname(file) };
-    };
-
     const listen = lanInterfaces.listListenAddresses();
     const locals = listen.map((t) => ({ ip: t.ip, netmask: t.netmask }));
-    if (locals.length) {
-      const where = await linkAddresses(parsed, { locals, browse: ({ tag }) => mdns.browse({ ips: locals.map((l) => l.ip), ms: 2500, tag }) });
-      if (where.length) {
-        const n = await getNode();
-        try {
-          const got = await n.fetchShare(parsed, where, {
-            locals,
-            confirm,
-            onProgress: (p) => emit({ kind: 'receive-progress', doneBytes: p.doneBytes, totalBytes: p.totalBytes }),
-          });
-          return done(got.file);
-        } catch (err) {
-          const code = err && err.code;
-          // a file that is not the one named, or of a refused type: never fetched again elsewhere
-          if (code === 'link-hash-mismatch' || code === 'type-refused') return { ok: false, error: code };
-          if (pending && (await pending).accept !== true) return { ok: false, error: 'canceled' };
-        }
-      }
+    if (!locals.length) return { ok: false, error: 'no-lan' };
+    const where = await linkAddresses(parsed, { locals, browse: ({ tag }) => mdns.browse({ ips: locals.map((l) => l.ip), ms: 2500, tag }) });
+    if (!where.length) return { ok: false, error: 'not_found' };
+    const n = await getNode();
+    let answer = null;
+    const confirm = async (req) => {
+      answer = await confirmLinkFile(req);
+      return answer;
+    };
+    try {
+      const got = await n.fetchShare(parsed, where, {
+        locals,
+        confirm,
+        onProgress: (p) => emit({ kind: 'receive-progress', doneBytes: p.doneBytes, totalBytes: p.totalBytes }),
+      });
+      const destDir = path.dirname(got.file);
+      receivedDirs.add(destDir);
+      emit({ kind: 'received', files: 1, destDir, error: null, accepted: true });
+      return { ok: true, destDir };
+    } catch (err) {
+      const code = err && err.code;
+      if (code === 'link-hash-mismatch' || code === 'type-refused') return { ok: false, error: code };
+      if (answer && answer.accept !== true) return { ok: false, error: 'canceled' };
+      return { ok: false, error: answer ? 'interrupted' : 'not_found' };
     }
-    const res = await fetchFromService(parsed, { fetch: (...a) => fetch(...a), confirm, isProtected });
-    if (!res.ok) return { ok: false, error: res.error === 'declined' ? 'canceled' : res.error };
-    const out = done(res.file);
-    return { ...out, via: 'r2' };
   });
 
   handle('kaona:lan-rename', async ({ peerId, nickname }) => {
@@ -586,13 +517,13 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
     if (!peer) return { ok: false, error: 'not-found' };
     const r = await box({
       type: 'warning',
-      buttons: ['Annuler', 'Révoquer'],
+      buttons: [say('cancel'), say('revoke')],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
-      title: 'Kaona Files',
-      message: `Révoquer « ${peer.nickname} » ?`,
-      detail: 'Les connexions en cours avec cet appareil sont coupées. Il faudra l’appairer de nouveau pour échanger des fichiers.',
+      title: APP_NAME,
+      message: say('revokeQuestion', { name: peer.nickname }),
+      detail: say('revokeNote'),
     });
     if (r.response !== 1) return status();
     n.revoke(peer.id);
@@ -614,13 +545,13 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
     if (isProtected(dir)) return { ok: false, error: 'protected' };
     const r = await box({
       type: 'warning',
-      buttons: ['Annuler', 'Accepter automatiquement'],
+      buttons: [say('cancel'), say('autoAccept')],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
-      title: 'Kaona Files',
-      message: `Accepter sans demander les envois de « ${peer.nickname} » ?`,
-      detail: `Ils seront enregistrés dans :\n${dir}\n\nAucun fichier existant n’est remplacé. Vous pouvez désactiver ce réglage à tout moment.`,
+      title: APP_NAME,
+      message: say('autoQuestion', { name: peer.nickname }),
+      detail: say('autoNote', { dir }),
     });
     if (r.response === 1) n.peers.update(peer.id, { autoAccept: { enabled: true, dir } });
     return status();
@@ -647,4 +578,4 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
   };
 }
 
-module.exports = { registerLan, formatBytes, shareOrigin };
+module.exports = { registerLan, formatBytes };

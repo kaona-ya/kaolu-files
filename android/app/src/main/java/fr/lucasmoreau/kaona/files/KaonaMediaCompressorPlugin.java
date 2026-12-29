@@ -1021,13 +1021,13 @@ public class KaonaMediaCompressorPlugin extends Plugin {
             String relative;
             if ("video".equals(kind)) {
                 collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                relative = "Movies/Kaona Files";
+                relative = "Movies/Kaolu Files";
             } else if ("audio".equals(kind)) {
                 collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                relative = "Music/Kaona Files";
+                relative = "Music/Kaolu Files";
             } else {
                 collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                relative = "Pictures/Kaona Files";
+                relative = "Pictures/Kaolu Files";
             }
             String displayName = stripInputPrefix(f.getName().replaceFirst("^[0-9a-f]{8}_", ""));
             ContentValues values = new ContentValues();

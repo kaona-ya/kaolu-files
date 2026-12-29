@@ -1,3 +1,4 @@
+import { APP_NAME } from '../config/brand.ts';
 import React, { useEffect, useState } from 'react';
 import {
   Sparkles,
@@ -16,7 +17,7 @@ import {
   X,
   ScanText,
 } from 'lucide-react';
-import type { LoadedSourceDoc, PageDescriptor } from '../types/pdf';
+import type { LoadedSourceDoc, PageAnnotation, PageDescriptor } from '../types/pdf';
 import {
   detectLocalLlmRuntime,
   pickPreferredLocalLlmModel,
@@ -28,12 +29,16 @@ import {
 } from '../utils/pdfLocalAuditEngine';
 import { useI18n } from '../i18n/I18nContext';
 import { KaonaSelect } from './KaonaSelect';
+import { redactionSafeWorkspace } from '../utils/redactionSafeWorkspace';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 interface LocalAiAuditModalProps {
   isOpen: boolean;
   onClose: () => void;
   sourceDocs: LoadedSourceDoc[];
   pages: PageDescriptor[];
+  annotations: PageAnnotation[];
   onJumpToPage: (pageIndex: number) => void;
   onHighlightFindingOnPdf: (finding: LocalAuditFinding) => void;
   onApplyFindingFixOnPdf: (finding: LocalAuditFinding) => void;
@@ -45,6 +50,7 @@ export const LocalAiAuditModal: React.FC<LocalAiAuditModalProps> = ({
   onClose,
   sourceDocs,
   pages,
+  annotations,
   onJumpToPage,
   onHighlightFindingOnPdf,
   onApplyFindingFixOnPdf,
@@ -72,9 +78,11 @@ export const LocalAiAuditModal: React.FC<LocalAiAuditModalProps> = ({
     if (pages.length === 0) return;
     setIsScanning(true);
     try {
+      const view = await redactionSafeWorkspace({ sourceDocs, pages, annotations });
       const res = await runLocalDocumentAudit({
-        sourceDocs,
-        pages,
+        sourceDocs: view.sourceDocs,
+        pages: view.pages,
+        annotations: view.annotations,
         locale: language,
       });
       setReport(res);
@@ -124,7 +132,7 @@ export const LocalAiAuditModal: React.FC<LocalAiAuditModalProps> = ({
       });
       setLlmResponse(answer);
     } catch (err) {
-      setLlmError(err instanceof Error ? err.message : 'Erreur LLM local');
+      setLlmError(err instanceof Error ? err.message : tx`Erreur du modèle local`);
     } finally {
       setIsLlmThinking(false);
     }
@@ -137,7 +145,7 @@ export const LocalAiAuditModal: React.FC<LocalAiAuditModalProps> = ({
   const clauseCount = report?.findings.filter((f) => f.severity === 'clause').length || 0;
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} unsaved={isLlmThinking}
       className="fixed inset-0 z-[125] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 animate-fade-in"
       onClick={onClose}
     >
@@ -167,40 +175,11 @@ export const LocalAiAuditModal: React.FC<LocalAiAuditModalProps> = ({
               <Sparkles className="w-4 h-4" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold tracking-tight">
-                  {isFr
-                    ? 'Audit IA Local — Synthèse, Fact-Check & Suggestions'
-                    : 'Local AI Audit — Summary, Fact-Check & Suggestions'}
-                </h2>
-                {report && (
-                  <span
-                    className="rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold border tabular-nums"
-                    style={{
-                      background:
-                        report.healthScore >= 85
-                          ? 'rgba(16,185,129,0.13)'
-                          : report.healthScore >= 65
-                          ? 'rgba(245,158,11,0.14)'
-                          : 'rgba(239,68,68,0.14)',
-                      borderColor:
-                        report.healthScore >= 85
-                          ? 'rgba(16,185,129,0.35)'
-                          : report.healthScore >= 65
-                          ? 'rgba(245,158,11,0.35)'
-                          : 'rgba(239,68,68,0.35)',
-                      color:
-                        report.healthScore >= 85
-                          ? '#6ee7b7'
-                          : report.healthScore >= 65
-                          ? '#fcd34d'
-                          : '#fca5a5',
-                    }}
-                  >
-                    {isFr ? 'Indice fiabilité' : 'Health'}: {report.healthScore}/100
-                  </span>
-                )}
-              </div>
+              <h2 className="text-sm font-semibold tracking-tight">
+                {isFr
+                  ? 'Vérifications du document'
+                  : 'Document checks'}
+              </h2>
               <p className="text-[11px]" style={{ color: 'var(--k-fg-muted)' }}>
                 {isFr
                   ? 'Vérification 100 % locale des calculs (HT/TVA/TTC), dates/jours du calendrier, SIRET/IBAN, oublis et clauses sensibles.'
@@ -220,7 +199,7 @@ export const LocalAiAuditModal: React.FC<LocalAiAuditModalProps> = ({
               <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
               {isFr ? 'Ré-analyser' : 'Rescan'}
             </button>
-            <button
+            <button data-dialog-close aria-label={tx`Fermer`}
               type="button"
               onClick={onClose}
               className="k-btn k-btn--icon-ghost w-8 h-8 rounded-lg flex items-center justify-center"
@@ -328,7 +307,7 @@ export const LocalAiAuditModal: React.FC<LocalAiAuditModalProps> = ({
               <p className="text-xs max-w-md" style={{ color: 'var(--k-fg-muted)' }}>
                 {isFr
                   ? 'Lancez d’abord la reconnaissance optique locale (OCR Multilingue) pour extraire le texte et activer le fact-checking intégral.'
-                  : 'Run Kaona Files’s local Multilingual OCR first to unlock full fact-checking and text synthesis.'}
+                  : `Run ${APP_NAME}’s local Multilingual OCR first to unlock full fact-checking and text synthesis.`}
               </p>
               {onLaunchOcrModal && (
                 <button
@@ -763,6 +742,6 @@ export const LocalAiAuditModal: React.FC<LocalAiAuditModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

@@ -23,6 +23,7 @@ import {
 import {
   cleanupIosMediaCache,
   compressMediaQueueItem,
+  estimateNativeMediaBytes,
   DEFAULT_MEDIA_COMPRESSOR_SETTINGS,
   formatDurationLabel,
   hasNativeIosMediaCompressor,
@@ -45,9 +46,12 @@ import {
   parseTargetMb,
   TARGET_MB_PRESETS,
 } from '../utils/targetSize';
+import { estimateCompressedSize, type EstimatePlatform, type SizeEstimate } from '../utils/compressEstimate';
 import { useI18n } from '../i18n/I18nContext';
 import { mobileString, type MobileStringKey } from '../i18n/mobileStrings';
 import { confirmWork, playKaonaSound, type KaonaConfirmInstance } from '../utils/kaonaKit';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 interface MediaCompressorModalProps {
   isOpen: boolean;
@@ -63,6 +67,18 @@ interface MediaCompressorModalProps {
   /** Rendered as the phone's Compress tab: no overlay, no close button. */
   embedded?: boolean;
 }
+
+/** One setting: its name on the left, the control on the right (or under it when wide). */
+const SettingRow: React.FC<{ label: string; stacked?: boolean; children: React.ReactNode }> = ({
+  label,
+  stacked,
+  children,
+}) => (
+  <div className={stacked ? 'space-y-1.5' : 'flex items-center justify-between gap-3 min-h-[34px]'}>
+    <span className="block text-[12px] text-[var(--k-muted)] shrink-0">{label}</span>
+    {stacked ? children : <div className="min-w-0 flex justify-end">{children}</div>}
+  </div>
+);
 
 export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
   isOpen,
@@ -105,6 +121,8 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // PDFs on the phone: the web engine compresses them (it can aim at a size)
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
 
   // Subscribe to real-time hardware AVAssetExportSession / ImageIO progress events on iOS
   useEffect(() => {
@@ -150,7 +168,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
       appendNativeItems(picked);
     } catch (err) {
       onNotify(
-        err instanceof Error ? err.message : 'Impossible d’ouvrir la photothèque.'
+        err instanceof Error ? err.message : tx`Impossible d’ouvrir la photothèque.`
       );
     } finally {
       setIsPicking(false);
@@ -164,7 +182,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
       const picked = await pickIosFilesMedia(filter);
       appendNativeItems(picked);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Impossible d’ouvrir Fichiers.');
+      onNotify(err instanceof Error ? err.message : tx`Impossible d’ouvrir Fichiers.`);
     } finally {
       setIsPicking(false);
     }
@@ -274,7 +292,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                     status: 'error',
                     progress: 0,
                     errorMessage:
-                      err instanceof Error ? err.message : 'Erreur de compression',
+                      err instanceof Error ? err.message : tx`Erreur de compression`,
                   }
                 : q
             )
@@ -285,7 +303,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
         onNotify(t('mediaComp.canceled'));
       } else {
         playKaonaSound('done');
-        onNotify('Compression terminée !');
+        onNotify(tx`Compression terminée`);
       }
     } finally {
       abortRef.current = null;
@@ -312,10 +330,10 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
       setQueue((prev) =>
         prev.map((q) => (q.id === item.id ? { ...q, savedToPhotos: true } : q))
       );
-      onNotify(`« ${item.outputFileName || item.fileName} » enregistré dans Photos !`);
+      onNotify(tx`« ${item.outputFileName || item.fileName} » enregistré dans Photos`);
     } catch (err) {
       onNotify(
-        err instanceof Error ? err.message : 'Impossible d’enregistrer dans Photos.'
+        err instanceof Error ? err.message : tx`Impossible d’enregistrer dans Photos.`
       );
     }
   };
@@ -340,13 +358,13 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
         );
       } catch (err) {
         onNotify(
-          err instanceof Error ? err.message : 'Autorisation Photos requise.'
+          err instanceof Error ? err.message : tx`Autorisation Photos requise.`
         );
         break;
       }
     }
     if (count > 0) {
-      onNotify(`${count} élément(s) enregistré(s) dans votre photothèque !`);
+      onNotify(tx`${count} élément(s) enregistré(s) dans votre photothèque`);
     }
   };
 
@@ -355,7 +373,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
       try {
         await shareIosCompressedFiles([item.nativeOutputPath]);
       } catch (err) {
-        onNotify(err instanceof Error ? err.message : 'Échec du partage.');
+        onNotify(err instanceof Error ? err.message : tx`Échec du partage.`);
       }
       return;
     }
@@ -374,7 +392,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
     try {
       await shareIosCompressedFiles(paths);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Échec du partage.');
+      onNotify(err instanceof Error ? err.message : tx`Échec du partage.`);
     }
   };
 
@@ -441,9 +459,9 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
         pdfBytes,
         `Photos_Compressees_${doneImages.length}p.pdf`
       );
-      onNotify(`PDF léger créé (${formatBytes(pdfBytes.byteLength)}) !`);
+      onNotify(tx`PDF léger créé (${formatBytes(pdfBytes.byteLength)})`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Erreur création PDF.');
+      onNotify(err instanceof Error ? err.message : tx`Erreur création PDF.`);
     } finally {
       setIsBuildingPdf(false);
     }
@@ -541,14 +559,96 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
     };
   }, [queue]);
 
+  // Size expected for each file before it is compressed: the size asked for when the engine can aim
+  // at one, otherwise a figure measured by the native compressor (photos, videos on iPhone) or a forecast
+  const estPlatform: EstimatePlatform = isAndroid ? 'android' : isNativeIos ? 'ios' : 'web';
+  const [measured, setMeasured] = useState<Record<string, number>>({});
+  const measureKey = `${settings.videoPreset}|${settings.preferHevc}|${settings.imageQuality}|${settings.imageMaxDimension}|${settings.imageFormat}`;
+  const pendingNativeIds = queue
+    .filter((q) => q.status === 'pending' && q.nativeLocalPath && (q.kind === 'image' || q.kind === 'video'))
+    .map((q) => q.id)
+    .join(',');
+  useEffect(() => {
+    if (!isOpen || !isNativeIos || isAndroid || !pendingNativeIds) return;
+    let canceled = false;
+    const timer = window.setTimeout(async () => {
+      const ids = pendingNativeIds.split(',').slice(0, 12);
+      for (const id of ids) {
+        const item = queue.find((q) => q.id === id);
+        if (!item || canceled) continue;
+        const bytes = await estimateNativeMediaBytes(item, settings);
+        if (canceled) return;
+        setMeasured((prev) => ({ ...prev, [`${id}|${measureKey}`]: bytes }));
+      }
+    }, 350);
+    return () => {
+      canceled = true;
+      window.clearTimeout(timer);
+    };
+    // queue and settings are read through the two keys above
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, isNativeIos, isAndroid, pendingNativeIds, measureKey]);
+
+  const estimateFor = useCallback(
+    (item: MediaQueueItem): SizeEstimate | null => {
+      const base = estimateCompressedSize(item, settings, estPlatform);
+      if (base?.source === 'target') return base;
+      const fromNative = measured[`${item.id}|${measureKey}`];
+      if (fromNative > 0) return { bytes: Math.min(fromNative, item.originalBytes || fromNative), source: 'estimate' };
+      return base;
+    },
+    [settings, estPlatform, measured, measureKey]
+  );
+
+  const pendingEstimate = useMemo(() => {
+    let from = 0;
+    let to = 0;
+    let count = 0;
+    for (const q of queue) {
+      if (q.status !== 'pending' && q.status !== 'error') continue;
+      const est = estimateFor(q);
+      if (!est) continue;
+      from += q.originalBytes || 0;
+      to += est.bytes;
+      count++;
+    }
+    return count > 0 ? { from, to, count } : null;
+  }, [queue, estimateFor]);
+
+  const targetOn = settings.targetMaxMb > 0;
+  const unit = m('unitMb');
+
   if (!isOpen) return null;
 
+  const pickerButton = (
+    key: string,
+    label: string,
+    Icon: typeof ImageIcon,
+    onClick: () => void,
+    primary = false
+  ) => (
+    <button
+      key={key}
+      type="button"
+      disabled={isPicking}
+      onClick={onClick}
+      className={`k-btn${primary ? ' k-btn--primary' : ''} k-comp-pick w-full min-w-0 px-3 justify-start text-[13px] font-semibold gap-2`}
+    >
+      {isPicking && primary ? (
+        <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+      ) : (
+        <Icon className="h-4 w-4 shrink-0 text-[var(--k-accent)]" />
+      )}
+      <span className="min-w-0 text-start leading-tight">{label}</span>
+    </button>
+  );
+
   return (
-    <div
+    <DialogOverlay onDismiss={embedded ? undefined : onClose} unsaved={isCompressingBatch || isBuildingPdf}
       onClick={embedded ? undefined : onClose}
       className={
         embedded
-          ? 'w-full px-3.5 py-2'
+          ? 'w-full max-w-2xl mx-auto px-3.5 py-2'
           : 'fixed inset-0 z-[120] flex items-center justify-center bg-black/92 sm:bg-black/80 backdrop-blur-xl px-3 sm:px-4'
       }
       style={
@@ -574,13 +674,18 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
             void handleAddWebFiles(e.dataTransfer.files);
           }
         }}
-        className={`k-glass-modal w-full max-w-3xl overflow-hidden flex flex-col ${
-          embedded ? '' : 'max-h-full sm:max-h-[90vh]'
-        } transition ${
+        className={`${embedded ? 'k-comp-embedded' : 'k-glass-modal max-h-full sm:max-h-[90vh]'} w-full max-w-3xl overflow-hidden flex flex-col transition ${
           isDragging ? 'ring-2 ring-[var(--k-accent)]' : ''
         }`}
       >
-        {/* Header */}
+        {/* Header: on the phone tab, the title lives in the header held at the top of the tab */}
+        {embedded ? (
+          <div className="px-1 pb-1">
+            <p className="text-[12.5px] text-[var(--k-muted)] leading-snug">
+              {isAndroid ? m('subtitleAndroid') : isNativeIos ? t('mediaComp.subtitleIos') : t('mediaComp.subtitleWeb')}
+            </p>
+          </div>
+        ) : (
         <div className="px-4 sm:px-6 py-3.5 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="h-9 w-9 rounded-xl bg-[rgba(var(--k-accent-rgb),0.15)] border border-[rgba(var(--k-accent-rgb),0.35)] flex items-center justify-center text-[var(--k-accent)] shrink-0">
@@ -600,21 +705,20 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
             </div>
           </div>
 
-          {!embedded && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t('settings.close')}
-              className="h-8 w-8 rounded-full bg-white/[0.06] hover:bg-white/12 border border-white/10 flex items-center justify-center text-[var(--k-muted)] hover:text-white transition shrink-0"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
+          <button data-dialog-close
+            type="button"
+            onClick={onClose}
+            aria-label={t('settings.close')}
+            className="h-8 w-8 rounded-full bg-white/[0.06] hover:bg-white/12 border border-white/10 flex items-center justify-center text-[var(--k-muted)] hover:text-white transition shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
+        )}
 
         {/* Body */}
         <div
-          className={`p-4 sm:p-5 space-y-4 flex-1 ${embedded ? '' : 'overflow-y-auto'}`}
+          className={`${embedded ? 'pt-3 space-y-4' : 'p-4 sm:p-5 space-y-4 overflow-y-auto'} flex-1`}
           style={{ WebkitOverflowScrolling: 'touch' }}
         >
           {/* Picker Strip */}
@@ -631,44 +735,36 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
               e.target.value = '';
             }}
           />
+          <input
+            ref={pdfInputRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void handleAddWebFiles(e.target.files);
+              }
+              e.target.value = '';
+            }}
+          />
 
           {isNativeIos ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={isPicking}
-                onClick={() => void handlePickFromIosCameraRoll('all')}
-                className="k-btn k-btn--primary py-3 px-4 justify-center text-xs font-semibold gap-2"
-              >
-                {isPicking ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <ImageIcon className="h-4 w-4" />
-                )}
-                <span>{isAndroid ? m('pickGallery') : t('mediaComp.pickPhotosIos')}</span>
-              </button>
-
+            <section className="space-y-1.5">
+              <h2 className="k-comp-label">{m('compAdd')}</h2>
               <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={isPicking}
-                  onClick={() => void handlePickFromIosFiles('all')}
-                  className="k-btn py-3 px-3 justify-center text-xs font-semibold gap-2"
-                >
-                  <FolderOpen className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
-                  <span className="truncate">{t('mediaComp.pickFilesIos')}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isPicking}
-                  onClick={() => void handlePickFromIosFiles('audio')}
-                  className="k-btn py-3 px-3 justify-center text-xs font-semibold gap-2"
-                >
-                  <Music className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
-                  <span className="truncate">{m('pickAudio')}</span>
-                </button>
+                {pickerButton(
+                  'photos',
+                  isAndroid ? m('pickGalleryShort') : m('pickPhotosShort'),
+                  ImageIcon,
+                  () => void handlePickFromIosCameraRoll('all'),
+                  true
+                )}
+                {pickerButton('files', m('pickFilesShort'), FolderOpen, () => void handlePickFromIosFiles('all'))}
+                {pickerButton('audio', m('pickAudioShort'), Music, () => void handlePickFromIosFiles('audio'))}
+                {pickerButton('pdf', m('pickPdf'), FileText, () => pdfInputRef.current?.click())}
               </div>
-            </div>
+            </section>
           ) : (
             <button
               type="button"
@@ -690,19 +786,73 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
             </button>
           )}
 
-          {/* Compression Controls */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {/* Maximum size: every engine that can aim at one (on Android, PDFs only) */}
+          <section className="k-glass-card k-comp-card space-y-2.5">
+            <div className="flex items-center gap-1.5 text-[13px] font-semibold text-white">
+              <ArrowDownToLine className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
+              <span>{t('mediaComp.target')}</span>
+            </div>
+            <div className="k-seg k-seg--sm k-seg--fill" role="radiogroup" aria-label={t('mediaComp.target')}>
+              <span className="k-seg__th" />
+              <button
+                role="radio"
+                aria-checked={settings.targetMaxMb === 0}
+                type="button"
+                disabled={isCompressingBatch}
+                onClick={() => {
+                  setTargetText('');
+                  setSettings((s) => ({ ...s, targetMaxMb: 0 }));
+                }}
+              >
+                <span className="k-lab">{t('mediaComp.targetOff')}</span>
+              </button>
+              {TARGET_MB_PRESETS.map((mb) => (
+                <button
+                  role="radio"
+                  aria-checked={settings.targetMaxMb === mb}
+                  key={mb}
+                  type="button"
+                  disabled={isCompressingBatch}
+                  onClick={() => {
+                    setTargetText(String(mb));
+                    setSettings((s) => ({ ...s, targetMaxMb: mb }));
+                  }}
+                >
+                  <span className="k-lab">{mb} {unit}</span>
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="k-comp-field">
+                <span className="text-[var(--k-dim)]">≤</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  disabled={isCompressingBatch}
+                  value={targetText}
+                  placeholder="3,5"
+                  aria-label={t('mediaComp.target')}
+                  onChange={(e) => {
+                    setTargetText(e.target.value);
+                    setSettings((s) => ({ ...s, targetMaxMb: parseTargetMb(e.target.value) }));
+                  }}
+                />
+                <span className="text-[var(--k-dim)]">{unit}</span>
+              </label>
+              <p className="min-w-0 flex-1 text-[11px] leading-snug text-[var(--k-dim)]">
+                {isAndroid ? m('targetPdfOnly') : targetOn ? m('targetNote') : t('mediaComp.targetHint')}
+              </p>
+            </div>
+          </section>
+
+          {/* Settings per kind of file */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {/* PDF Compression Preset Card */}
             {(queue.length === 0 || stats.hasPdfs) && (
-              <div className="k-glass-card p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                    <FileText className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                    <span>{t('export.compression')} (PDF)</span>
-                  </div>
-                  <span className="text-[10px] text-[var(--k-dim)] font-mono">
-                    {t('comp.vectorOcr')}
-                  </span>
+              <div className="k-glass-card k-comp-card space-y-2.5">
+                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-white">
+                  <FileText className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
+                  <span>PDF</span>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
@@ -734,92 +884,97 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
 
             {/* Video Preset Card */}
             {(queue.length === 0 || stats.hasVideos) && (
-              <div className="k-glass-card p-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                    <Film className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                    <span>{t('mediaComp.videoSettings')}</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {isNativeIos ? (
-                      // Native export: the position follows the "No GPS/EXIF" setting (also shown on the Photo card)
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSettings((s) => ({ ...s, stripExif: !s.stripExif }))
-                        }
-                        aria-pressed={settings.stripExif}
-                        className={`k-btn shrink-0 ${settings.stripExif ? 'k-btn--soft' : ''}`}
-                        title={t('comp.videoLocationHint')}
-                      >
-                        <ShieldCheck className="h-3 w-3" />
-                        <span>
-                          {settings.stripExif
-                            ? t('comp.videoLocationRemoved')
-                            : t('comp.videoLocationKept')}
-                        </span>
-                      </button>
-                    ) : (
-                      // Browser: the video is re-recorded, no metadata from the source ever follows
-                      <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium border shrink-0 bg-emerald-500/15 border-emerald-400/40 text-emerald-200">
-                        <ShieldCheck className="h-3 w-3" />
-                        <span>{t('comp.videoLocationRemoved')}</span>
-                      </span>
-                    )}
-                    {isNativeIos && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSettings((s) => ({ ...s, preferHevc: !s.preferHevc }))
-                        }
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border transition ${
-                          settings.preferHevc
-                            ? 'bg-[rgba(var(--k-accent-rgb),0.18)] border-[var(--k-accent)]/50 text-[var(--k-accent)]'
-                            : 'bg-white/[0.04] border-white/10 text-[var(--k-muted)]'
-                        }`}
-                      >
-                        {settings.preferHevc ? 'HEVC H.265' : 'MP4 H.264'}
-                      </button>
-                    )}
-                  </div>
+              <div className="k-glass-card k-comp-card space-y-2.5">
+                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-white">
+                  <Film className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
+                  <span>{t('mediaComp.videoSettings')}</span>
                 </div>
 
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: 'compact', label: '540p', sub: t('comp.maxGain') },
-                      { id: 'balanced', label: '720p HD', sub: t('comp.balanced') },
-                      { id: 'high', label: '1080p', sub: t('comp.highQuality') },
-                    ] as const
-                  ).map((p) => {
-                    const active = settings.videoPreset === p.id;
-                    return (
-                      <button className="k-btn k-opt w-full" aria-pressed={active}
-                        key={p.id}
-                        type="button"
-                        onClick={() =>
-                          setSettings((s) => ({ ...s, videoPreset: p.id }))
-                        }
-                      >
-                        <div className="text-[11px] font-semibold">{p.label}</div>
-                        <div className="text-[9.5px] opacity-70 truncate">{p.sub}</div>
-                      </button>
-                    );
-                  })}
+                <SettingRow label={m('rowResolution')} stacked>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'compact', label: '540p', sub: t('comp.maxGain') },
+                        { id: 'balanced', label: '720p HD', sub: t('comp.balanced') },
+                        { id: 'high', label: '1080p', sub: t('comp.highQuality') },
+                      ] as const
+                    ).map((p) => {
+                      const active = settings.videoPreset === p.id;
+                      return (
+                        <button className="k-btn k-opt w-full" aria-pressed={active}
+                          key={p.id}
+                          type="button"
+                          onClick={() =>
+                            setSettings((s) => ({ ...s, videoPreset: p.id }))
+                          }
+                        >
+                          <div className="text-[11px] font-semibold">{p.label}</div>
+                          <div className="text-[9.5px] opacity-70 truncate">{p.sub}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </SettingRow>
+
+                {isNativeIos && !isAndroid && (
+                  <SettingRow label={m('rowCodec')}>
+                    <div className="k-seg k-seg--sm shrink-0 flex-nowrap" role="radiogroup" aria-label={m('rowCodec')}>
+                      <span className="k-seg__th" />
+                      {([false, true] as const).map((hevc) => (
+                        <button
+                          key={String(hevc)}
+                          type="button"
+                          role="radio"
+                          aria-checked={settings.preferHevc === hevc}
+                          onClick={() => setSettings((s) => ({ ...s, preferHevc: hevc }))}
+                        >
+                          <span className="k-lab">{hevc ? 'HEVC' : 'H.264'}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </SettingRow>
+                )}
+
+                <div className="flex justify-end">
+                  {isNativeIos ? (
+                    // Native export: the position follows the "No GPS/EXIF" setting (also shown on the Photo card)
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((s) => ({ ...s, stripExif: !s.stripExif }))
+                      }
+                      aria-pressed={settings.stripExif}
+                      className={`k-btn shrink-0 ${settings.stripExif ? 'k-btn--soft' : ''}`}
+                      title={t('comp.videoLocationHint')}
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>
+                        {settings.stripExif
+                          ? t('comp.videoLocationRemoved')
+                          : t('comp.videoLocationKept')}
+                      </span>
+                    </button>
+                  ) : (
+                    // Browser: the video is re-recorded, no metadata from the source ever follows
+                    <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium shrink-0 text-emerald-200">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>{t('comp.videoLocationRemoved')}</span>
+                    </span>
+                  )}
                 </div>
               </div>
             )}
 
             {/* Image / Photo Settings Card */}
             {(queue.length === 0 || stats.hasImages) && (
-              <div className="k-glass-card p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                    <ImageIcon className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                    <span>{t('mediaComp.photoSettings')}</span>
-                  </div>
+              <div className="k-glass-card k-comp-card space-y-2.5">
+                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-white">
+                  <ImageIcon className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
+                  <span>{t('mediaComp.photoSettings')}</span>
+                </div>
 
-                  <div className="k-seg k-seg--sm shrink-0 flex-nowrap" role="radiogroup">
+                <SettingRow label={m('rowFormat')}>
+                  <div className="k-seg k-seg--sm shrink-0 flex-nowrap" role="radiogroup" aria-label={m('rowFormat')}>
                     <span className="k-seg__th" />
                     {(isNativeIos && !isAndroid
                       ? (['jpeg', 'heic'] as const)
@@ -838,55 +993,53 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                       </button>
                     ))}
                   </div>
-                </div>
+                </SettingRow>
 
-                {/* Max Dimension Pills */}
-                <div className="k-seg k-seg--sm k-seg--fill" role="radiogroup">
-<span className="k-seg__th" />
-                  {[
-                    { val: 1024, label: '1024' },
-                    { val: 1280, label: '1280' },
-                    { val: 1920, label: '1920' },
-                    { val: 2560, label: '2560' },
-                    { val: 0, label: 'Orig.' },
-                  ].map((d) => {
-                    const active = settings.imageMaxDimension === d.val;
-                    return (
-                      <button role="radio" aria-checked={active}
-                        key={d.val}
-                        type="button"
-                        onClick={() =>
-                          setSettings((s) => ({ ...s, imageMaxDimension: d.val }))
-                        }
-                      >
-<span className="k-lab">{d.label}</span>
-</button>
-                    );
-                  })}
-                </div>
-
-                {/* Quality + EXIF Privacy Strip */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <div className="flex items-center gap-2 flex-1 min-w-[140px]">
-                    <span className="text-[10.5px] text-[var(--k-muted)] shrink-0">
-                      {t('comp.quality')} {Math.round(settings.imageQuality * 100)}%
-                    </span>
-                    <input
-                      type="range"
-                      min={30}
-                      max={92}
-                      step={2}
-                      value={Math.round(settings.imageQuality * 100)}
-                      onChange={(e) =>
-                        setSettings((s) => ({
-                          ...s,
-                          imageQuality: Number(e.target.value) / 100,
-                        }))
-                      }
-                      className="flex-1 min-w-0 w-full accent-[var(--k-accent)] h-1.5"
-                    />
+                <SettingRow label={m('rowLongestSide')} stacked>
+                  <div className="k-seg k-seg--sm k-seg--fill" role="radiogroup" aria-label={m('rowLongestSide')}>
+                    <span className="k-seg__th" />
+                    {[
+                      { val: 1024, label: '1024' },
+                      { val: 1280, label: '1280' },
+                      { val: 1920, label: '1920' },
+                      { val: 2560, label: '2560' },
+                      { val: 0, label: 'Orig.' },
+                    ].map((d) => {
+                      const active = settings.imageMaxDimension === d.val;
+                      return (
+                        <button role="radio" aria-checked={active}
+                          key={d.val}
+                          type="button"
+                          onClick={() =>
+                            setSettings((s) => ({ ...s, imageMaxDimension: d.val }))
+                          }
+                        >
+                          <span className="k-lab">{d.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
+                </SettingRow>
 
+                <SettingRow label={`${m('rowQuality')} ${Math.round(settings.imageQuality * 100)} %`}>
+                  <input
+                    type="range"
+                    min={30}
+                    max={92}
+                    step={2}
+                    value={Math.round(settings.imageQuality * 100)}
+                    aria-label={m('rowQuality')}
+                    onChange={(e) =>
+                      setSettings((s) => ({
+                        ...s,
+                        imageQuality: Number(e.target.value) / 100,
+                      }))
+                    }
+                    className="w-[150px] max-w-full accent-[var(--k-accent)] h-1.5"
+                  />
+                </SettingRow>
+
+                <div className="flex justify-end">
                   <button
                     type="button"
                     onClick={() =>
@@ -894,9 +1047,9 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                     }
                     className={`k-btn shrink-0 ${settings.stripExif ? 'k-btn--soft' : ''}`}
                     aria-pressed={settings.stripExif}
-                    title="Supprimer coordonnées GPS et métadonnées appareil photo"
+                    title={tx`Supprimer coordonnées GPS et métadonnées appareil photo`}
                   >
-                    <ShieldCheck className="h-3 w-3" />
+                    <ShieldCheck className="h-3.5 w-3.5" />
                     <span>{t('comp.noGps')}</span>
                   </button>
                 </div>
@@ -905,9 +1058,9 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
 
             {/* Audio Card (native only: AAC through AVFoundation / MediaCodec) */}
             {isNativeIos && (queue.length === 0 || stats.hasAudio) && (
-              <div className="k-glass-card p-3 space-y-2.5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <Music className="h-3.5 w-3.5 text-[var(--k-accent)]" />
+              <div className="k-glass-card k-comp-card space-y-2.5">
+                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-white">
+                  <Music className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
                   <span>{m('audioCard')}</span>
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -935,57 +1088,18 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
             )}
           </div>
 
-          {/* Max size: browser and desktop paths (the phone's native compressor has its own presets) */}
-          {!isNativeIos && (
-            <div className="k-glass-card p-3 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <ArrowDownToLine className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                  <span>{t('mediaComp.target')}</span>
-                </div>
-                <span className="text-[10px] text-[var(--k-dim)]">{t('mediaComp.targetHint')}</span>
-              </div>
-              <div className="k-seg k-seg--sm" role="radiogroup">
-<span className="k-seg__th" />
-                <button role="radio" aria-checked={settings.targetMaxMb === 0}
-                  type="button"
-                  disabled={isCompressingBatch}
-                  onClick={() => {
-                    setTargetText('');
-                    setSettings((s) => ({ ...s, targetMaxMb: 0 }));
-                  }}
-                  aria-pressed={settings.targetMaxMb === 0}
-                >
-<span className="k-lab">{t('mediaComp.targetOff')}</span>
-</button>
-                {TARGET_MB_PRESETS.map((mb) => (
-                  <button role="radio" aria-checked={settings.targetMaxMb === mb}
-                    key={mb}
-                    type="button"
-                    disabled={isCompressingBatch}
-                    onClick={() => {
-                      setTargetText(String(mb));
-                      setSettings((s) => ({ ...s, targetMaxMb: mb }));
-                    }}
-                    aria-pressed={settings.targetMaxMb === mb}
-                  >
-<span className="k-lab">{mb} MB</span>
-</button>
-                ))}
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  disabled={isCompressingBatch}
-                  value={targetText}
-                  placeholder="MB"
-                  aria-label={t('mediaComp.target')}
-                  onChange={(e) => {
-                    setTargetText(e.target.value);
-                    setSettings((s) => ({ ...s, targetMaxMb: parseTargetMb(e.target.value) }));
-                  }}
-                  className="w-16 rounded-lg bg-white/[0.04] border border-white/10 px-2 py-1 text-[11px] text-white"
-                />
-              </div>
+          {/* Size expected before compressing, updated with every setting */}
+          {pendingEstimate && (
+            <div className="k-glass-card k-comp-card flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <span className="text-[12px] text-[var(--k-muted)]">{m('estimateTotal')}</span>
+              <span className="text-[13px] text-white tabular-nums">
+                <span className="text-[var(--k-dim)]">{formatBytes(pendingEstimate.from)}</span>
+                <span className="text-white/40"> → </span>
+                <strong className="font-semibold">
+                  {targetOn ? '≤ ' : '≈ '}
+                  {formatBytes(pendingEstimate.to)}
+                </strong>
+              </span>
             </div>
           )}
 
@@ -1002,7 +1116,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                 </span>
               </div>
               <span className="rounded-full bg-emerald-400/20 border border-emerald-400/40 px-2.5 py-0.5 text-[11px] font-bold text-emerald-200">
-                −{stats.pct} % ({formatBytes(stats.savedBytes)} économisés)
+                −{stats.pct} % ({formatBytes(stats.savedBytes)}{' '}{tx`économisés)`}
               </span>
             </div>
           )}
@@ -1012,7 +1126,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between px-0.5">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-                  {queue.length} média{queue.length > 1 ? 's' : ''}
+                  {tx`${queue.length} média(s)`}
                 </span>
                 <div className="flex items-center gap-2">
                   {stats.doneCount > 0 && !stats.hasPending && (
@@ -1021,7 +1135,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                       onClick={handleRecompressReset}
                       className="text-[11px] text-[var(--k-accent)] hover:underline"
                     >
-                      Recalculer avec nouveaux réglages
+                      {tx`Recalculer avec nouveaux réglages`}
                     </button>
                   )}
                   <button
@@ -1030,7 +1144,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                     className="inline-flex items-center gap-1 text-[11px] text-[var(--k-dim)] hover:text-rose-300"
                   >
                     <Trash2 className="h-3 w-3" />
-                    <span>Tout vider</span>
+                    <span>{tx`Tout vider`}</span>
                   </button>
                 </div>
               </div>
@@ -1130,12 +1244,35 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                           </div>
                         ) : item.status === 'error' ? (
                           <div className="text-[10.5px] text-rose-300 line-clamp-2">
-                            {item.errorMessage || 'Erreur'}
+                            {item.errorMessage || tx`Erreur`}
                           </div>
                         ) : (
-                          <div className="text-[11px] text-[var(--k-dim)]">
-                            {formatBytes(item.originalBytes)} • Prêt
-                          </div>
+                          (() => {
+                            const est = estimateFor(item);
+                            return (
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums">
+                                <span className="text-[var(--k-dim)]">{formatBytes(item.originalBytes)}</span>
+                                {est && (
+                                  <>
+                                    <span className="text-white/40">→</span>
+                                    <span className="font-semibold text-white/90">
+                                      {est.source === 'target'
+                                        ? m('targetAim').replace('{size}', formatBytes(est.bytes))
+                                        : `≈ ${formatBytes(est.bytes)}`}
+                                    </span>
+                                    {est.source === 'estimate' && (
+                                      <span className="text-[var(--k-dim)]">{m('estimated')}</span>
+                                    )}
+                                    {est.targetUnlikely && (
+                                      <span className="rounded-full px-1.5 text-[9.5px] font-bold bg-amber-500/20 text-amber-300">
+                                        {m('targetUnlikely').replace('{size}', formatBytes(est.bytes))}
+                                      </span>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })()
                         )}
                       </div>
 
@@ -1153,7 +1290,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                                     onClose();
                                   }
                                 }}
-                                title="Ouvrir dans l’atelier Kaona Files"
+                                title={tx`Ouvrir dans l’atelier {appName}`}
                                 className="h-8 w-8 rounded-lg bg-[rgba(var(--k-accent-rgb),0.2)] hover:bg-[rgba(var(--k-accent-rgb),0.35)] border border-[rgba(var(--k-accent-rgb),0.5)] flex items-center justify-center text-[var(--k-accent)]"
                               >
                                 <FolderOpen className="h-3.5 w-3.5" />
@@ -1166,7 +1303,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => void handleOpenPreview(item)}
-                                title="Aperçu"
+                                title={tx`Aperçu`}
                                 className="h-8 w-8 rounded-lg bg-white/[0.05] hover:bg-white/12 border border-white/10 flex items-center justify-center text-white/80"
                               >
                                 <Eye className="h-3.5 w-3.5" />
@@ -1177,7 +1314,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => void handleSaveItemToPhotos(item)}
-                                title={isAndroid ? m('saveGallery') : 'Enregistrer dans Photos iPhone'}
+                                title={isAndroid ? m('saveGallery') : tx`Enregistrer dans Photos iPhone`}
                                 className={`h-8 w-8 rounded-lg border flex items-center justify-center transition ${
                                   item.savedToPhotos
                                     ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
@@ -1195,7 +1332,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleExportItem(item)}
-                              title={isNativeIos ? 'Partager / Fichiers' : 'Télécharger'}
+                              title={isNativeIos ? tx`Partager / Fichiers` : tx`Télécharger`}
                               className="h-8 w-8 rounded-lg bg-[rgba(var(--k-accent-rgb),0.16)] hover:bg-[rgba(var(--k-accent-rgb),0.26)] border border-[rgba(var(--k-accent-rgb),0.4)] flex items-center justify-center text-[var(--k-accent)]"
                             >
                               {isNativeIos ? (
@@ -1210,7 +1347,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                         <button
                           type="button"
                           onClick={() => handleRemoveItem(item.id)}
-                          title="Retirer"
+                          title={tx`Retirer`}
                           className="h-8 w-8 rounded-lg bg-white/[0.04] hover:bg-rose-500/20 border border-white/8 flex items-center justify-center text-[var(--k-dim)] hover:text-rose-300"
                         >
                           <X className="h-3.5 w-3.5" />
@@ -1281,7 +1418,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                     className="k-btn py-2 px-3 text-xs gap-1.5"
                   >
                     <Share2 className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                    <span>Partager</span>
+                    <span>{tx`Partager`}</span>
                   </button>
                 </>
               )}
@@ -1302,7 +1439,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                   className="k-btn k-btn--primary py-2 px-3 text-xs gap-1.5"
                 >
                   <FileText className="h-3.5 w-3.5" />
-                  <span>Ouvrir dans l’atelier</span>
+                  <span>{tx`Ouvrir dans l’atelier`}</span>
                 </button>
               )}
 
@@ -1318,7 +1455,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
                   ) : (
                     <FilePlus2 className="h-3.5 w-3.5 text-[var(--k-accent)]" />
                   )}
-                  <span>Créer un PDF</span>
+                  <span>{tx`Créer un PDF`}</span>
                 </button>
               )}
             </div>
@@ -1328,7 +1465,7 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
 
       {/* Preview Lightbox */}
       {previewItem && (
-        <div
+        <DialogOverlay onDismiss={() => setPreviewItem(null)}
           onClick={() => setPreviewItem(null)}
           className="fixed inset-0 z-[130] flex items-center justify-center bg-black/90 p-4"
         >
@@ -1371,8 +1508,8 @@ export const MediaCompressorModal: React.FC<MediaCompressorModalProps> = ({
               )}
             </div>
           </div>
-        </div>
+        </DialogOverlay>
       )}
-    </div>
+    </DialogOverlay>
   );
 };

@@ -11,6 +11,7 @@
 //   encrypted frames that would need rewriting) are reported and left alone.
 'use strict';
 
+const { appName: APP_NAME } = require('./brand.json');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -564,7 +565,7 @@ function buildFlacMetadata(parsed, patch) {
     blocks.push(block);
   }
   if (!hadComments && Object.keys(changed).length > 0) {
-    const vc = applyVorbisPatch({ vendor: Buffer.from('Kaona Files', 'utf8'), comments: [] }, changed);
+    const vc = applyVorbisPatch({ vendor: Buffer.from(APP_NAME, 'utf8'), comments: [] }, changed);
     blocks.splice(1, 0, { type: 4, data: buildVorbisComment(vc) });
   }
   if (coverChanged && patch.cover) blocks.push({ type: 6, data: buildFlacPicture(patch.cover) });

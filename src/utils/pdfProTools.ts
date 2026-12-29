@@ -1,3 +1,4 @@
+import { APP_NAME, BRAND_NAME } from '../config/brand.ts';
 import {
   PDFDocument,
   PDFName,
@@ -20,13 +21,20 @@ import type {
   MagicEnhancementConfig,
   MarkdownFontScale,
   MarkdownPageOrientation,
+  PageAnnotation,
   PageDescriptor,
   ReadingComfortMode,
 } from '../types/pdf';
-import { getPdfjsProxy, renderPageToCanvas } from './pdfEngine';
+import { getPdfjsProxy } from './pdfEngine';
+import { renderShownPage, shownTextContent } from './shownPages';
 import { getLocalTesseractWorkerOptions } from './tesseractConfig';
 import { isPdfPasswordProtectionAvailable } from './platformFeatures';
-import { SERVICES } from '../config/services';
+import { isProtectedPdfError, loadWritablePdf } from './pdfProtection';
+import { carryMark, isRedactedFile, markRedacted } from './redactedMark';
+import { UNLOCKED_PRODUCER } from './unlockedPdf';
+import { fillEmptyPages, markLayers, writeLayers } from './pdfLayers';
+import { embedTextFonts } from './pdfText';
+import { tx } from '../i18n/phrases.ts';
 
 /**
  * 1. QR CODE GENERATOR (High-DPI transparent/white PNG ready to place on any PDF page)
@@ -45,7 +53,7 @@ export async function generateQrCodeBadgeDataUrl(options: {
   } = options;
 
   const qrCanvas = document.createElement('canvas');
-  await QRCode.toCanvas(qrCanvas, content.trim() || SERVICES.site, {
+  await QRCode.toCanvas(qrCanvas, content.trim(), {
     width: 420,
     margin: 2,
     color: {
@@ -419,7 +427,7 @@ export interface MarkdownToPdfOptions {
 
 export async function convertMarkdownOrTextToPdfBytes(
   rawText: string,
-  title = 'Document Markdown Kaona',
+  title = `Document Markdown ${BRAND_NAME}`,
   options: MarkdownToPdfOptions = {}
 ): Promise<Uint8Array> {
   const {
@@ -433,14 +441,18 @@ export async function convertMarkdownOrTextToPdfBytes(
 
   const pdfDoc = await PDFDocument.create();
   pdfDoc.setTitle(title);
-  pdfDoc.setCreator('Kaona Files Markdown Studio');
-  pdfDoc.setProducer('Kaona Files Engine');
+  pdfDoc.setCreator(`${APP_NAME} Markdown Studio`);
+  pdfDoc.setProducer(`${APP_NAME} Engine`);
 
-  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const fontItalic = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
-  const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
-  const fontMonoBold = await pdfDoc.embedFont(StandardFonts.CourierBold);
+  const fonts = await embedTextFonts(pdfDoc, `${title}\n${rawText}`);
+  const fontRegular = fonts.regular;
+  const fontBold = fonts.bold;
+  const fontItalic = fonts.italic;
+  const fontMono = fonts.mono;
+  const fontMonoBold = fonts.monoBold;
+  // Tout le texte est ajusté une fois, avant la mise en page : la syntaxe Markdown est ASCII.
+  const heading = fonts.fit(title).replace(/[\t\r\n]+/g, ' ');
+  const source = fonts.fit(rawText).replace(/\r\n?/g, '\n').replace(/\t/g, '  ');
 
   const pageW = orientation === 'landscape' ? 841.89 : 595.28;
   const pageH = orientation === 'landscape' ? 595.28 : 841.89;
@@ -462,7 +474,7 @@ export async function convertMarkdownOrTextToPdfBytes(
   let currentPage = createThemedPage();
 
   // Compute word count & reading time for top recap banner
-  const wordCount = rawText.trim().split(/\s+/).filter(Boolean).length;
+  const wordCount = source.trim().split(/\s+/).filter(Boolean).length;
   const readMins = Math.max(1, Math.round(wordCount / 200));
 
   // Draw sleek top header banner on Page 1
@@ -480,7 +492,7 @@ export async function convertMarkdownOrTextToPdfBytes(
     height: 2.2,
     color: pal.accent,
   });
-  currentPage.drawText(sanitizeWinAnsiText(title.slice(0, 68)), {
+  currentPage.drawText(heading.slice(0, 68), {
     x: marginX,
     y: pageH - 28,
     size: 12,
@@ -488,9 +500,7 @@ export async function convertMarkdownOrTextToPdfBytes(
     color: pal.bannerTitle,
   });
   currentPage.drawText(
-    sanitizeWinAnsiText(
-      `Synthese Markdown  •  ${wordCount} mots (~${readMins} min de lecture)  •  Kaona Files`
-    ),
+    `Synthese Markdown  •  ${wordCount} mots (~${readMins} min de lecture)  •  ${APP_NAME}`,
     {
       x: marginX,
       y: pageH - 43,
@@ -509,26 +519,62 @@ export async function convertMarkdownOrTextToPdfBytes(
     }
   };
 
+  // Largeur additionnée caractère par caractère : remesurer la ligne entière à chaque ajout
+  // rendrait les longs textes très lents.
+  const charWidths = new Map<typeof fontRegular, Map<string, number>>();
+  const textWidth = (text: string, font: typeof fontRegular, fontSize: number): number => {
+    let widths = charWidths.get(font);
+    if (!widths) charWidths.set(font, (widths = new Map()));
+    let total = 0;
+    for (const ch of text) {
+      let w = widths.get(ch);
+      if (w === undefined) widths.set(ch, (w = font.widthOfTextAtSize(ch, 1)));
+      total += w;
+    }
+    return total * fontSize;
+  };
+
   const wrapLine = (
     text: string,
     font: typeof fontRegular,
     fontSize: number,
     availWidth: number
   ): string[] => {
-    const clean = sanitizeWinAnsiText(text);
-    if (!clean.trim()) return [''];
-    const words = clean.split(/\s+/);
+    if (!text.trim()) return [''];
+    // Une suite sans espace plus large que la ligne est découpée, jamais coupée par le bord.
+    // L'espace insécable reste dans son mot.
+    const words = text.split(/ +/).flatMap((word) => {
+      if (textWidth(word, font, fontSize) <= availWidth) return [word];
+      const pieces = [''];
+      let width = 0;
+      for (const ch of word) {
+        const w = textWidth(ch, font, fontSize);
+        if (pieces[pieces.length - 1] && width + w > availWidth) {
+          pieces.push('');
+          width = 0;
+        }
+        pieces[pieces.length - 1] += ch;
+        width += w;
+      }
+      return pieces;
+    });
+    const spaceWidth = textWidth(' ', font, fontSize);
     const lines: string[] = [];
     let current = '';
+    let currentWidth = 0;
 
     for (const word of words) {
-      const candidate = current ? `${current} ${word}` : word;
-      const w = font.widthOfTextAtSize(candidate, fontSize);
-      if (w <= availWidth || !current) {
-        current = candidate;
+      const w = textWidth(word, font, fontSize);
+      if (!current) {
+        current = word;
+        currentWidth = w;
+      } else if (currentWidth + spaceWidth + w <= availWidth) {
+        current += ` ${word}`;
+        currentWidth += spaceWidth + w;
       } else {
         lines.push(current);
         current = word;
+        currentWidth = w;
       }
     }
     if (current) lines.push(current);
@@ -550,7 +596,7 @@ export async function convertMarkdownOrTextToPdfBytes(
 
     for (const part of parts) {
       if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-        const clean = sanitizeWinAnsiText(part.slice(2, -2));
+        const clean = part.slice(2, -2);
         currentPage.drawText(clean, {
           x: curX,
           y: yPos,
@@ -560,7 +606,7 @@ export async function convertMarkdownOrTextToPdfBytes(
         });
         curX += fontBold.widthOfTextAtSize(clean, fontSize);
       } else if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-        const clean = sanitizeWinAnsiText(part.slice(1, -1));
+        const clean = part.slice(1, -1);
         const codeSize = fontSize * 0.91;
         const w = fontMonoBold.widthOfTextAtSize(clean, codeSize);
         currentPage.drawRectangle({
@@ -581,7 +627,7 @@ export async function convertMarkdownOrTextToPdfBytes(
         });
         curX += w + 5;
       } else {
-        const clean = sanitizeWinAnsiText(part);
+        const clean = part;
         currentPage.drawText(clean, {
           x: curX,
           y: yPos,
@@ -594,7 +640,7 @@ export async function convertMarkdownOrTextToPdfBytes(
     }
   };
 
-  const rawLines = rawText.replace(/\r\n/g, '\n').split('\n');
+  const rawLines = source.split('\n');
   let i = 0;
 
   while (i < rawLines.length) {
@@ -603,7 +649,7 @@ export async function convertMarkdownOrTextToPdfBytes(
 
     // 1. Fenced Code Block (```lang ... ```)
     if (trimmed.startsWith('```')) {
-      const langTag = sanitizeWinAnsiText(trimmed.slice(3).trim().toUpperCase()) || 'CODE';
+      const langTag = trimmed.slice(3).trim().toUpperCase() || 'CODE';
       i++;
       const blockLines: string[] = [];
       while (i < rawLines.length && !rawLines[i].trim().startsWith('```')) {
@@ -643,7 +689,7 @@ export async function convertMarkdownOrTextToPdfBytes(
       if (blockLines.length === 0) blockLines.push(' ');
 
       for (const cLine of blockLines) {
-        const expandedTabs = cLine.replace(/\t/g, '  ');
+        const expandedTabs = cLine;
         const wrappedCode = wrapLine(expandedTabs || ' ', fontMono, codeFontSize, maxTextW - 22);
         const trimmedCode = expandedTabs.trim();
         const isAddDiff = trimmedCode.startsWith('+ ') || (langTag === 'DIFF' && trimmedCode.startsWith('+'));
@@ -941,7 +987,7 @@ export async function convertMarkdownOrTextToPdfBytes(
 
       wrapped.forEach((l, idx) => {
         if (idx === 0) {
-          currentPage.drawText(sanitizeWinAnsiText(prefix), {
+          currentPage.drawText(prefix, {
             x: marginX + 3,
             y: cursorY,
             size: fSize,
@@ -1000,7 +1046,7 @@ export async function convertMarkdownOrTextToPdfBytes(
     const p = pdfDoc.getPage(pIdx);
     const numStr = `Page ${pIdx + 1} / ${totalPages}`;
     const numW = fontRegular.widthOfTextAtSize(numStr, 8.5);
-    p.drawText(sanitizeWinAnsiText(title.slice(0, 48)), {
+    p.drawText(heading.slice(0, 48), {
       x: marginX,
       y: 20,
       size: 8,
@@ -1016,6 +1062,13 @@ export async function convertMarkdownOrTextToPdfBytes(
     });
   }
 
+  const lost = fonts.missing();
+  if (lost > 0) {
+    pdfDoc.getPage(0).drawText(
+      `${lost} caractère(s) non pris en charge, affiché(s) □  ·  ${lost} unsupported character(s) shown as □`,
+      { x: marginX, y: 32, size: 8, font: fontRegular, color: pal.muted }
+    );
+  }
   return pdfDoc.save();
 }
 
@@ -1025,6 +1078,7 @@ export async function convertMarkdownOrTextToPdfBytes(
 export async function extractTextAndMarkdownFromWorkspace(
   sourceDocs: LoadedSourceDoc[],
   pages: PageDescriptor[],
+  annotations: PageAnnotation[],
   docTitle = 'Document'
 ): Promise<{
   plainText: string;
@@ -1049,7 +1103,7 @@ export async function extractTextAndMarkdownFromWorkspace(
 
     const proxy = await getPdfjsProxy(src);
     const pdfPage = await proxy.getPage(pageDesc.sourcePageIndex + 1);
-    const textContent = await pdfPage.getTextContent();
+    const textContent = await shownTextContent(pdfPage, pageDesc, annotations);
 
     // Group items by Y coordinate (tolerance 4 pts)
     const rows: Array<{ y: number; fontSize: number; parts: Array<{ x: number; str: string }> }> = [];
@@ -1126,11 +1180,12 @@ export async function extractTextAndMarkdownFromWorkspace(
 export async function runLocalOcrOnPage(
   sourceDoc: LoadedSourceDoc,
   pageDesc: PageDescriptor,
+  annotations: PageAnnotation[],
   lang: 'fra+eng' | 'fra' | 'eng' = 'fra+eng',
   onProgress?: (percent: number, status: string) => void
 ): Promise<string> {
   const canvas = document.createElement('canvas');
-  await renderPageToCanvas(sourceDoc, pageDesc, canvas, 2.2, false);
+  await renderShownPage(sourceDoc, pageDesc, annotations, canvas, 2.2, false);
 
   const { createWorker } = await import('tesseract.js');
   const localOpts = getLocalTesseractWorkerOptions();
@@ -1156,7 +1211,8 @@ export async function runLocalOcrOnPage(
  */
 export async function extractAllImagesFromWorkspace(
   sourceDocs: LoadedSourceDoc[],
-  pages: PageDescriptor[]
+  pages: PageDescriptor[],
+  annotations: PageAnnotation[]
 ): Promise<ExtractedImageItem[]> {
   const extracted: ExtractedImageItem[] = [];
 
@@ -1249,7 +1305,7 @@ export async function extractAllImagesFromWorkspace(
     // Also include high-DPI page render if no standalone XObject bitmap was found on this page
     if (foundEmbeddedOnPage === 0) {
       const c = document.createElement('canvas');
-      await renderPageToCanvas(src, pageDesc, c, 2.0, false);
+      await renderShownPage(src, pageDesc, annotations, c, 2.0, false);
       const dataUrl = c.toDataURL('image/png');
       const base64 = dataUrl.split(',')[1] || '';
       const bin = atob(base64);
@@ -1292,7 +1348,7 @@ export async function encryptPdfBytesWithPassword(
     allowModifying?: boolean;
   }
 ): Promise<Uint8Array> {
-  if (!userPassword.trim()) return pdfBytes;
+  if (!userPassword.trim()) throw new Error('PDF password missing');
   if (!isPdfPasswordProtectionAvailable()) {
     throw new Error('PDF password protection is not available on iOS.');
   }
@@ -1342,7 +1398,8 @@ export async function unlockPasswordProtectedPdfBytes(
     });
     const pdfProxy = await loadingTask.promise;
     const outPdf = await PDFDocument.create();
-    outPdf.setProducer('Kaona Files Unlocked Engine');
+    outPdf.setProducer(UNLOCKED_PRODUCER);
+    if (await isRedactedFile(encryptedBytes)) markRedacted(outPdf);
     const ocrFont = await outPdf.embedFont(StandardFonts.Helvetica);
 
     const canvas = document.createElement('canvas');
@@ -1414,7 +1471,10 @@ export async function unlockPasswordProtectedPdfBytes(
     await pdfProxy.destroy();
     return outPdf.save();
   } catch {
-    throw new Error('Mot de passe incorrect ou fichier PDF illisible');
+    // Un accent collé séparé de sa lettre : l'export chiffre avec la forme composée, celle du clavier.
+    const composed = password.normalize('NFC');
+    if (composed !== password) return unlockPasswordProtectedPdfBytes(encryptedBytes, composed);
+    throw new Error(tx`Mot de passe incorrect ou fichier PDF illisible`);
   }
 }
 
@@ -1427,10 +1487,7 @@ export async function sanitizeAndRepairPdfBytes(
 ): Promise<Uint8Array> {
   if (!deepRebuild) {
     try {
-      const srcDoc = await PDFDocument.load(pdfBytes, {
-        ignoreEncryption: true,
-        updateMetadata: false,
-      });
+      const srcDoc = await loadWritablePdf(pdfBytes, { updateMetadata: false });
       const cleanDoc = await PDFDocument.create();
       const indices = srcDoc.getPageIndices();
       // Strip page-level annotations and actions on the source pages, BEFORE copyPages: deleting
@@ -1442,18 +1499,22 @@ export async function sanitizeAndRepairPdfBytes(
         node.delete(PDFName.of('AA'));
         node.delete(PDFName.of('B'));
       }
+      markLayers(srcDoc);
       const copiedPages = await cleanDoc.copyPages(srcDoc, indices);
       for (const p of copiedPages) {
         cleanDoc.addPage(p);
       }
+      writeLayers(cleanDoc);
       cleanDoc.setTitle('');
       cleanDoc.setAuthor('');
       cleanDoc.setSubject('');
       cleanDoc.setKeywords([]);
-      cleanDoc.setCreator('Kaona Files Sanitizer');
-      cleanDoc.setProducer('Kaona Files Sanitizer');
+      cleanDoc.setCreator(`${APP_NAME} Sanitizer`);
+      cleanDoc.setProducer(`${APP_NAME} Sanitizer`);
+      carryMark(srcDoc, cleanDoc);
       return await cleanDoc.save({ useObjectStreams: true });
-    } catch {
+    } catch (err) {
+      if (isProtectedPdfError(err)) throw err;
       // Fall through to deep visual stream reconstruction
     }
   }
@@ -1465,7 +1526,9 @@ export async function sanitizeAndRepairPdfBytes(
  * 8. 4-UP GRID (4 PAGES PER A4 SHEET) & BOOKLET IMPOSITION (MODE LIVRET PLIABLE)
  */
 export async function createFourUpPdfBytes(sourcePdfBytes: Uint8Array): Promise<Uint8Array> {
-  const srcDoc = await PDFDocument.load(sourcePdfBytes, { ignoreEncryption: true });
+  const srcDoc = await loadWritablePdf(sourcePdfBytes);
+  fillEmptyPages(srcDoc);
+  markLayers(srcDoc);
   const outDoc = await PDFDocument.create();
   const pageCount = srcDoc.getPageCount();
 
@@ -1498,11 +1561,14 @@ export async function createFourUpPdfBytes(sourcePdfBytes: Uint8Array): Promise<
       });
     }
   }
+  writeLayers(outDoc);
   return outDoc.save();
 }
 
 export async function createBookletPdfBytes(sourcePdfBytes: Uint8Array): Promise<Uint8Array> {
-  const srcDoc = await PDFDocument.load(sourcePdfBytes, { ignoreEncryption: true });
+  const srcDoc = await loadWritablePdf(sourcePdfBytes);
+  fillEmptyPages(srcDoc);
+  markLayers(srcDoc);
   const outDoc = await PDFDocument.create();
   const rawCount = srcDoc.getPageCount();
   // Round up to multiple of 4 for saddle-stitch booklet folding
@@ -1555,6 +1621,7 @@ export async function createBookletPdfBytes(sourcePdfBytes: Uint8Array): Promise
     await drawSlot(rightIdx, true);
   }
 
+  writeLayers(outDoc);
   return outDoc.save();
 }
 
@@ -1686,10 +1753,11 @@ export function applyMagicEnhancementAndDeskewToCanvas(
  */
 export async function autoDetectWhitespaceCropBox(
   sourceDoc: LoadedSourceDoc,
-  pageDesc: PageDescriptor
+  pageDesc: PageDescriptor,
+  annotations: PageAnnotation[]
 ): Promise<CropBoxNormalized> {
   const c = document.createElement('canvas');
-  await renderPageToCanvas(sourceDoc, pageDesc, c, 1.0, false);
+  await renderShownPage(sourceDoc, pageDesc, annotations, c, 1.0, false);
   const ctx = c.getContext('2d')!;
   const { width, height } = c;
   const data = ctx.getImageData(0, 0, width, height).data;
@@ -1733,10 +1801,11 @@ export async function autoDetectWhitespaceCropBox(
 
 export async function autoDetectDeskewAngle(
   sourceDoc: LoadedSourceDoc,
-  pageDesc: PageDescriptor
+  pageDesc: PageDescriptor,
+  annotations: PageAnnotation[]
 ): Promise<number> {
   const c = document.createElement('canvas');
-  await renderPageToCanvas(sourceDoc, pageDesc, c, 0.75, false);
+  await renderShownPage(sourceDoc, pageDesc, annotations, c, 0.75, false);
   const ctx = c.getContext('2d')!;
   const { width, height } = c;
   const data = ctx.getImageData(0, 0, width, height).data;

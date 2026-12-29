@@ -9,8 +9,13 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
-import type { LoadedSourceDoc, PageDescriptor } from '../types/pdf';
-import { inspectPdfBytes, renderPageToCanvas, clearPdfjsCache } from '../utils/pdfEngine';
+import type { LoadedSourceDoc, PageAnnotation, PageDescriptor } from '../types/pdf';
+import { inspectPdfBytes, clearPdfjsCache } from '../utils/pdfEngine';
+import { renderShownPage } from '../utils/shownPages';
+import { safetyString } from '../i18n/safetyStrings';
+import { useI18n } from '../i18n/I18nContext';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 export type CompareViewMode = 'side-by-side' | 'split' | 'overlay' | 'diff';
 
@@ -18,6 +23,7 @@ interface ComparePdfModalProps {
   isOpen: boolean;
   docASources: LoadedSourceDoc[];
   docAPages: PageDescriptor[];
+  docAAnnotations: PageAnnotation[];
   docATitle: string;
   initialPageIndex: number;
   onClose: () => void;
@@ -27,10 +33,12 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
   isOpen,
   docASources,
   docAPages,
+  docAAnnotations,
   docATitle,
   initialPageIndex,
   onClose,
 }) => {
+  const { language } = useI18n();
   const [viewMode, setViewMode] = useState<CompareViewMode>('split');
   const [pageIdx, setPageIdx] = useState<number>(initialPageIndex);
   const [splitPos, setSplitPos] = useState<number>(50); // 0..100%
@@ -63,14 +71,14 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
       if (!srcA) return;
 
       const canvasA = document.createElement('canvas');
-      await renderPageToCanvas(srcA, pageA, canvasA, 1.35, false);
+      await renderShownPage(srcA, pageA, docAAnnotations, canvasA, 1.35, false);
       if (!active) return;
       setImgADataUrl(canvasA.toDataURL('image/png'));
 
       const canvasB = document.createElement('canvas');
       if (docBSource && docBPages.length > 0) {
         const pageB = docBPages[Math.min(pageIdx, docBPages.length - 1)];
-        await renderPageToCanvas(docBSource, pageB, canvasB, 1.35, false);
+        await renderShownPage(docBSource, pageB, [], canvasB, 1.35, false);
       } else {
         // Default demo comparison if user hasn't uploaded Document B yet:
         // compare Page A against next page or a slightly annotated preview so the user can test immediately
@@ -78,7 +86,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
           docAPages[Math.min(pageIdx + 1, docAPages.length - 1)] || pageA;
         const fallbackSrc =
           docASources.find((s) => s.id === fallbackPage.sourceDocId) || srcA;
-        await renderPageToCanvas(fallbackSrc, fallbackPage, canvasB, 1.35, false);
+        await renderShownPage(fallbackSrc, fallbackPage, docAAnnotations, canvasB, 1.35, false);
       }
 
       if (!active) return;
@@ -159,14 +167,14 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
       setDocBPages(pages);
       setDocBName(file.name);
     } catch {
-      // ignore
+      window.alert(safetyString(language, 'cannotOpen', { name: file.name }));
     }
   };
 
   const maxPages = Math.max(docAPages.length, docBPages.length || 1);
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose}
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
     >
@@ -182,12 +190,12 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-semibold text-white flex items-center gap-2">
-                Comparateur Visuel de 2 PDF (A / B • Split • Superposition • Différences)
+                {tx`Comparateur Visuel de 2 PDF (A / B • Split • Superposition • Différences)`}
               </h2>
               <p className="text-xs text-[var(--k-dim)]">
                 Doc A : <strong className="text-white/90">{docATitle}</strong> vs Doc B :{' '}
                 <strong className="text-[var(--k-accent)]">
-                  {docBName || `Page suivante (importez un 2e PDF à droite)`}
+                  {docBName || tx`la page suivante du même document`}
                 </strong>
               </p>
             </div>
@@ -202,28 +210,28 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
                 onClick={() => setViewMode('split')}
               >
 <SplitSquareHorizontal className="h-3.5 w-3.5" />
-<span className="k-lab">Rideau A / B (Split)</span>
+<span className="k-lab">{tx`Rideau A / B`}</span>
 </button>
               <button role="radio" aria-checked={viewMode === 'side-by-side'}
                 type="button"
                 onClick={() => setViewMode('side-by-side')}
               >
 <Columns2 className="h-3.5 w-3.5" />
-<span className="k-lab">Côte à côte</span>
+<span className="k-lab">{tx`Côte à côte`}</span>
 </button>
               <button role="radio" aria-checked={viewMode === 'overlay'}
                 type="button"
                 onClick={() => setViewMode('overlay')}
               >
 <Layers className="h-3.5 w-3.5" />
-<span className="k-lab">Superposition</span>
+<span className="k-lab">{tx`Superposition`}</span>
 </button>
               <button role="radio" aria-checked={viewMode === 'diff'}
                 type="button"
                 onClick={() => setViewMode('diff')}
               >
 <Sparkles className="h-3.5 w-3.5" />
-<span className="k-lab">Différences ({diffRatioPercent}%)</span>
+<span className="k-lab">{tx`Différences (`}{diffRatioPercent}%)</span>
 </button>
             </div>
 
@@ -233,7 +241,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
               className="k-btn k-btn--primary text-xs py-1.5 px-3"
             >
               <Upload className="h-3.5 w-3.5" />
-              Choisir le PDF B à comparer…
+              {tx`Choisir le PDF B à comparer…`}
             </button>
             <input
               ref={fileInputRef}
@@ -243,7 +251,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
               className="hidden"
             />
 
-            <button
+            <button data-dialog-close aria-label={tx`Fermer`}
               type="button"
               onClick={onClose}
               className="k-btn k-btn k-btn--icon--ghost p-2 rounded-lg"
@@ -258,6 +266,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
           <div className="flex items-center gap-3">
             <button
               type="button"
+              aria-label={tx`Page précédente`}
               disabled={pageIdx === 0}
               onClick={() => setPageIdx((p) => Math.max(0, p - 1))}
               className="k-btn k-btn--icon py-1 px-2"
@@ -269,6 +278,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
             </span>
             <button
               type="button"
+              aria-label={tx`Page suivante`}
               disabled={pageIdx >= maxPages - 1}
               onClick={() => setPageIdx((p) => Math.min(maxPages - 1, p + 1))}
               className="k-btn k-btn--icon py-1 px-2"
@@ -279,8 +289,8 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
 
           {viewMode === 'split' && (
             <div className="flex items-center gap-3">
-              <span className="text-[var(--k-muted)]">Position du rideau A / B :</span>
-              <input
+              <span className="text-[var(--k-muted)]">{tx`Position du rideau A / B :`}</span>
+              <input aria-label={tx`Position du rideau A / B :`}
                 type="range"
                 min={5}
                 max={95}
@@ -294,8 +304,8 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
 
           {viewMode === 'overlay' && (
             <div className="flex items-center gap-3">
-              <span className="text-[var(--k-muted)]">Transparence Avant / Après :</span>
-              <input
+              <span className="text-[var(--k-muted)]">{tx`Transparence Avant / Après :`}</span>
+              <input aria-label={tx`Transparence Avant / Après :`}
                 type="range"
                 min={0}
                 max={1}
@@ -314,11 +324,17 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
             <div className="flex items-center gap-2">
               <span className="inline-block h-2.5 w-2.5 rounded-full bg-rose-500" />
               <span className="text-rose-300 font-medium">
-                Zones modifiées mises en évidence en rouge ({diffRatioPercent}% d’écart détecté)
+                {tx`Zones modifiées mises en évidence en rouge (`}{diffRatioPercent}{tx`% d’écart détecté)`}
               </span>
             </div>
           )}
         </div>
+
+        {!docBSource && (
+          <p className="px-6 py-2 text-xs text-amber-200 border-b border-white/8">
+            {tx`Aucun second PDF choisi : chaque page est comparée à la suivante du même document. Choisissez le PDF B pour comparer deux fichiers.`}
+          </p>
+        )}
 
         {/* Viewport */}
         <div className="flex-1 overflow-auto p-6 flex items-center justify-center bg-black/40">
@@ -342,7 +358,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
 
               <div className="space-y-2 text-center">
                 <div className="text-xs font-semibold uppercase tracking-wider text-[var(--k-accent)]">
-                  Document B — {docBName || `Comparaison`}
+                  Document B — {docBName || tx`Comparaison`}
                 </div>
                 <div className="rounded-xl overflow-hidden border border-[var(--k-accent)]/40 bg-white shadow-2xl">
                   {imgBDataUrl && (
@@ -428,7 +444,7 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
               {diffDataUrl && (
                 <img
                   src={diffDataUrl}
-                  alt="Différences"
+                  alt={tx`Différences`}
                   draggable={false}
                   className="w-full h-auto block pointer-events-none"
                 />
@@ -437,6 +453,6 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

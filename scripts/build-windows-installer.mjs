@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { rcedit } from 'rcedit';
 import { flipFuses, FuseVersion, FuseV1Options } from '@electron/fuses';
 import { checkFfmpegBundle, ffmpegToShip } from './ffmpeg-bundle.mjs';
+import { APP_NAME, BRAND, BRAND_NAME } from './brand.mjs';
 
 const require = createRequire(import.meta.url);
 const asar = require('@electron/asar');
@@ -28,7 +29,7 @@ const SHIPPED_LICENSE_DIRS = ['fonts', 'tesseract', 'pdfjs-cmaps'];
  * Embeds the expected hash of resources/app.asar in the executable, as Electron reads it on
  * Windows when the EnableEmbeddedAsarIntegrityValidation fuse is on: resource type "INTEGRITY",
  * name "ELECTRONASAR", content [{ file, alg, value }] where value is the SHA-256 (hex) of the
- * ASAR header string. Same layout as @electron/packager (same code as Kaona Wheel).
+ * ASAR header string. Same layout as @electron/packager (same code as Kaolu Ring).
  */
 function embedAsarIntegrity(exePath, asarPath) {
   const headerHash = crypto
@@ -64,7 +65,7 @@ const iconIco = path.join(root, 'build', 'icon.ico');
 /**
  * Uninstall lines for exactly the files this installer writes: one `Delete` per file, then one
  * non-recursive `RMDir` per folder, deepest first. The user may have picked a folder that holds
- * other files, so no wildcard and no recursive delete (same approach as Kaona Wheel and Create).
+ * other files, so no wildcard and no recursive delete (same approach as Kaolu Ring and Create).
  */
 function buildUninstallLines(rootDir) {
   const files = [];
@@ -88,6 +89,88 @@ function buildUninstallLines(rootDir) {
     ...dirs.map((rel) => `  RMDir "${nsisPath(rel)}"`),
   ].join('\n');
 }
+
+// Earlier names whose setup may still be installed next to this one, the most recent first.
+// ("Kaona PDF" installs were already replaced in place by "Kaona Files".)
+const EARLIER_SETUPS = BRAND.earlierAppNames.filter((name) => name !== 'Kaona PDF');
+const DATA_DIR_NAMES = [APP_NAME, ...EARLIER_SETUPS];
+const nsisVar = (name) => name.replace(/ /g, '');
+const eachLine = (list, line) => list.map(line).join('\n');
+
+/** .onInit: is there an install under this name, and which folder should the new one go next to? */
+const findEarlier = (name) => {
+  const id = nsisVar(name);
+  const tail = name.length + 1; // "\\<name>"
+  return `
+      StrCpy $${id}Dir ""
+      ReadRegStr $1 HKCU "Software\\${name}" "Install_Dir"
+      StrCmp $1 "" ${id}_found
+      IfFileExists "$1\\${name}.exe" 0 ${id}_found
+        StrCpy $${id}Dir $1
+        ; First setup under the new name, no folder asked for (/D): next to the earlier one, which
+        ; the user may have chosen.
+        ReadRegStr $2 HKCU "Software\\${APP_NAME}" "Install_Dir"
+        StrCmp $2 "" 0 ${id}_found
+        StrCmp $INSTDIR "$LOCALAPPDATA\\Programs\\${APP_NAME}" 0 ${id}_found
+        StrCpy $2 $1 "" -${tail}
+        StrCmp $2 "\\${name}" 0 ${id}_found
+        StrCpy $2 $1 -${tail}
+        StrCpy $INSTDIR "$2\\${APP_NAME}"
+      ${id}_found:`;
+};
+
+/** Closes the app of an earlier install, before anything is written. */
+const closeEarlier = (name) => {
+  const id = nsisVar(name);
+  return `
+      StrCmp $${id}Dir "" ${id}_closed
+        StrCpy $R8 "$${id}Dir\\${name}.exe"
+        Call CloseRunningApp
+      ${id}_closed:
+      ; Read before any uninstaller runs: it removes this entry.
+      ReadRegStr $${id}Open HKCU "Software\\Classes\\Applications\\${name}.exe\\shell\\open\\command" ""`;
+};
+
+/** Install under an earlier name: its own uninstaller removes the files it wrote, its shortcuts and its registry entries. */
+const removeEarlier = (name) => {
+  const id = nsisVar(name);
+  return `
+      StrCmp $${id}Dir "" ${id}_removed
+      StrCmp $${id}Dir $INSTDIR ${id}_removed
+        IfFileExists "$${id}Dir\\Uninstall ${name}.exe" 0 ${id}_entries
+          ; _?= keeps it in place, so that ExecWait really waits; it cannot delete itself then.
+          ExecWait '"$${id}Dir\\Uninstall ${name}.exe" /S _?=$${id}Dir'
+          Delete "$${id}Dir\\Uninstall ${name}.exe"
+          RMDir "$${id}Dir"
+        ${id}_entries:
+        ; What is left when that uninstaller was missing
+        DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${name}"
+        DeleteRegKey HKCU "Software\\${name}"
+        DeleteRegValue HKCU "Software\\RegisteredApplications" "${name}"
+        Delete "$DESKTOP\\${name}.lnk"
+        Delete "$SMPROGRAMS\\${name}\\${name}.lnk"
+        RMDir "$SMPROGRAMS\\${name}"
+      ${id}_removed:`;
+};
+
+/** A file type the user bound to "<earlier name>.exe" itself keeps opening; not offered in "Open with". */
+const keepOpening = (name) => {
+  const id = nsisVar(name);
+  const key = `Software\\Classes\\Applications\\${name}.exe`;
+  return `
+      StrCmp "$${id}Dir$${id}Open" "" ${id}_opens
+        WriteRegStr HKCU "${key}" "NoOpenWith" ""
+        WriteRegStr HKCU "${key}" "FriendlyAppName" "${APP_NAME}"
+        WriteRegStr HKCU "${key}\\DefaultIcon" "" "$INSTDIR\\${APP_NAME}.exe,0"
+        WriteRegStr HKCU "${key}\\shell\\open\\command" "" '"$INSTDIR\\${APP_NAME}.exe" "%1"'
+      ${id}_opens:`;
+};
+
+const schemeKeys = (scheme) => `  WriteRegStr HKCU "Software\\Classes\\${scheme}" "" "URL:${APP_NAME} Protocol"
+  WriteRegStr HKCU "Software\\Classes\\${scheme}" "URL Protocol" ""
+  WriteRegStr HKCU "Software\\Classes\\${scheme}\\DefaultIcon" "" "$INSTDIR\\${APP_NAME}.exe,0"
+  WriteRegStr HKCU "Software\\Classes\\${scheme}\\shell\\open\\command" "" '"$INSTDIR\\${APP_NAME}.exe" "%1"'`;
+const URL_SCHEMES = [BRAND.urlScheme, ...BRAND.earlierUrlSchemes];
 
 async function main() {
   console.log('1. Préparation de release/win-unpacked...');
@@ -136,7 +219,7 @@ async function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const prodPkg = {
     name: pkg.name,
-    productName: 'Kaona Files',
+    productName: APP_NAME,
     version: pkg.version,
     description: pkg.description,
     author: pkg.author,
@@ -153,20 +236,20 @@ async function main() {
   await asar.createPackage(appResourcesDir, appAsarPath);
   fs.rmSync(appResourcesDir, { recursive: true, force: true });
 
-  // Rename electron.exe -> Kaona Files.exe and stamp official icon & metadata via rcedit
+  // Rename electron.exe -> Kaolu Files.exe and stamp official icon & metadata via rcedit
   const oldExe = path.join(unpackedDir, 'electron.exe');
-  const newExe = path.join(unpackedDir, 'Kaona Files.exe');
+  const newExe = path.join(unpackedDir, `${APP_NAME}.exe`);
   fs.renameSync(oldExe, newExe);
 
-  console.log('2. Application de l’icône officielle Kaona Files sur Kaona Files.exe...');
+  console.log(`2. Application de l’icône officielle ${APP_NAME} sur ${APP_NAME}.exe...`);
   await rcedit(newExe, {
     icon: iconIco,
     'version-string': {
-      ProductName: 'Kaona Files',
-      FileDescription: 'Kaona Files Studio',
+      ProductName: APP_NAME,
+      FileDescription: `${APP_NAME} Studio`,
       CompanyName: 'Kaonaya',
       LegalCopyright: 'Copyright © 2026 Lucas Moreau (Kaonaya)',
-      OriginalFilename: 'Kaona Files.exe',
+      OriginalFilename: `${APP_NAME}.exe`,
     },
     'file-version': pkg.version,
     'product-version': pkg.version,
@@ -198,7 +281,7 @@ async function main() {
   ];
   const makensis = makensisCandidates.find((p) => fs.existsSync(p));
 
-  const setupExePath = path.join(releaseDir, `Kaona Files_${pkg.version}_x64-setup.exe`);
+  const setupExePath = path.join(releaseDir, `${APP_NAME}_${pkg.version}_x64-setup.exe`);
 
   if (makensis && !skipInstaller) {
     console.log('3. Compilation de l’installeur Windows NSIS :', setupExePath);
@@ -207,28 +290,28 @@ async function main() {
     const nsiContent = `
 Unicode true
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 
-Name "Kaona Files"
+Name "${APP_NAME}"
 OutFile "${setupExePath.replace(/\\/g, '\\\\')}"
-InstallDir "$LOCALAPPDATA\\Programs\\Kaona Files"
-InstallDirRegKey HKCU "Software\\Kaona Files" "Install_Dir"
+InstallDir "$LOCALAPPDATA\\Programs\\${APP_NAME}"
+InstallDirRegKey HKCU "Software\\${APP_NAME}" "Install_Dir"
 RequestExecutionLevel user
 
 VIProductVersion "${pkg.version}.0"
-VIAddVersionKey /LANG=0 "ProductName" "Kaona Files"
+VIAddVersionKey /LANG=0 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=0 "CompanyName" "Kaonaya"
 VIAddVersionKey /LANG=0 "LegalCopyright" "Copyright © 2026 Lucas Moreau (Kaonaya)"
-VIAddVersionKey /LANG=0 "FileDescription" "Kaona Files Setup"
+VIAddVersionKey /LANG=0 "FileDescription" "${APP_NAME} Setup"
 VIAddVersionKey /LANG=0 "FileVersion" "${pkg.version}"
 VIAddVersionKey /LANG=0 "ProductVersion" "${pkg.version}"
 
     !define MUI_ICON "${iconIco.replace(/\\/g, '\\\\')}"
     !define MUI_UNICON "${iconIco.replace(/\\/g, '\\\\')}"
     !define MUI_ABORTWARNING
-    !define MUI_FINISHPAGE_RUN "$INSTDIR\\Kaona Files.exe"
-    ; The app only starts if the user ticks this box (no finish page at all
-    ; with /S, so silent installs and updates never launch it). No Run key; start at login
-    ; is opt-in in the app's Settings.
+    !define MUI_FINISHPAGE_RUN "$INSTDIR\\${APP_NAME}.exe"
+    ; The app only starts if the user ticks this box, or after an update asked from the app
+    ; itself (/REOPEN). No Run key; start at login is opt-in in the app's Settings.
     !define MUI_FINISHPAGE_RUN_NOTCHECKED
 
 
@@ -257,34 +340,113 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${pkg.version}"
     !insertmacro MUI_LANGUAGE "Korean"
     !insertmacro MUI_LANGUAGE "SimpChinese"
 
-    Var HasExplicitInstallLang
+    LangString CloseAppText \${LANG_ENGLISH} "${APP_NAME} is still open. Quit it from its icon near the clock, then click Retry."
+    LangString CloseAppText \${LANG_FRENCH} "${APP_NAME} est encore ouverte. Quittez-la depuis son icône près de l'horloge, puis cliquez sur Réessayer."
+    LangString CloseAppText \${LANG_SPANISH} "${APP_NAME} sigue abierta. Ciérrela desde su icono junto al reloj y haga clic en Reintentar."
+    LangString CloseAppText \${LANG_GERMAN} "${APP_NAME} ist noch geöffnet. Beenden Sie die App über ihr Symbol neben der Uhr und klicken Sie auf Wiederholen."
+    LangString CloseAppText \${LANG_ITALIAN} "${APP_NAME} è ancora aperta. Chiudila dall'icona vicino all'orologio, poi fai clic su Riprova."
+    LangString CloseAppText \${LANG_PORTUGUESE} "O ${APP_NAME} ainda está aberto. Feche-o pelo ícone junto ao relógio e clique em Repetir."
+    LangString CloseAppText \${LANG_DUTCH} "${APP_NAME} is nog open. Sluit de app via het pictogram bij de klok en klik op Opnieuw."
+    LangString CloseAppText \${LANG_POLISH} "${APP_NAME} jest nadal otwarta. Zamknij ją, używając ikony obok zegara, i kliknij Ponów próbę."
+    LangString CloseAppText \${LANG_TURKISH} "${APP_NAME} hâlâ açık. Saatin yanındaki simgesinden kapatın, ardından Yeniden Dene’ye tıklayın."
+    LangString CloseAppText \${LANG_RUSSIAN} "${APP_NAME} ещё открыта. Закройте её через значок рядом с часами и нажмите «Повторить»."
+    LangString CloseAppText \${LANG_ARABIC} "لا يزال ${APP_NAME} مفتوحًا. أغلقه من أيقونته بجوار الساعة، ثم انقر على إعادة المحاولة."
+    LangString CloseAppText \${LANG_SWEDISH} "${APP_NAME} är fortfarande öppet. Avsluta appen via ikonen vid klockan och klicka på Försök igen."
+    LangString CloseAppText \${LANG_JAPANESE} "${APP_NAME} がまだ開いています。時計の横のアイコンから終了し、「再試行」をクリックしてください。"
+    LangString CloseAppText \${LANG_KOREAN} "${APP_NAME}가 아직 열려 있습니다. 시계 옆 아이콘에서 종료한 다음 다시 시도를 클릭하세요."
+    LangString CloseAppText \${LANG_SIMPCHINESE} "${APP_NAME} 仍在运行。请从时钟旁的图标退出，然后点击“重试”。"
 
-    ; The install folder must be a dedicated "Kaona Files" folder (12 = length of "\\Kaona Files"):
+; The program file cannot be opened for writing while the app runs. The app is asked to quit through
+; a file it watches (electron/windows-setup.cjs). Still open after 15 s: the user is asked to close
+; it; in silent mode the setup stops, before it has replaced anything.
+; $R8: program file. The request goes to every data folder the app may be running on.
+!macro AskQuit NAME
+  IfFileExists "$APPDATA\\\${NAME}\\*.*" 0 +4
+    CreateDirectory "$APPDATA\\\${NAME}\\setup"
+    FileOpen $R1 "$APPDATA\\\${NAME}\\setup\\quit-request" w
+    FileClose $R1
+!macroend
+!macro ForgetQuit NAME
+  Delete "$APPDATA\\\${NAME}\\setup\\quit-request"
+!macroend
+!macro CloseAppFunction UN
+Function \${UN}CloseRunningApp
+  IfFileExists "$R8" 0 close_done
+  close_ask:
+  StrCpy $R2 0
+  close_try:
+    ClearErrors
+    FileOpen $R0 "$R8" a
+    IfErrors 0 close_free
+    IntCmp $R2 0 0 close_wait close_wait
+${eachLine(DATA_DIR_NAMES, (name) => `      !insertmacro AskQuit "${name}"`)}
+    close_wait:
+    Sleep 500
+    IntOp $R2 $R2 + 1
+    IntCmp $R2 30 0 close_try 0
+${eachLine(DATA_DIR_NAMES, (name) => `  !insertmacro ForgetQuit "${name}"`)}
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(CloseAppText)" /SD IDCANCEL IDRETRY close_ask
+  SetErrorLevel 2
+  Abort
+  close_free:
+  FileClose $R0
+${eachLine(DATA_DIR_NAMES, (name) => `  !insertmacro ForgetQuit "${name}"`)}
+  ; The app's helper processes release their files.
+  Sleep 800
+  close_done:
+FunctionEnd
+!macroend
+!insertmacro CloseAppFunction ""
+!insertmacro CloseAppFunction "un."
+
+    Var HasExplicitInstallLang
+    ; Folder of an install under each earlier name ("" when there is none), and its "open" command
+${eachLine(EARLIER_SETUPS, (name) => `    Var ${nsisVar(name)}Dir\n    Var ${nsisVar(name)}Open`)}
+    Var EarlierAutoLaunch
+
+    ; The install folder must be a dedicated "${APP_NAME}" folder:
     ; the upgrade step and the uninstaller only ever delete inside it.
     Function .onVerifyInstDir
-      StrCpy $0 $INSTDIR "" -12
-      StrCmp $0 "\\Kaona Files" +2
+      StrCpy $0 $INSTDIR "" -${APP_NAME.length + 1}
+      StrCmp $0 "\\${APP_NAME}" +2
         Abort
     FunctionEnd
 
     Function .onInit
       StrCpy $HasExplicitInstallLang "0"
-      ReadRegStr $0 HKCU "Software\\Kaona Files" "Install_Lang"
+      ReadRegStr $0 HKCU "Software\\${APP_NAME}" "Install_Lang"
+${eachLine(EARLIER_SETUPS, (name) => `      StrCmp $0 "" 0 +2
+        ReadRegStr $0 HKCU "Software\\${name}" "Install_Lang"`)}
       StrCmp $0 "" check_silent 0
       StrCpy $LANGUAGE $0
       StrCpy $HasExplicitInstallLang "1"
       check_silent:
       ; No language picker: no LangDLL.dll written to %TEMP%, the installer
       ; follows the system language (English fallback).
+${eachLine(EARLIER_SETUPS, findEarlier)}
     FunctionEnd
 
-    Section "Kaona Files" SecMain
+    Section "${APP_NAME}" SecMain
+${eachLine(EARLIER_SETUPS, closeEarlier)}
+      StrCpy $R8 "$INSTDIR\\${APP_NAME}.exe"
+      Call CloseRunningApp
       SetOutPath "$INSTDIR"
       ; Older versions shipped the app as a plain folder: remove it when upgrading in place
       RMDir /r "$INSTDIR\\resources\\app"
       File /r "${unpackedDir.replace(/\\/g, '\\\\')}\\*.*"
 
-      ; Legacy "Kaona PDF" entries (pre-rename, up to 2.4.3): drop them so only "Kaona Files" is
+      ; Installs under an earlier name are removed before the new entries are written below. User data is
+      ; not touched: the app copies it at its first start (electron/data-migration.cjs).
+      ReadRegStr $EarlierAutoLaunch HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "fr.lucasmoreau.kaona.pdf"
+${eachLine(EARLIER_SETUPS, removeEarlier)}
+      ; Start at login stays on when an earlier install had it on.
+      StrCmp "${EARLIER_SETUPS.map((name) => `$${nsisVar(name)}Dir`).join('')}" "" earlier_login_done
+      StrCmp $EarlierAutoLaunch "" earlier_login_done
+        WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "fr.lucasmoreau.kaona.pdf" '"$INSTDIR\\${APP_NAME}.exe"'
+      earlier_login_done:
+${eachLine(EARLIER_SETUPS, keepOpening)}
+
+      ; Legacy "Kaona PDF" entries (pre-rename, up to 2.4.3): drop them so only "${APP_NAME}" is
       ; listed. Each one is removed only when it is actually there (EnumRegKey and
       ; ReadRegStr set the error flag when the key or value is missing), so a clean install
       ; deletes nothing in the registry.
@@ -312,44 +474,44 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${pkg.version}"
         RMDir "$SMPROGRAMS\\Kaona PDF"
       legacy_menu_done:
 
-      WriteRegStr HKCU "Software\\Kaona Files" "Install_Dir" "$INSTDIR"
+      WriteRegStr HKCU "Software\\${APP_NAME}" "Install_Dir" "$INSTDIR"
       StrCmp $HasExplicitInstallLang "1" 0 skip_install_lang
-      WriteRegStr HKCU "Software\\Kaona Files" "Install_Lang" "$LANGUAGE"
+      WriteRegStr HKCU "Software\\${APP_NAME}" "Install_Lang" "$LANGUAGE"
       skip_install_lang:
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kaona Files" "DisplayName" "Kaona Files"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kaona Files" "DisplayIcon" "$INSTDIR\\Kaona Files.exe"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kaona Files" "DisplayVersion" "${pkg.version}"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kaona Files" "Publisher" "Kaonaya"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kaona Files" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kaona Files" "UninstallString" '"$INSTDIR\\Uninstall Kaona Files.exe"'
-  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kaona Files" "NoModify" 1
-  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kaona Files" "NoRepair" 1
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_NAME}" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_NAME}" "DisplayIcon" "$INSTDIR\\${APP_NAME}.exe"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_NAME}" "DisplayVersion" "${pkg.version}"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_NAME}" "Publisher" "Kaonaya"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_NAME}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_NAME}" "UninstallString" '"$INSTDIR\\Uninstall ${APP_NAME}.exe"'
+  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_NAME}" "NoModify" 1
+  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_NAME}" "NoRepair" 1
 
   ; Localized File Associations for .md, .markdown, .mdx and .pdf
-  StrCpy $1 "Open with Kaona Files"
+  StrCpy $1 "Open with ${APP_NAME}"
   StrCmp $LANGUAGE "1036" 0 +2
-  StrCpy $1 "Ouvrir avec Kaona Files"
+  StrCpy $1 "Ouvrir avec ${APP_NAME}"
 
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Markdown" "" "Kaona Markdown Document"
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Markdown" "FriendlyTypeName" "Kaona Markdown Document"
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Markdown\\DefaultIcon" "" "$INSTDIR\\Kaona Files.exe,0"
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Markdown" "" "${BRAND_NAME} Markdown Document"
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Markdown" "FriendlyTypeName" "${BRAND_NAME} Markdown Document"
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Markdown\\DefaultIcon" "" "$INSTDIR\\${APP_NAME}.exe,0"
   WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Markdown\\shell\\open" "" "$1"
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Markdown\\shell\\open" "Icon" "$INSTDIR\\Kaona Files.exe,0"
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Markdown\\shell\\open\\command" "" '"$INSTDIR\\Kaona Files.exe" "%1"'
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Markdown\\shell\\open" "Icon" "$INSTDIR\\${APP_NAME}.exe,0"
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Markdown\\shell\\open\\command" "" '"$INSTDIR\\${APP_NAME}.exe" "%1"'
 
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Document" "" "Kaona Files Document"
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Document" "FriendlyTypeName" "Kaona Files Document"
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Document\\DefaultIcon" "" "$INSTDIR\\Kaona Files.exe,0"
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Document" "" "${APP_NAME} Document"
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Document" "FriendlyTypeName" "${APP_NAME} Document"
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Document\\DefaultIcon" "" "$INSTDIR\\${APP_NAME}.exe,0"
   WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Document\\shell\\open" "" "$1"
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Document\\shell\\open" "Icon" "$INSTDIR\\Kaona Files.exe,0"
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Document\\shell\\open\\command" "" '"$INSTDIR\\Kaona Files.exe" "%1"'
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Document\\shell\\open" "Icon" "$INSTDIR\\${APP_NAME}.exe,0"
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Document\\shell\\open\\command" "" '"$INSTDIR\\${APP_NAME}.exe" "%1"'
 
   WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Keynote" "" "Apple Keynote Presentation"
   WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Keynote" "FriendlyTypeName" "Apple Keynote Presentation"
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Keynote\\DefaultIcon" "" "$INSTDIR\\Kaona Files.exe,0"
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Keynote\\DefaultIcon" "" "$INSTDIR\\${APP_NAME}.exe,0"
   WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Keynote\\shell\\open" "" "$1"
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Keynote\\shell\\open" "Icon" "$INSTDIR\\Kaona Files.exe,0"
-  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Keynote\\shell\\open\\command" "" '"$INSTDIR\\Kaona Files.exe" "%1"'
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Keynote\\shell\\open" "Icon" "$INSTDIR\\${APP_NAME}.exe,0"
+  WriteRegStr HKCU "Software\\Classes\\KaonaPDF.Keynote\\shell\\open\\command" "" '"$INSTDIR\\${APP_NAME}.exe" "%1"'
 
   WriteRegStr HKCU "Software\\Classes\\.md" "" "KaonaPDF.Markdown"
   WriteRegStr HKCU "Software\\Classes\\.md\\OpenWithProgids" "KaonaPDF.Markdown" ""
@@ -369,63 +531,70 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${pkg.version}"
   WriteRegStr HKCU "Software\\Classes\\.fb2\\OpenWithProgids" "KaonaPDF.Document" ""
   WriteRegStr HKCU "Software\\Classes\\.cbz\\OpenWithProgids" "KaonaPDF.Document" ""
 
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe" "FriendlyAppName" "Kaona Files"
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\DefaultIcon" "" "$INSTDIR\\Kaona Files.exe,0"
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\shell\\open\\command" "" '"$INSTDIR\\Kaona Files.exe" "%1"'
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".md" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".markdown" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".mdx" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".pdf" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".epub" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".fb2" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".cbz" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".key" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".pptx" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".docx" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".odt" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".xlsx" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".csv" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".html" ""
-  WriteRegStr HKCU "Software\\Classes\\Applications\\Kaona Files.exe\\SupportedTypes" ".txt" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe" "FriendlyAppName" "${APP_NAME}"
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\DefaultIcon" "" "$INSTDIR\\${APP_NAME}.exe,0"
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\shell\\open\\command" "" '"$INSTDIR\\${APP_NAME}.exe" "%1"'
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".md" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".markdown" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".mdx" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".pdf" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".epub" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".fb2" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".cbz" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".key" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".pptx" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".docx" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".odt" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".xlsx" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".csv" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".html" ""
+  WriteRegStr HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe\\SupportedTypes" ".txt" ""
 
-  WriteRegStr HKCU "Software\\Classes\\kaona-pdf" "" "URL:Kaona Files Protocol"
-  WriteRegStr HKCU "Software\\Classes\\kaona-pdf" "URL Protocol" ""
-  WriteRegStr HKCU "Software\\Classes\\kaona-pdf\\DefaultIcon" "" "$INSTDIR\\Kaona Files.exe,0"
-  WriteRegStr HKCU "Software\\Classes\\kaona-pdf\\shell\\open\\command" "" '"$INSTDIR\\Kaona Files.exe" "%1"'
+  ; The current scheme, then the earlier ones: installed browser extensions still use kaona-pdf
+${eachLine(URL_SCHEMES, schemeKeys)}
 
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities" "ApplicationName" "Kaona Files"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities" "ApplicationDescription" "Kaona Files, PDF, EPUB, Keynote, Office & Markdown Studio"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".md" "KaonaPDF.Markdown"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".markdown" "KaonaPDF.Markdown"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".mdx" "KaonaPDF.Markdown"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".pdf" "KaonaPDF.Document"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".epub" "KaonaPDF.Document"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".fb2" "KaonaPDF.Document"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".cbz" "KaonaPDF.Document"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".key" "KaonaPDF.Keynote"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".pptx" "KaonaPDF.Keynote"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".docx" "KaonaPDF.Document"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".odt" "KaonaPDF.Document"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".xlsx" "KaonaPDF.Document"
-  WriteRegStr HKCU "Software\\Kaona Files\\Capabilities\\FileAssociations" ".csv" "KaonaPDF.Document"
-  WriteRegStr HKCU "Software\\RegisteredApplications" "Kaona Files" "Software\\Kaona Files\\Capabilities"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities" "ApplicationName" "${APP_NAME}"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities" "ApplicationDescription" "${APP_NAME}, PDF, EPUB, Keynote, Office & Markdown Studio"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".md" "KaonaPDF.Markdown"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".markdown" "KaonaPDF.Markdown"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".mdx" "KaonaPDF.Markdown"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".pdf" "KaonaPDF.Document"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".epub" "KaonaPDF.Document"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".fb2" "KaonaPDF.Document"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".cbz" "KaonaPDF.Document"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".key" "KaonaPDF.Keynote"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".pptx" "KaonaPDF.Keynote"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".docx" "KaonaPDF.Document"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".odt" "KaonaPDF.Document"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".xlsx" "KaonaPDF.Document"
+  WriteRegStr HKCU "Software\\${APP_NAME}\\Capabilities\\FileAssociations" ".csv" "KaonaPDF.Document"
+  WriteRegStr HKCU "Software\\RegisteredApplications" "${APP_NAME}" "Software\\${APP_NAME}\\Capabilities"
 
   System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
 
-  WriteUninstaller "$INSTDIR\\Uninstall Kaona Files.exe"
+  WriteUninstaller "$INSTDIR\\Uninstall ${APP_NAME}.exe"
 
-  CreateDirectory "$SMPROGRAMS\\Kaona Files"
-  CreateShortcut "$SMPROGRAMS\\Kaona Files\\Kaona Files.lnk" "$INSTDIR\\Kaona Files.exe" "" "$INSTDIR\\Kaona Files.exe" 0
-  CreateShortcut "$DESKTOP\\Kaona Files.lnk" "$INSTDIR\\Kaona Files.exe" "" "$INSTDIR\\Kaona Files.exe" 0
+  CreateDirectory "$SMPROGRAMS\\${APP_NAME}"
+  CreateShortcut "$SMPROGRAMS\\${APP_NAME}\\${APP_NAME}.lnk" "$INSTDIR\\${APP_NAME}.exe" "" "$INSTDIR\\${APP_NAME}.exe" 0
+  CreateShortcut "$DESKTOP\\${APP_NAME}.lnk" "$INSTDIR\\${APP_NAME}.exe" "" "$INSTDIR\\${APP_NAME}.exe" 0
+
+  ; Update asked from the app: it opens again once everything is in place.
+  ClearErrors
+  \${GetOptions} "$CMDLINE" "/REOPEN" $0
+  IfErrors reopen_done
+    Exec '"$INSTDIR\\${APP_NAME}.exe"'
+  reopen_done:
 SectionEnd
 
 Section "Uninstall"
-  Delete "$DESKTOP\\Kaona Files.lnk"
-  Delete "$SMPROGRAMS\\Kaona Files\\Kaona Files.lnk"
-  RMDir "$SMPROGRAMS\\Kaona Files"
+  StrCpy $R8 "$INSTDIR\\${APP_NAME}.exe"
+  Call un.CloseRunningApp
+  Delete "$DESKTOP\\${APP_NAME}.lnk"
+  Delete "$SMPROGRAMS\\${APP_NAME}\\${APP_NAME}.lnk"
+  RMDir "$SMPROGRAMS\\${APP_NAME}"
   ; Only the files this installer wrote; folders are removed only once empty
 ${uninstallLines}
-  Delete "$INSTDIR\\Uninstall Kaona Files.exe"
+  Delete "$INSTDIR\\Uninstall ${APP_NAME}.exe"
   RMDir "$INSTDIR"
   ; Start-at-login value the app writes when the user turns it on (named after its AppUserModelId)
   DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "fr.lucasmoreau.kaona.pdf"
@@ -458,11 +627,12 @@ ${uninstallLines}
   DeleteRegKey HKCU "Software\\Classes\\KaonaPDF.Markdown"
   DeleteRegKey HKCU "Software\\Classes\\KaonaPDF.Document"
   DeleteRegKey HKCU "Software\\Classes\\KaonaPDF.Keynote"
-  DeleteRegKey HKCU "Software\\Classes\\kaona-pdf"
-  DeleteRegKey HKCU "Software\\Classes\\Applications\\Kaona Files.exe"
-  DeleteRegValue HKCU "Software\\RegisteredApplications" "Kaona Files"
-  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Kaona Files"
-  DeleteRegKey HKCU "Software\\Kaona Files"
+${eachLine(URL_SCHEMES, (scheme) => `  DeleteRegKey HKCU "Software\\Classes\\${scheme}"`)}
+${eachLine(EARLIER_SETUPS, (name) => `  DeleteRegKey HKCU "Software\\Classes\\Applications\\${name}.exe"`)}
+  DeleteRegKey HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe"
+  DeleteRegValue HKCU "Software\\RegisteredApplications" "${APP_NAME}"
+  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_NAME}"
+  DeleteRegKey HKCU "Software\\${APP_NAME}"
 SectionEnd
 `;
     fs.writeFileSync(nsiScriptPath, '﻿' + nsiContent, 'utf8'); // BOM: makensis reads UTF-8 (©) correctly

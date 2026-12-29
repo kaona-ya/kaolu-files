@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Microsoft Store (MSIX / appx) tile and logo assets for Kaona Files.
+"""Microsoft Store (MSIX / appx) tile and logo assets for Kaolu Files.
 
 Writes build/appx/*.png from the canonical orb master (build/kaona-orb-master-512.png).
 electron-builder copies every file of build/appx into the package's assets folder; the

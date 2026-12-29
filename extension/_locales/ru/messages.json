@@ -1,17 +1,17 @@
 {
   "extName": {
-    "message": "Kaona Files — Чтение, Редактор и Студия Документов"
+    "message": "Kaolu Files — Чтение, Редактор и Студия Документов"
   },
   "extDescription": {
     "message": "Читайте, комментируйте, подписывайте, сжимайте и систематизируйте PDF и EPUB прямо в браузере. 100% локально."
   },
   "ctxOpenLink": {
-    "message": "Открыть ссылку в Kaona Files"
+    "message": "Открыть ссылку в Kaolu Files"
   },
   "ctxOpenPage": {
-    "message": "Открыть документ в Kaona Files"
+    "message": "Открыть документ в Kaolu Files"
   },
   "ctxOpenStudio": {
-    "message": "Открыть Kaona Files Studio"
+    "message": "Открыть Kaolu Files Studio"
   }
 }

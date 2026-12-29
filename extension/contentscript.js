@@ -1,4 +1,4 @@
-// Kaona Files — Lightweight Content-Script Fallback
+// Kaolu Files — Lightweight Content-Script Fallback
 // Zero overhead on HTML pages; catches any MIME-sniffed PDF document that bypassed DNR headers.
 
 (() => {

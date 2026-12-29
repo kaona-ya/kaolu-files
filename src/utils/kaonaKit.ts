@@ -2,8 +2,13 @@ import React, { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import '../../vendor/kaona-kit/1.3.0/kaona-motion.css';
+import '../../vendor/kaona-kit/1.3.0/kaona-sons-reglages.css';
 import '../../vendor/kaona-kit/1.3.0/kaona-sons.js';
 import '../../vendor/kaona-kit/1.3.0/kaona-motion.js';
+import '../../vendor/kaona-kit/1.3.0/kaona-sons-collections.js';
+import '../../vendor/kaona-kit/1.3.0/kaona-sons-textes.js';
+import '../../vendor/kaona-kit/1.3.0/kaona-sons-reglages.js';
+import { nameBrandInKitTexts } from './kitTexts';
 
 export type KaonaSoundId =
   | 'hover'
@@ -22,6 +27,9 @@ export type KaonaSoundId =
   | 'drop'
   | 'shutter';
 
+/** The sounds only Kaolu Files has: a page turned, a signature kept. */
+export type KaonaFilesSoundId = 'page' | 'sign';
+
 export interface KaonaSonsApi {
   jouer: (id: KaonaSoundId | string, opts?: { volume?: number; pan?: number }) => boolean;
   couper: (muted?: boolean) => boolean;
@@ -32,11 +40,24 @@ export interface KaonaSonsApi {
   session?: (mode: 'ambient' | 'playback' | '') => void;
   /** Kit 1.3.0 (kaona-sons 1.1.0): sound types, each one muted on its own. */
   version?: string;
+  /** The kit's own texts, by language. */
+  textes?: (language?: string) => Record<string, string>;
   groupes?: () => Array<{ id: KaonaSoundGroupId; sons: string[]; coupe: boolean }>;
   groupeCoupe?: (id: string) => boolean;
   couperGroupe?: (id: string, coupe?: boolean) => boolean;
   groupeDe?: (id: string) => KaonaSoundGroupId | null;
   jouerBrut?: (id: KaonaSoundId | string, opts?: { volume?: number; pan?: number }) => boolean;
+  /** The app's own sounds and the user's choices; without argument, the active app ('' when off). */
+  collections?: (app?: string) => string;
+  /** The kit's "Interface sounds" block: main switch, types, then each sound (mute, change, import). */
+  reglages?: (
+    host: HTMLElement,
+    opts: {
+      labels: { title: string; desc: string; types: string; groups: Record<KaonaSoundGroupId, string> };
+      groupes?: KaonaSoundGroupId[];
+      langue?: string;
+    }
+  ) => { destroy: () => void } | null;
 }
 
 /** The six sound types of Kaona Kit 1.3.0, in the kit's order. */
@@ -147,6 +168,8 @@ export function getKaonaSons(): KaonaSonsApi | null {
   return (globalThis as unknown as { KaonaSons?: KaonaSonsApi }).KaonaSons ?? null;
 }
 
+nameBrandInKitTexts(getKaonaSons());
+
 export function getKaonaMotion(): KaonaMotionApi | null {
   return (globalThis as unknown as { KaonaMotion?: KaonaMotionApi }).KaonaMotion ?? null;
 }
@@ -173,6 +196,25 @@ export function playKaonaSound(
   } catch {
     return false;
   }
+}
+
+/** True when the sounds of Kaolu Files and the user's choices are on (computers with a mouse). */
+export function hasKaonaSoundCollections(): boolean {
+  try {
+    return Boolean(getKaonaSons()?.collections?.());
+  } catch {
+    return false;
+  }
+}
+
+/** Plays a sound only Kaolu Files has; elsewhere the kit's sound it replaces, or nothing. */
+export function playKaonaFilesSound(id: KaonaFilesSoundId, otherwise?: KaonaSoundId): boolean {
+  try {
+    if (hasKaonaSoundCollections()) return Boolean(getKaonaSons()?.jouer(id));
+  } catch {
+    return false;
+  }
+  return otherwise ? playKaonaSound(otherwise) : false;
 }
 
 export function isKaonaSoundsMuted(): boolean {
@@ -239,6 +281,15 @@ export function hasMousePointer(): boolean {
     // web build without Capacitor runtime
   }
   return Boolean(window.matchMedia?.('(any-pointer: fine)')?.matches);
+}
+
+// Phones and tablets keep the kit's sounds and the short list of types.
+if (typeof window !== 'undefined' && hasMousePointer()) {
+  try {
+    getKaonaSons()?.collections?.('files');
+  } catch {
+    // the kit's sounds
+  }
 }
 
 export function configureKaonaToasts(label: string, closeLabel: string): void {

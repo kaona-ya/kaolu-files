@@ -12,22 +12,25 @@ import {
   ChevronUp,
   ChevronDown,
 } from 'lucide-react';
-import type { LoadedSourceDoc, PageDescriptor } from '../types/pdf';
+import type { LoadedSourceDoc, PageAnnotation, PageDescriptor } from '../types/pdf';
+import { redactionsKey } from '../utils/redactedPages';
 import { extractPageSentencesForVoiceReader } from '../utils/pdfSmartSuite';
 import { useI18n } from '../i18n/I18nContext';
 import { KaonaSelect } from './KaonaSelect';
+import { tx } from '../i18n/phrases';
 
 interface VoiceReaderBarProps {
   isOpen: boolean;
   sourceDocs: LoadedSourceDoc[];
   pages: PageDescriptor[];
+  annotations: PageAnnotation[];
   activePageIndex: number;
   onSelectPageIndex: (pageIdx: number) => void;
   onClose: () => void;
 }
 
 const LANGUAGE_FILTERS = [
-  { id: 'all', label: 'Toutes les langues' },
+  { id: 'all', get label() { return tx`Toutes les langues`; } },
   { id: 'fr', label: '🇫🇷 Français (FR / CA / BE / CH)' },
   { id: 'en', label: '🇬🇧/🇺🇸 English (US / UK / AU)' },
   { id: 'es', label: '🇪🇸 Español (ES / MX)' },
@@ -40,6 +43,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
   isOpen,
   sourceDocs,
   pages,
+  annotations,
   activePageIndex,
   onSelectPageIndex,
   onClose,
@@ -106,7 +110,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
-    extractPageSentencesForVoiceReader(sourceDocs, pages, activePageIndex).then(
+    extractPageSentencesForVoiceReader(sourceDocs, pages, annotations, activePageIndex).then(
       (res) => {
         if (cancelled) return;
         setSentences(res.sentences);
@@ -117,7 +121,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, sourceDocs, pages, activePageIndex]);
+  }, [isOpen, sourceDocs, pages, activePageIndex, redactionsKey(annotations, pages[activePageIndex]?.id)]);
 
   // Stop speech when closed or unmounted
   useEffect(() => {
@@ -183,7 +187,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
           // Move to next page and auto-read
           const nextPage = activePageIndex + 1;
           onSelectPageIndex(nextPage);
-          extractPageSentencesForVoiceReader(sourceDocs, pages, nextPage).then(
+          extractPageSentencesForVoiceReader(sourceDocs, pages, annotations, nextPage).then(
             (nextRes) => {
               setSentences(nextRes.sentences);
               setDetectedLang(nextRes.detectedLang);
@@ -263,7 +267,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
   if (!isOpen) return null;
 
   const currentSentenceText =
-    sentences[currentSentenceIdx] || 'Aucun texte détecté sur cette page.';
+    sentences[currentSentenceIdx] || tx`Aucun texte détecté sur cette page.`;
 
   return (
     <div className="k-glass-modal border-t border-[rgba(var(--k-accent-rgb),0.38)] bg-[#0c0d13]/95 backdrop-blur-xl px-4 py-2.5 shadow-2xl z-30">
@@ -277,14 +281,14 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
             <div>
               <div className="flex items-center gap-1.5">
                 <span className="text-xs font-bold text-white">
-                  Lecteur Vocal & Synthèse Audio
+                  {tx`Lecteur Vocal & Synthèse Audio`}
                 </span>
                 <span className="rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                   {detectedLang}
                 </span>
               </div>
               <div className="text-[10.5px] text-[var(--k-dim)]">
-                Page {activePageIndex + 1}/{pages.length} • Phrase{' '}
+                Page {activePageIndex + 1}/{pages.length}{' '}{tx`• Phrase`}{' '}
                 {sentences.length > 0 ? currentSentenceIdx + 1 : 0}/{sentences.length}
               </div>
             </div>
@@ -297,7 +301,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
               onClick={() => handleStepSentence(-1)}
               disabled={currentSentenceIdx <= 0}
               className="k-btn k-btn--icon p-1.5"
-              title="Phrase précédente"
+              title={tx`Phrase précédente`}
             >
               <SkipBack className="h-3.5 w-3.5" />
             </button>
@@ -306,7 +310,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
               type="button"
               onClick={handleTogglePlayPause}
               className="k-btn k-btn--primary px-3 py-1.5 text-xs font-semibold"
-              title={isPlaying && !isPaused ? 'Mettre en pause' : 'Lire à voix haute'}
+              title={isPlaying && !isPaused ? tx`Mettre en pause` : tx`Lire à voix haute`}
             >
               {isPlaying && !isPaused ? (
                 <>
@@ -316,7 +320,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
               ) : (
                 <>
                   <Play className="h-3.5 w-3.5" />
-                  {isPaused ? 'Reprendre' : 'Écouter'}
+                  {isPaused ? tx`Reprendre` : tx`Écouter`}
                 </>
               )}
             </button>
@@ -326,7 +330,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
               onClick={handleStop}
               disabled={!isPlaying && !isPaused}
               className="k-btn k-btn--icon p-1.5 text-rose-300"
-              title="Arrêter la lecture"
+              title={tx`Arrêter la lecture`}
             >
               <Square className="h-3.5 w-3.5" />
             </button>
@@ -336,7 +340,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
               onClick={() => handleStepSentence(1)}
               disabled={currentSentenceIdx >= sentences.length - 1}
               className="k-btn k-btn--icon p-1.5"
-              title="Phrase suivante"
+              title={tx`Phrase suivante`}
             >
               <SkipForward className="h-3.5 w-3.5" />
             </button>
@@ -351,7 +355,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
               value={langFilter}
               onChange={(e) => setLangFilter(e.target.value)}
               className="k-input py-1 px-2 text-[11px]"
-              title="Filtrer les modèles de voix par langue"
+              title={tx`Filtrer les modèles de voix par langue`}
             >
               {LANGUAGE_FILTERS.map((lf) => (
                 <option key={lf.id} value={lf.id}>
@@ -370,16 +374,16 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
               }
             }}
             className="k-input py-1 px-2.5 text-[11px] max-w-[250px]"
-            title="Choisir le modèle de voix (Neuronale / SAPI5 locale)"
+            title={tx`Choisir le modèle de voix (Neuronale / SAPI5 locale)`}
           >
             {filteredVoices.length === 0 ? (
-              <option value="">Voix système par défaut ({detectedLang})</option>
+              <option value="">{tx`Voix système par défaut (`}{detectedLang})</option>
             ) : (
               filteredVoices.map((v) => {
                 const isNeural = /natural|neural|online/i.test(v.name);
                 return (
                   <option key={v.voiceURI} value={v.voiceURI}>
-                    {isNeural ? '[Neuronale] ' : ''}
+                    {isNeural ? tx`[Naturelle] ` : ''}
                     {v.name} ({v.lang})
                   </option>
                 );
@@ -392,14 +396,14 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
             value={rate}
             onChange={(e) => setRate(Number(e.target.value))}
             className="k-input py-1 px-2 text-[11px]"
-            title="Vitesse de lecture"
+            title={tx`Vitesse de lecture`}
           >
-            <option value={0.75}>0.75× (Lent)</option>
-            <option value={0.9}>0.90× (Posé)</option>
-            <option value={1.0}>1.00× (Normal)</option>
-            <option value={1.05}>1.05× (Fluide)</option>
-            <option value={1.25}>1.25× (Rapide)</option>
-            <option value={1.5}>1.50× (Accéléré)</option>
+            <option value={0.75}>{tx`0.75× (Le plus lent)`}</option>
+            <option value={0.9}>{tx`0.90× (Posé)`}</option>
+            <option value={1.0}>{tx`1.00× (Normal)`}</option>
+            <option value={1.05}>{tx`1.05×`}</option>
+            <option value={1.25}>{tx`1.25× (Rapide)`}</option>
+            <option value={1.5}>{tx`1.50× (Accéléré)`}</option>
             <option value={1.75}>1.75× (Turbo)</option>
             <option value={2.0}>2.00× (Max)</option>
           </KaonaSelect>
@@ -411,7 +415,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
               onChange={(e) => setAutoNextPage(e.target.checked)}
               className="h-3.5 w-3.5 accent-[var(--k-accent)]"
             />
-            <span>Enchaîner les pages</span>
+            <span>{tx`Enchaîner les pages`}</span>
           </label>
         </div>
 
@@ -421,10 +425,10 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
             type="button"
             onClick={() => setExpandedDetails((prev) => !prev)}
             className="k-btn py-1 px-2 text-[11px]"
-            title="Voir les modèles de voix et le sous-titrage complet"
+            title={tx`Voir les modèles de voix et le sous-titrage complet`}
           >
             <Sparkles className="h-3 w-3 text-[var(--k-accent)]" />
-            Modèles & Texte
+            {tx`Modèles & Texte`}
             {expandedDetails ? (
               <ChevronDown className="h-3 w-3" />
             ) : (
@@ -435,7 +439,7 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
             type="button"
             onClick={onClose}
             className="k-btn k-btn k-btn--icon--ghost p-1"
-            title="Fermer le lecteur vocal"
+            title={tx`Fermer le lecteur vocal`}
           >
             <X className="h-4 w-4" />
           </button>
@@ -446,14 +450,14 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
       <div className="mt-2 rounded-lg bg-black/45 border border-white/10 px-3 py-1.5 flex items-center justify-between gap-3">
         <div className="text-xs text-amber-100/95 truncate">
           <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--k-accent)] mr-2">
-            En lecture :
+            {tx`En lecture :`}
           </span>
           « {currentSentenceText} »
         </div>
         {expandedDetails && (
           <div className="flex items-center gap-2 shrink-0 text-[11px] text-[var(--k-dim)]">
-            <span>Timbre :</span>
-            <input
+            <span>{tx`Timbre :`}</span>
+            <input aria-label={tx`Timbre :`}
               type="range"
               min={0.75}
               max={1.25}
@@ -471,29 +475,28 @@ export const VoiceReaderBar: React.FC<VoiceReaderBarProps> = ({
         <div className="mt-2 grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px] pt-2 border-t border-white/10">
           <div className="k-glass-card p-2.5">
             <div className="font-semibold text-[var(--k-accent)] mb-0.5">
-              Modèles Neuronaux (Natural Voices)
+              {tx`Modèles Neuronaux (Natural Voices)`}
             </div>
             <p className="text-[var(--k-dim)] leading-relaxed">
-              Compatible avec les voix neuronales haute fidélité 24 kHz de Windows 11 / Chromium (
+              {tx`Compatible avec les voix neuronales haute fidélité 24 kHz de Windows 11 / Chromium (`}
               <strong className="text-white/90">
                 Microsoft Denise, Henri, Eloise, Jenny, Ryan, Sonia
               </strong>
-              ) ainsi que les voix hors-ligne <strong className="text-white/90">SAPI5 (Hortense, Paul, Julie)</strong>.
+              {tx`) ainsi que les voix hors-ligne`}{' '}<strong className="text-white/90">SAPI5 (Hortense, Paul, Julie)</strong>.
             </p>
           </div>
           <div className="k-glass-card p-2.5">
             <div className="font-semibold text-emerald-300 mb-0.5">
-              Multi-Langues & Détection Auto
+              {tx`Multi-Langues & Détection Auto`}
             </div>
             <p className="text-[var(--k-dim)] leading-relaxed">
-              Détecte automatiquement la langue de chaque page (Français, Anglais, Espagnol,
-              Allemand, Italien, Portugais...) et adapte la prononciation.{' '}
-              <strong className="text-white/90">{voices.length} voix détectées</strong> sur ton PC.
+              {tx`Détecte automatiquement la langue de chaque page (Français, Anglais, Espagnol, Allemand, Italien, Portugais...) et adapte la prononciation.`}{' '}
+              <strong className="text-white/90">{voices.length}{' '}{tx`voix détectées`}</strong>{' '}{tx`sur votre ordinateur.`}
             </p>
           </div>
           <div className="k-glass-card p-2.5 max-h-24 overflow-y-auto">
             <div className="font-semibold text-white mb-1">
-              Phrases de la Page {activePageIndex + 1} (cliquer pour lire) :
+              {tx`Phrases de la Page`}{' '}{activePageIndex + 1}{' '}{tx`(cliquer pour lire) :`}
             </div>
             <div className="space-y-1">
               {sentences.map((s, idx) => (

@@ -17,12 +17,12 @@ export interface ThemePaletteBase {
 }
 
 export const KAONA_THEME_PALETTES: Record<KaonaThemeId, ThemePaletteBase> = {
-  // Default theme: the gold of the Kaona Files icon (#d6bd4f) tints the window glow, the active
-  // entry and the main button, over a warm near-black background.
+  // Default theme: a pale yellow drawn from the Kaolu Files icon tints the window glow, the active
+  // entry and the main button, over a warm near-black background; the second light is a warm bronze.
   glass: {
     bg: '#0d0d09',
-    accent: '#d6bd4f',
-    accent2: '#6f6a2e',
+    accent: '#e9d98f',
+    accent2: '#8a7448',
   },
   aura: {
     bg: '#0c0c08',
@@ -121,11 +121,11 @@ export function clampSafeAccentHex(hex: string): string {
 }
 
 function deriveSecondaryAccent(primary: RgbTuple): RgbTuple {
-  // Subtle companion tint blended gently toward cool sky/lavender for harmonious dual-light halos
+  // Companion tint of a chosen accent: blended gently toward warm sand for the second light
   return {
-    r: Math.round(primary.r * 0.72 + 150 * 0.28),
-    g: Math.round(primary.g * 0.72 + 175 * 0.28),
-    b: Math.round(primary.b * 0.72 + 245 * 0.28),
+    r: Math.round(primary.r * 0.72 + 225 * 0.28),
+    g: Math.round(primary.g * 0.72 + 200 * 0.28),
+    b: Math.round(primary.b * 0.72 + 150 * 0.28),
   };
 }
 
@@ -148,7 +148,7 @@ export function resolveAppearanceTokens(
   const bgHex = prefs.customBgColor
     ? clampSafeDarkBackgroundHex(prefs.customBgColor)
     : base.bg;
-  // The accent does not follow the theme: without a chosen one it is the Kaona Files gold.
+  // The accent does not follow the theme: without a chosen one it is the Kaolu Files gold.
   const accentBase = KAONA_THEME_PALETTES[theme === 'light' ? 'light' : 'glass'];
   const accentHex = prefs.customAccentColor
     ? clampSafeAccentHex(prefs.customAccentColor)
@@ -160,16 +160,19 @@ export function resolveAppearanceTokens(
     ? deriveSecondaryAccent(accentRgb)
     : hexToRgb(accentBase.accent2, { r: 28, g: 52, b: 158 });
 
-  const modalBgHex = rgbToHex({
-    r: Math.min(255, bgRgb.r + 7),
-    g: Math.min(255, bgRgb.g + 8),
-    b: Math.min(255, bgRgb.b + 12),
-  });
-  const raisedBgHex = rgbToHex({
-    r: Math.min(255, bgRgb.r + 10),
-    g: Math.min(255, bgRgb.g + 11),
-    b: Math.min(255, bgRgb.b + 16),
-  });
+  // Raised surfaces lift the background toward its own warmth: yellow for the warm themes, blue for
+  // the cool ones.
+  const warm = theme === 'glass' || theme === 'aura';
+  const modalBgHex = rgbToHex(
+    warm
+      ? { r: Math.min(255, bgRgb.r + 10), g: Math.min(255, bgRgb.g + 9), b: Math.min(255, bgRgb.b + 6) }
+      : { r: Math.min(255, bgRgb.r + 7), g: Math.min(255, bgRgb.g + 8), b: Math.min(255, bgRgb.b + 12) }
+  );
+  const raisedBgHex = rgbToHex(
+    warm
+      ? { r: Math.min(255, bgRgb.r + 13), g: Math.min(255, bgRgb.g + 12), b: Math.min(255, bgRgb.b + 8) }
+      : { r: Math.min(255, bgRgb.r + 10), g: Math.min(255, bgRgb.g + 11), b: Math.min(255, bgRgb.b + 16) }
+  );
 
   const blurMap: Record<SurfaceBlurLevel, number> = {
     matte: 0,
@@ -206,6 +209,7 @@ export function applyAppearanceToDocument(
   const isMatte = prefs.surfaceBlur === 'matte';
 
   root.style.setProperty('--k-bg', tokens.bgHex);
+  root.style.setProperty('--k-bg-rgb', `${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}`);
   root.style.setProperty('--k-bg-raised', tokens.raisedBgHex);
   root.style.setProperty('--k-modal-bg', tokens.modalBgHex);
   root.style.setProperty(

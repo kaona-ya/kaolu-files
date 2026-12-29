@@ -4,9 +4,8 @@ import Capacitor
 import UniformTypeIdentifiers
 
 /// File sources for the Library explorer: "On this iPhone" (the app's Documents folder, also
-/// visible in Files) plus any folder the user picks in the system picker: iCloud Drive, On My
-/// iPhone, Nextcloud or any other File Provider, or an SMB server connected in Files (such as the
-/// Hetzner Storage Box).
+/// visible in Files) plus any folder the user picks in the system picker: cloud storage, On My
+/// iPhone or any other File Provider, or a network server connected in Files.
 ///
 /// A picked folder is kept as a security-scoped bookmark in UserDefaults, so it reopens after a
 /// restart without asking again. No password ever reaches the app: the Files app owns the
@@ -295,7 +294,7 @@ public class KaonaFolderAccessPlugin: CAPPlugin,
                 let dest = destDir.appendingPathComponent("document.\(ext)")
                 var coordError: NSError?
                 var copyError: Error?
-                // Coordinated read: downloads iCloud / File Provider (Nextcloud) items first
+                // Coordinated read: downloads cloud / File Provider items first
                 NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: file, options: [.withoutChanges], error: &coordError) { coordinated in
                     do {
                         let size = (try coordinated.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0

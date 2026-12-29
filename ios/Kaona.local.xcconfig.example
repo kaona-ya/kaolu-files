@@ -1,0 +1,3 @@
+// Copy to Kaona.local.xcconfig (ignored by git) and fill in your own values.
+// Apple developer team identifier used for signing, ten characters:
+DEVELOPMENT_TEAM = ABCDE12345

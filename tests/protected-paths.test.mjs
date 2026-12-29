@@ -17,7 +17,7 @@ const WIN = {
   programData: 'C:\\ProgramData',
   appData: 'C:\\Users\\kaona\\AppData\\Roaming',
   localAppData: 'C:\\Users\\kaona\\AppData\\Local',
-  appDirs: ['D:\\Apps\\Kaona Files', null],
+  appDirs: ['D:\\Apps\\Kaolu Files', null],
 };
 
 test('Windows: system and application folders are protected, the user folders are not', () => {
@@ -31,7 +31,7 @@ test('Windows: system and application folders are protected, the user folders ar
     'C:\\Users\\kaona\\AppData\\Roaming\\Code\\x',
     'C:\\Users\\kaona\\AppData\\LocalLow\\x',
     'c:\\users\\KAONA\\appdata\\local\\x',
-    'D:\\Apps\\Kaona Files\\resources\\app.asar',
+    'D:\\Apps\\Kaolu Files\\resources\\app.asar',
     // By shape, on another drive or for another user.
     'E:\\Windows\\System32\\x.dll',
     'E:\\Program Files\\x',
@@ -49,7 +49,7 @@ test('Windows: system and application folders are protected, the user folders ar
     'C:\\Users\\kaona\\Pictures\\AppData\\photo.jpg',
     'C:\\Users\\kaona\\Windows\\notes.txt',
     'D:\\Photos\\2026\\a.jpg',
-    'D:\\Apps\\Kaona Files (old)\\x',
+    'D:\\Apps\\Kaolu Files (old)\\x',
     'C:\\Windows.old.txt',
     'C:\\Users\\kaona\\pagefile.sys',
     '\\\\nas\\share\\Program Files\\x',
@@ -60,15 +60,15 @@ test('Windows: system and application folders are protected, the user folders ar
 });
 
 test('macOS and Linux: the system folders and the application data of the user', () => {
-  const mac = { platform: 'darwin', home: '/Users/kaona', appDirs: ['/Applications/Kaona Files.app'] };
+  const mac = { platform: 'darwin', home: '/Users/kaona', appDirs: ['/Applications/Kaolu Files.app'] };
   for (const p of ['/System/Library/x', '/Applications/Safari.app/x', '/Users/kaona/Library/Caches/x', '/usr/lib/x', '/users/KAONA/library/x'])
     assert.equal(isProtectedPath(p, mac), true, p);
   for (const p of ['/Users/kaona/Documents/x', '/Volumes/Photos/x', '/Users/kaona/Applications-notes.txt']) assert.equal(isProtectedPath(p, mac), false, p);
 
-  const linux = { platform: 'linux', home: '/home/kaona', appDirs: ['/home/kaona/.config/Kaona Files'] };
+  const linux = { platform: 'linux', home: '/home/kaona', appDirs: ['/home/kaona/.config/Kaolu Files'] };
   for (const p of ['/usr/bin/x', '/etc/passwd', '/home/kaona/.config/Code/x', '/home/kaona/.local/share/x']) assert.equal(isProtectedPath(p, linux), true, p);
   for (const p of ['/home/kaona/Documents/x', '/media/disk/x', '/home/kaona/.Config/x', '/Usr/x']) assert.equal(isProtectedPath(p, linux), false, p);
-  assert.ok(protectedRoots(linux).includes('/home/kaona/.config/Kaona Files'));
+  assert.ok(protectedRoots(linux).includes('/home/kaona/.config/Kaolu Files'));
 });
 
 test('the duplicates finder does not look into a folder it is told to skip', async () => {

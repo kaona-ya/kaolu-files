@@ -1,3 +1,4 @@
+import { SUITE_NAME } from '../config/brand.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
@@ -41,7 +42,9 @@ import type {
   SmartSplitConfig,
   SmartphoneScanConfig,
 } from '../types/pdf';
-import { formatBytes, renderPageToCanvas } from '../utils/pdfEngine';
+import { formatBytes } from '../utils/pdfEngine';
+import { withRedactedMark } from '../utils/redactedMark';
+import { renderShownPage } from '../utils/shownPages';
 import {
   autoDetectDocumentQuadCorners,
   buildA4PdfBytesFromScanCanvas,
@@ -59,11 +62,21 @@ import {
   generateIdCardRectoVersoPdfBytes,
   inspectFacturXAndAttachments,
   packageSplitChunksToZip,
+  showsRedacted,
   smartSplitPdfBytes,
   type SmartSplitChunk,
 } from '../utils/pdfSmartSuite';
 import { KaonaSelect } from './KaonaSelect';
+import { useI18n } from '../i18n/I18nContext';
+import { refusalText } from '../utils/failureText';
+import { safetyString } from '../i18n/safetyStrings';
+import { questionString } from '../i18n/questionStrings';
+import { safeRedactionReport } from '../utils/redactionReport';
 import { redactionSafeWorkspace } from '../utils/redactionSafeWorkspace';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
+import { askQuestion } from '../utils/askQuestion';
+import { documentFileBase } from '../utils/documentFileName';
 
 export type SmartStudioTab =
   | 'smartphone-scan'
@@ -87,15 +100,16 @@ interface SmartStudioModalProps {
   inspectedSamples: InspectedColorAndFontSample[];
   onClearInspectedSamples: () => void;
   onActivateEyedropperTool: () => void;
-  onReplaceCurrentPageWithPdfBytes: (pdfBytes: Uint8Array) => Promise<void>;
+  onReplaceCurrentPageWithPdfBytes: (pdfBytes: Uint8Array, ofThisPage?: boolean) => Promise<void>;
   onClose: () => void;
   onChangeColorFilter: (mode: ColorFilterMode) => void;
   onCompileCurrentWorkspacePdf: () => Promise<Uint8Array>;
+  /** False when nothing was written: no success to announce. */
   onSaveBytesToDisk: (
     bytes: Uint8Array,
     defaultFilename: string,
     filters?: Array<{ name: string; extensions: string[] }>
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   onOpenGeneratedPdfInNewTab: (bytes: Uint8Array, tabTitle: string) => Promise<void>;
   onShowToast: (msg: string) => void;
 }
@@ -121,6 +135,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
   onOpenGeneratedPdfInNewTab,
   onShowToast,
 }) => {
+  const { language } = useI18n();
   const [tab, setTab] = useState<SmartStudioTab>(initialTab);
 
   // ─── Tab 0A: Smartphone Photo → Perfect A4 Scan State ───
@@ -157,6 +172,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
 
   // ─── Tab 2: Factur-X, Attachments & Full-Res Images State ───
   const [attachments, setAttachments] = useState<PdfAttachmentItem[]>([]);
+  const [attachmentsLeftOut, setAttachmentsLeftOut] = useState(0);
   const [invoice, setInvoice] = useState<FacturXInvoiceSummary>({
     isFacturXOrInvoice: true,
     hasEmbeddedXml: false,
@@ -164,7 +180,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
     invoiceNumber: 'FAC-2026-0042',
     issueDate: new Date().toLocaleDateString('fr-FR'),
     dueDate: new Date(Date.now() + 30 * 86400000).toLocaleDateString('fr-FR'),
-    sellerName: 'Kaona Studio SAS',
+    sellerName: `${SUITE_NAME} SAS`,
     sellerSiret: '123 456 789 00012',
     sellerVat: 'FR 00 123456789',
     buyerName: 'Client Professionnel',
@@ -252,7 +268,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
           ? sourceDocs.find((s) => s.id === activePage.sourceDocId)
           : undefined;
         if (activePage && srcDoc) {
-          await renderPageToCanvas(srcDoc, activePage, srcCanvas, 1.3, false);
+          await renderShownPage(srcDoc, activePage, annotations, srcCanvas, 1.3, false);
         }
       }
 
@@ -279,6 +295,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
     scanConfig,
     pages,
     sourceDocs,
+    annotations,
     activePageIndex,
   ]);
 
@@ -287,7 +304,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
     if (!isOpen || tab !== 'fonts-colors') return;
     let cancelled = false;
     setIsScanningFonts(true);
-    extractAllDocumentFontsSummary(sourceDocs, pages)
+    extractAllDocumentFontsSummary(sourceDocs, pages, annotations)
       .then((res) => {
         if (!cancelled) setDocFonts(res);
       })
@@ -297,7 +314,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, tab, sourceDocs, pages]);
+  }, [isOpen, tab, sourceDocs, pages, annotations]);
 
   // Run Table Extraction when opening 'tables' tab
   useEffect(() => {
@@ -309,6 +326,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
         extractTablesFromPdfWorkspace(
           view.sourceDocs,
           view.pages,
+          view.annotations,
           scanScope === 'active-page' ? activePageIndex : undefined
         )
       )
@@ -317,8 +335,11 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
         setTables(res);
         setSelectedTableIdx(0);
       })
-      .catch(() => {
-        if (!cancelled) setTables([]);
+      .catch((err) => {
+        if (cancelled) return;
+        setTables([]);
+        const refusal = refusalText(err, language);
+        if (refusal) onShowToast(refusal);
       })
       .finally(() => {
         if (!cancelled) setIsScanningTables(false);
@@ -332,15 +353,16 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
   useEffect(() => {
     if (!isOpen || tab !== 'facturx-files') return;
     let cancelled = false;
-    inspectFacturXAndAttachments(sourceDocs, pages).then((res) => {
+    inspectFacturXAndAttachments(sourceDocs, pages, annotations).then((res) => {
       if (cancelled) return;
       setAttachments(res.attachments);
+      setAttachmentsLeftOut(res.leftOut);
       setInvoice(res.invoice);
     });
     return () => {
       cancelled = true;
     };
-  }, [isOpen, tab, sourceDocs, pages]);
+  }, [isOpen, tab, sourceDocs, pages, annotations]);
 
   if (!isOpen) return null;
 
@@ -372,13 +394,13 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
   const handleExportTableCsv = async (sep: ';' | ',' | '\t', ext: string) => {
     if (!activeTable) return;
     const bytes = convertTableToCsvBytes(activeTable, sep);
-    const defaultName = `${docTitle.replace(/\s+/g, '_')}_Page_${
+    const defaultName = `${documentFileBase(docTitle, 'Document', '_')}_Page_${
       activeTable.pageNumber
     }.${ext}`;
-    await onSaveBytesToDisk(bytes, defaultName, [
-      { name: `Tableau (${ext.toUpperCase()})`, extensions: [ext] },
+    const saved = await onSaveBytesToDisk(bytes, defaultName, [
+      { name: tx`Tableau (${ext.toUpperCase()})`, extensions: [ext] },
     ]);
-    onShowToast(`Tableau exporté en .${ext} (compatible Excel)`);
+    if (saved) onShowToast(tx`Tableau exporté en .${ext} (compatible Excel)`);
   };
 
   const handleCopyTableMarkdown = () => {
@@ -387,18 +409,18 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
     navigator.clipboard.writeText(md).catch(() => {});
     setCopiedMd(true);
     setTimeout(() => setCopiedMd(false), 2000);
-    onShowToast('Tableau copié au format Markdown');
+    onShowToast(tx`Tableau copié au format Markdown`);
   };
 
   const handleExtractAllNativeImages = async () => {
     setIsExtractingImages(true);
     try {
       const view = await redactionSafeWorkspace({ sourceDocs, pages, annotations });
-      const imgs = await extractFullQualityNativeImagesFromPdf(view.sourceDocs, view.pages);
+      const imgs = await extractFullQualityNativeImagesFromPdf(view.sourceDocs, view.pages, view.annotations);
       setFullResImages(imgs);
-      onShowToast(`${imgs.length} image(s) pleine qualité extraite(s)`);
-    } catch {
-      onShowToast('Extraction impossible : le document caviardé n’a pas pu être préparé.');
+      onShowToast(tx`${imgs.length} image(s) pleine qualité extraite(s)`);
+    } catch (err) {
+      onShowToast(refusalText(err, language) ?? tx`Extraction impossible : le document n’a pas pu être préparé.`);
     } finally {
       setIsExtractingImages(false);
     }
@@ -414,12 +436,12 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
       type: 'uint8array',
       compression: 'DEFLATE',
     });
-    await onSaveBytesToDisk(
+    const saved = await onSaveBytesToDisk(
       zipBytes,
-      `${docTitle.replace(/\s+/g, '_')}_Images_Pleine_Qualite.zip`,
-      [{ name: 'Archive ZIP', extensions: ['zip'] }]
+      `${documentFileBase(docTitle, 'Document', '_')}_Images_Pleine_Qualite.zip`,
+      [{ name: tx`Archive ZIP`, extensions: ['zip'] }]
     );
-    onShowToast('Toutes les images pleine qualité ont été exportées en .zip');
+    if (saved) onShowToast(tx`Toutes les images pleine qualité ont été exportées en .zip`);
   };
 
   const handleAttachUserFiles = async (fileList: FileList | null) => {
@@ -436,10 +458,20 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
       });
     }
     setAttachments((prev) => [...prev, ...added]);
-    onShowToast(`${added.length} pièce(s) jointe(s) prête(s) à être intégrée(s) au PDF`);
+    onShowToast(tx`${added.length} pièce(s) jointe(s) prête(s) à être intégrée(s) au PDF`);
   };
 
   const handleExportFacturXPdf = async () => {
+    if (
+      attachmentsLeftOut > 0 &&
+      !(await askQuestion({
+        title: questionString(language, 'attachmentsTitle'),
+        body: questionString(language, 'attachments'),
+        confirm: questionString(language, 'attachmentsConfirm'),
+      }))
+    ) {
+      return;
+    }
     setIsExportingFacturX(true);
     try {
       const baseBytes = await onCompileCurrentWorkspacePdf();
@@ -448,12 +480,17 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
         invoice,
         attachments
       );
-      await onSaveBytesToDisk(
+      const saved = await onSaveBytesToDisk(
         hybridBytes,
-        `${docTitle.replace(/\s+/g, '_')}_Factur-X.pdf`,
-        [{ name: 'PDF Hybride Factur-X', extensions: ['pdf'] }]
+        `${documentFileBase(docTitle, 'Document', '_')}_Factur-X.pdf`,
+        [{ name: tx`PDF Factur-X`, extensions: ['pdf'] }]
       );
-      onShowToast('PDF Hybride Factur-X (avec XML EN 16931 & pièces jointes) exporté !');
+      if (!saved) return;
+      onShowToast(
+        attachmentsLeftOut > 0
+          ? safetyString(language, 'attachmentsLeftOutDone')
+          : tx`PDF Hybride Factur-X (avec XML EN 16931 & pièces jointes) exporté`
+      );
     } finally {
       setIsExportingFacturX(false);
     }
@@ -493,7 +530,8 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
       const pdfBytes = await generateIdCardRectoVersoPdfBytes(
         rvConfig,
         view.sourceDocs,
-        view.pages
+        view.pages,
+        view.annotations
       );
       const label =
         rvConfig.layoutMode === 'single-a4'
@@ -504,10 +542,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
         await onOpenGeneratedPdfInNewTab(pdfBytes, `${label}.pdf`);
         onClose();
       } else {
-        await onSaveBytesToDisk(pdfBytes, `${label}.pdf`, [
-          { name: 'Document PDF', extensions: ['pdf'] },
+        const saved = await onSaveBytesToDisk(pdfBytes, `${label}.pdf`, [
+          { name: tx`Document PDF`, extensions: ['pdf'] },
         ]);
-        onShowToast('Planche Recto-Verso exportée avec succès !');
+        if (saved) onShowToast(tx`Planche Recto-Verso exportée avec succès`);
       }
     } finally {
       setIsBuildingRv(false);
@@ -518,14 +556,16 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
     setIsSplitting(true);
     try {
       const compiled = await onCompileCurrentWorkspacePdf();
+      // Les noms viennent des chapitres : ils suivent la même règle que le titre, avant d'être raccourcis.
+      const { fileName, title } = await safeRedactionReport({ sourceDocs, pages, annotations });
       const chunks = await smartSplitPdfBytes(
         compiled,
-        bookmarks,
+        bookmarks.map((b) => ({ ...b, title: title(b.title) })),
         splitConfig,
-        docTitle
+        title(docTitle)
       );
-      setSplitChunks(chunks);
-      onShowToast(`${chunks.length} fichier(s) PDF généré(s) par le découpage intelligent`);
+      setSplitChunks(chunks.map((c) => ({ ...c, filename: fileName(c.filename) })));
+      onShowToast(tx`${chunks.length} fichier(s) PDF généré(s) par le découpage intelligent`);
     } finally {
       setIsSplitting(false);
     }
@@ -534,12 +574,12 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
   const handleDownloadAllSplitChunksZip = async () => {
     if (splitChunks.length === 0) return;
     const zipBytes = await packageSplitChunksToZip(splitChunks);
-    await onSaveBytesToDisk(
+    const saved = await onSaveBytesToDisk(
       zipBytes,
-      `${docTitle.replace(/\s+/g, '_')}_Decoupage_Intelligent.zip`,
-      [{ name: 'Archive ZIP', extensions: ['zip'] }]
+      `${documentFileBase(docTitle, 'Document', '_')}_Decoupage_Intelligent.zip`,
+      [{ name: tx`Archive ZIP`, extensions: ['zip'] }]
     );
-    onShowToast('Archive ZIP des chapitres/lots téléchargée !');
+    if (saved) onShowToast(tx`Archive ZIP des chapitres/lots téléchargée`);
   };
 
   const handleUploadScanPhoto = (file: File | undefined) => {
@@ -549,7 +589,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
       setUploadedPhotoDataUrl(String(reader.result || ''));
       setUploadedPhotoName(file.name);
       setScanSourceMode('uploaded-photo');
-      onShowToast(`Photo « ${file.name} » chargée dans le Studio Scan A4`);
+      onShowToast(tx`Photo « ${file.name} » chargée dans le Studio Scan A4`);
     };
     reader.readAsDataURL(file);
   };
@@ -559,7 +599,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
     if (!srcCanvas) return;
     const detected = autoDetectDocumentQuadCorners(srcCanvas);
     setScanConfig((prev) => ({ ...prev, quad: detected }));
-    onShowToast('4 coins de la feuille détectés automatiquement !');
+    onShowToast(tx`4 coins de la feuille détectés automatiquement`);
   };
 
   const handleBuildScanA4Pdf = async (
@@ -577,23 +617,25 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
         1240,
         1754
       );
-      const pdfBytes = await buildA4PdfBytesFromScanCanvas(hiResCanvas);
+      const scanned = await buildA4PdfBytesFromScanCanvas(hiResCanvas);
+      const page = scanSourceMode === 'uploaded-photo' ? undefined : pages[activePageIndex];
+      const pdfBytes = page && showsRedacted(page, sourceDocs, annotations) ? await withRedactedMark(scanned) : scanned;
       const baseLabel =
         scanSourceMode === 'uploaded-photo' && uploadedPhotoName
           ? uploadedPhotoName.replace(/\.[^.]+$/, '')
-          : `${docTitle.replace(/\s+/g, '_')}_Page_${activePageIndex + 1}`;
+          : `${documentFileBase(docTitle, 'Document', '_')}_Page_${activePageIndex + 1}`;
 
       if (action === 'replace-page') {
-        await onReplaceCurrentPageWithPdfBytes(pdfBytes);
+        await onReplaceCurrentPageWithPdfBytes(pdfBytes, scanSourceMode !== 'uploaded-photo');
         onClose();
       } else if (action === 'open-tab') {
         await onOpenGeneratedPdfInNewTab(pdfBytes, `${baseLabel}_Scan_A4.pdf`);
         onClose();
       } else {
-        await onSaveBytesToDisk(pdfBytes, `${baseLabel}_Scan_A4.pdf`, [
+        const saved = await onSaveBytesToDisk(pdfBytes, `${baseLabel}_Scan_A4.pdf`, [
           { name: 'Scan PDF A4', extensions: ['pdf'] },
         ]);
-        onShowToast('Scan A4 parfait exporté en PDF !');
+        if (saved) onShowToast(tx`Scan A4 exporté en PDF`);
       }
     } finally {
       setIsApplyingScan(false);
@@ -601,7 +643,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
   };
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} unsaved={isApplyingScan || isExtractingImages || isExportingFacturX || isBuildingRv || isSplitting}
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/78 backdrop-blur-md p-4"
     >
@@ -618,15 +660,15 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
               </div>
               <div className="min-w-0">
                 <h2 className="text-sm font-bold text-white">
-                  Studio Intelligent Kaona Files
+                  {tx`Scans, tableaux et factures`}
                 </h2>
                 <p className="text-[11px] text-[var(--k-dim)] truncate sm:whitespace-normal">
-                  Scan Photo A4 (4 Coins + Contraste/N&amp;B) • Pipette &amp; Polices • Tableaux CSV • Factur-X &amp; HD • Recto-Verso • Découpage
+                  {tx`Scan Photo A4 (4 Coins + Contraste/N&B) • Pipette & Polices • Tableaux CSV • Factur-X & HD • Recto-Verso • Découpage`}
                 </p>
               </div>
             </div>
 
-            <button
+            <button data-dialog-close aria-label={tx`Fermer`}
               type="button"
               onClick={onClose}
               className="h-8 w-8 shrink-0 rounded-full bg-white/[0.06] hover:bg-white/12 border border-white/10 flex items-center justify-center text-[var(--k-muted)] hover:text-white transition"
@@ -644,7 +686,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
  aria-checked={tab === 'smartphone-scan'}
             >
 <Smartphone className="h-3.5 w-3.5 text-cyan-300" />
-<span className="k-lab">Scan Photo A4</span>
+<span className="k-lab">{tx`Scan Photo A4`}</span>
 </button>
             <button
               type="button"
@@ -653,7 +695,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
  aria-checked={tab === 'fonts-colors'}
             >
 <Pipette className="h-3.5 w-3.5 text-fuchsia-300" />
-<span className="k-lab">Polices &amp; Pipette</span>
+<span className="k-lab">{tx`Polices & Pipette`}</span>
 </button>
             <button
               type="button"
@@ -662,7 +704,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
  aria-checked={tab === 'tables'}
             >
 <Table className="h-3.5 w-3.5 text-emerald-400" />
-<span className="k-lab">Tableaux CSV</span>
+<span className="k-lab">{tx`Tableaux CSV`}</span>
 </button>
             <button
               type="button"
@@ -671,7 +713,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
  aria-checked={tab === 'facturx-files'}
             >
 <Receipt className="h-3.5 w-3.5 text-amber-300" />
-<span className="k-lab">Factur-X &amp; HD</span>
+<span className="k-lab">{tx`Factur-X et images`}</span>
 </button>
             <button
               type="button"
@@ -680,7 +722,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
  aria-checked={tab === 'recto-verso'}
             >
 <IdCard className="h-3.5 w-3.5 text-sky-400" />
-<span className="k-lab">Recto-Verso CNI</span>
+<span className="k-lab">{tx`Carte d’identité`}</span>
 </button>
             <button
               type="button"
@@ -689,7 +731,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
  aria-checked={tab === 'smart-split'}
             >
 <Scissors className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-<span className="k-lab">Découpage &amp; Éco</span>
+<span className="k-lab">{tx`Découpage & Éco`}</span>
 </button>
           </div>
         </div>
@@ -706,10 +748,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
                     <Smartphone className="h-4 w-4" />
-                    Nettoyage Photo Smartphone → Scan A4 Parfait (Perspective 4 Coins + Contraste & N&B)
+                    {tx`Photo de téléphone → scan A4 (4 coins, contraste, noir et blanc)`}
                   </h3>
                   <p className="text-xs text-[var(--k-dim)] mt-0.5">
-                    Ajuste les 4 coins de ta feuille (prise en photo ou scannée de travers) pour la redresser en A4 plat, et coche le boost de contraste ou le Noir & Blanc ultra-lisible.
+                    {tx`Ajustez les 4 coins de votre feuille (prise en photo ou scannée de travers) pour la redresser en A4 plat, puis cochez le boost de contraste ou le Noir & Blanc ultra-lisible.`}
                   </p>
                 </div>
 
@@ -721,7 +763,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     role="radio"
  aria-checked={scanSourceMode === 'active-page'}
                   >
-<span className="k-lab">Page active (Page {activePageIndex + 1})</span>
+<span className="k-lab">{tx`Page active (Page`}{' '}{activePageIndex + 1})</span>
 </button>
                   <button
                     type="button"
@@ -730,7 +772,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
  aria-checked={scanSourceMode === 'uploaded-photo'}
                   >
 <Upload className="h-3.5 w-3.5 text-cyan-300" />
-<span className="k-lab">Importer une photo smartphone…</span>
+<span className="k-lab">{tx`Importer une photo smartphone…`}</span>
 </button>
                   <input
                     ref={scanPhotoInputRef}
@@ -745,7 +787,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     className="k-btn k-btn--soft text-xs py-1.5 px-3"
                   >
                     <Wand2 className="h-3.5 w-3.5 text-amber-300" />
-                    Auto-Détecter les 4 coins
+                    {tx`Auto-Détecter les 4 coins`}
                   </button>
                 </div>
               </div>
@@ -766,18 +808,18 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       }
                       className="h-4 w-4 accent-[var(--k-accent)]"
                     />
-                    <span>Booster le contraste (Texte net)</span>
+                    <span>{tx`Booster le contraste (Texte net)`}</span>
                   </label>
                   <p className="text-[11px] text-[var(--k-dim)]">
-                    Renforce la netteté de l’encre pour que le texte soit lisible à la perfection.
+                    {tx`Renforce la netteté de l’encre pour que le texte soit plus facile à lire.`}
                   </p>
                   {scanConfig.boostContrast && (
                     <div className="pt-1">
                       <div className="flex justify-between text-[10.5px] text-cyan-200 mb-1">
-                        <span>Intensité du boost</span>
+                        <span>{tx`Intensité du boost`}</span>
                         <span>{scanConfig.contrastStrength}%</span>
                       </div>
-                      <input
+                      <input aria-label={tx`Intensité du boost`}
                         type="range"
                         min={20}
                         max={100}
@@ -809,10 +851,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       }
                       className="h-4 w-4 accent-[var(--k-accent)]"
                     />
-                    <span>Afficher en Noir & Blanc très lisible</span>
+                    <span>{tx`Afficher en Noir & Blanc très lisible`}</span>
                   </label>
                   <p className="text-[11px] text-[var(--k-dim)]">
-                    Convertit le scan en Noir & Blanc haute lisibilité (papier blanc pur + lettres noires franches, aussi activable sur le plan d’accueil).
+                    {tx`Convertit le scan en Noir & Blanc haute lisibilité (papier blanc pur + lettres noires franches, aussi activable sur le plan d’accueil).`}
                   </p>
                 </div>
 
@@ -830,10 +872,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       }
                       className="h-4 w-4 accent-[var(--k-accent)]"
                     />
-                    <span>Supprimer les ombres & blanchir le fond</span>
+                    <span>{tx`Supprimer les ombres & blanchir le fond`}</span>
                   </label>
                   <p className="text-[11px] text-[var(--k-dim)]">
-                    Élimine l’ombre du smartphone ou l’éclairage jaune d’une table pour obtenir un fond A4 immaculé.
+                    {tx`Élimine l’ombre du smartphone ou l’éclairage jaune d’une table pour obtenir un fond blanc.`}
                   </p>
                 </div>
               </div>
@@ -844,7 +886,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div className="k-glass-card p-4 flex flex-col items-center space-y-2 min-w-0 overflow-hidden">
                   <div className="w-full flex items-center justify-between text-xs">
                     <span className="font-semibold text-white">
-                      1. Cadrage 4 Coins (Glisse les 4 poignées)
+                      {tx`1. Cadrage 4 Coins (glissez les 4 poignées)`}
                     </span>
                     <button
                       type="button"
@@ -856,7 +898,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       }
                       className="text-[11px] text-[var(--k-accent)] hover:underline"
                     >
-                      Réinitialiser les 4 coins
+                      {tx`Réinitialiser les 4 coins`}
                     </button>
                   </div>
 
@@ -937,7 +979,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                             top: `${pt.y * 100}%`,
                           }}
                           className="absolute -translate-x-1/2 -translate-y-1/2 h-6 w-6 rounded-full bg-cyan-400 border-2 border-slate-950 shadow-lg flex items-center justify-center text-[9px] font-bold text-slate-950 cursor-grab active:cursor-grabbing hover:scale-110 transition"
-                          title={`Glisser le coin ${label}`}
+                          title={tx`Glisser le coin ${label}`}
                         >
                           {label}
                         </div>
@@ -950,7 +992,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div className="k-glass-card p-4 flex flex-col items-center space-y-2 min-w-0 overflow-hidden">
                   <div className="w-full flex items-center justify-between text-xs">
                     <span className="font-semibold text-emerald-300">
-                      2. Aperçu en direct du Scan A4 Redressé & Nettoyé
+                      {tx`2. Aperçu en direct du Scan A4 Redressé & Nettoyé`}
                     </span>
                     <span className="text-[11px] font-mono text-[var(--k-dim)]">
                       Format A4 (210 × 297 mm)
@@ -975,7 +1017,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   className="k-btn text-xs py-2 px-3.5"
                 >
                   <Check className="h-3.5 w-3.5 text-emerald-400" />
-                  Remplacer la Page {activePageIndex + 1} par ce Scan A4
+                  {tx`Remplacer la Page`}{' '}{activePageIndex + 1}{' '}{tx`par ce Scan A4`}
                 </button>
                 <button
                   type="button"
@@ -984,7 +1026,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   className="k-btn k-btn--soft text-xs py-2 px-4"
                 >
                   <FolderOpen className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                  Ouvrir sur le plan d’accueil (Nouvel onglet)
+                  {tx`Ouvrir sur le plan d’accueil (Nouvel onglet)`}
                 </button>
                 <button
                   type="button"
@@ -993,7 +1035,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   className="k-btn k-btn--primary text-xs py-2 px-4 font-semibold"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  Exporter le Scan A4 en PDF
+                  {tx`Exporter le Scan A4 en PDF`}
                 </button>
               </div>
             </div>
@@ -1009,10 +1051,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-fuchsia-300 flex items-center gap-1.5">
                     <Pipette className="h-4 w-4" />
-                    Détecteur de Polices & Pipette à Couleurs (#HEX, RGB, CMJN, HSL)
+                    {tx`Détecteur de Polices & Pipette à Couleurs (#HEX, RGB, CMJN, HSL)`}
                   </h3>
                   <p className="text-xs text-[var(--k-dim)] mt-0.5">
-                    Clique sur n’importe quel texte ou élément graphique de ton PDF avec la Pipette pour prélever sa couleur exacte et identifier la police et sa taille en points (<code className="text-fuchsia-200">pt</code>).
+                    {tx`Cliquez sur un texte ou un élément de votre PDF avec la Pipette pour prélever sa couleur exacte et identifier la police et sa taille en points (`}<code className="text-fuchsia-200">pt</code>).
                   </p>
                 </div>
 
@@ -1026,7 +1068,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     className="k-btn k-btn--primary text-xs py-2 px-4 font-semibold"
                   >
                     <Pipette className="h-3.5 w-3.5" />
-                    Activer la Pipette sur le PDF
+                    {tx`Activer la Pipette sur le PDF`}
                   </button>
                 </div>
               </div>
@@ -1036,7 +1078,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
                     <Pipette className="h-3.5 w-3.5 text-fuchsia-300" />
-                    Prélèvements Pipette & Typographie ({inspectedSamples.length})
+                    {tx`Prélèvements Pipette & Typographie (`}{inspectedSamples.length})
                   </h4>
                   {inspectedSamples.length > 0 && (
                     <button
@@ -1044,14 +1086,14 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       onClick={onClearInspectedSamples}
                       className="text-[11px] text-rose-400 hover:underline"
                     >
-                      Vider l’historique
+                      {tx`Vider l’historique`}
                     </button>
                   )}
                 </div>
 
                 {inspectedSamples.length === 0 ? (
                   <div className="rounded-xl bg-black/30 border border-white/10 p-4 text-xs text-[var(--k-dim)]">
-                    Aucun prélèvement effectué pour l’instant. Clique sur <strong className="text-white">« Activer la Pipette sur le PDF »</strong> (ou sur le bouton <strong className="text-white">Pipette</strong> dans la barre d’outils) puis clique sur une couleur ou un texte du PDF !
+                    {tx`Aucun prélèvement effectué pour l’instant. Cliquez sur`}{' '}<strong className="text-white">{tx`« Activer la Pipette sur le PDF »`}</strong>{' '}{tx`(ou sur le bouton`}{' '}<strong className="text-white">{tx`Pipette`}</strong>{' '}{tx`dans la barre d’outils) puis cliquez sur une couleur ou un texte du PDF`}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1070,10 +1112,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                               type="button"
                               onClick={() => {
                                 navigator.clipboard.writeText(smp.hex).catch(() => {});
-                                onShowToast(`Code ${smp.hex} copié !`);
+                                onShowToast(tx`Code ${smp.hex} copié`);
                               }}
                               className="font-mono font-bold text-white bg-white/10 hover:bg-white/20 px-2 py-0.5 rounded text-[11px]"
-                              title="Cliquer pour copier le code HEX"
+                              title={tx`Cliquer pour copier le code HEX`}
                             >
                               {smp.hex}
                             </button>
@@ -1081,7 +1123,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                               type="button"
                               onClick={() => {
                                 navigator.clipboard.writeText(smp.rgb).catch(() => {});
-                                onShowToast(`Code ${smp.rgb} copié !`);
+                                onShowToast(tx`Code ${smp.rgb} copié`);
                               }}
                               className="font-mono text-[10.5px] text-slate-300 bg-white/5 hover:bg-white/15 px-1.5 py-0.5 rounded"
                             >
@@ -1121,17 +1163,17 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
                     <Type className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                    Inventaire Complet des Polices de Caractères du PDF ({docFonts.length})
+                    {tx`Inventaire Complet des Polices de Caractères du PDF (`}{docFonts.length})
                   </h4>
                 </div>
 
                 {isScanningFonts ? (
                   <div className="text-xs text-[var(--k-muted)] py-4 text-center">
-                    Analyse typographique de toutes les pages en cours…
+                    {tx`Analyse typographique de toutes les pages en cours…`}
                   </div>
                 ) : docFonts.length === 0 ? (
                   <div className="text-xs text-[var(--k-dim)] py-3">
-                    Aucune police vectorielle détectée (ce PDF est probablement une image scannée).
+                    {tx`Aucune police vectorielle détectée (ce PDF est probablement une image scannée).`}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1150,7 +1192,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                         </div>
                         <div className="text-[11px] text-[var(--k-dim)] flex flex-wrap gap-2">
                           <span>
-                            Tailles :{' '}
+                            {tx`Tailles :`}{' '}
                             <strong className="text-slate-200 font-mono">
                               {f.sizesPt.map((s) => `${s}pt`).join(', ')}
                             </strong>
@@ -1165,7 +1207,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                         </div>
                         {f.sampleText && (
                           <div className="text-[11px] text-slate-300 italic truncate bg-black/30 px-2 py-1 rounded">
-                            Exemple : « {f.sampleText} »
+                            {tx`Exemple : «`}{' '}{f.sampleText} »
                           </div>
                         )}
                       </div>
@@ -1185,10 +1227,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
                     <FileSpreadsheet className="h-4 w-4" />
-                    Extracteur Intelligent de Tableaux vers Excel (.CSV / .TSV) & Markdown
+                    {tx`Extracteur Intelligent de Tableaux vers Excel (.CSV / .TSV) & Markdown`}
                   </h3>
                   <p className="text-xs text-[var(--k-dim)] mt-0.5">
-                    Détecte les grilles de données, barèmes financiers et colonnes alignées pour les ouvrir directement dans Excel avec les accents français.
+                    {tx`Détecte les grilles de données, barèmes financiers et colonnes alignées pour les ouvrir directement dans Excel avec les accents français.`}
                   </p>
                 </div>
 
@@ -1201,10 +1243,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     className="k-input py-1.5 px-2.5 text-xs"
                   >
                     <option value="all-pages">
-                      Analyser tout le PDF ({pages.length} pages)
+                      {tx`Analyser tout le PDF (`}{pages.length}{' '}{tx`pages)`}
                     </option>
                     <option value="active-page">
-                      Page active uniquement (Page {activePageIndex + 1})
+                      {tx`Page active uniquement (Page`}{' '}{activePageIndex + 1})
                     </option>
                   </KaonaSelect>
                 </div>
@@ -1212,15 +1254,15 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
 
               {isScanningTables ? (
                 <div className="k-glass-card p-8 text-center text-xs text-[var(--k-muted)]">
-                  Analyse géométrique des lignes et colonnes du PDF en cours…
+                  {tx`Analyse géométrique des lignes et colonnes du PDF en cours…`}
                 </div>
               ) : tables.length === 0 ? (
                 <div className="k-glass-card p-8 text-center space-y-2">
                   <div className="text-sm font-semibold text-white">
-                    Aucun tableau détecté sur la sélection
+                    {tx`Aucun tableau détecté sur la sélection`}
                   </div>
                   <p className="text-xs text-[var(--k-dim)]">
-                    Astuce : Si le PDF est un scan image sans texte sélectionnable, lance d’abord l’OCR Local puis réouvre cet extracteur.
+                    {tx`Astuce : Si le PDF est un scan image sans texte sélectionnable, lancez d’abord l’OCR local puis rouvrez cet outil.`}
                   </p>
                 </div>
               ) : (
@@ -1237,7 +1279,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                           role="radio"
  aria-checked={idx === selectedTableIdx}
                         >
-<span className="k-lab">Page {t.pageNumber} — {t.rowCount} lignes × {t.columnCount} col.</span>
+<span className="k-lab">{tx`Page`}{' '}{t.pageNumber} — {t.rowCount}{' '}{tx`lignes ×`}{' '}{t.columnCount}{' '}{tx`col.`}</span>
 </button>
                       ))}
                     </div>
@@ -1250,7 +1292,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                           className="k-btn text-xs py-1.5 px-2.5"
                         >
                           <Plus className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                          Ajouter une ligne
+                          {tx`Ajouter une ligne`}
                         </button>
                         <button
                           type="button"
@@ -1262,7 +1304,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                           ) : (
                             <Copy className="h-3.5 w-3.5 text-[var(--k-accent)]" />
                           )}
-                          Copier Markdown
+                          {tx`Copier Markdown`}
                         </button>
                         <button
                           type="button"
@@ -1270,7 +1312,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                           className="k-btn text-xs py-1.5 px-2.5"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          Exporter .TSV
+                          {tx`Exporter .TSV`}
                         </button>
                         <button
                           type="button"
@@ -1278,7 +1320,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                           className="k-btn k-btn--primary text-xs py-1.5 px-3.5 font-semibold"
                         >
                           <FileSpreadsheet className="h-3.5 w-3.5" />
-                          Exporter Excel (.CSV)
+                          {tx`Exporter Excel (.CSV)`}
                         </button>
                       </div>
                     )}
@@ -1317,7 +1359,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                                   key={colIdx}
                                   className="p-1 border-l border-white/5"
                                 >
-                                  <input
+                                  <input aria-label={activeTable.headers[colIdx]}
                                     type="text"
                                     value={row[colIdx] || ''}
                                     onChange={(e) =>
@@ -1354,7 +1396,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     <div className="flex items-center gap-2">
                       <Receipt className="h-4 w-4 text-amber-300" />
                       <h3 className="text-xs font-bold uppercase tracking-wider text-white">
-                        Lecteur-Inspecteur & Générateur de Facture Électronique Factur-X (EN 16931)
+                        {tx`Lecteur-Inspecteur & Générateur de Facture Électronique Factur-X (EN 16931)`}
                       </h3>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold border ${
@@ -1364,12 +1406,12 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                         }`}
                       >
                         {invoice.hasEmbeddedXml
-                          ? 'XML Factur-X natif détecté'
-                          : 'Prêt à sceller en Factur-X'}
+                          ? tx`XML Factur-X natif détecté`
+                          : tx`Prêt à sceller en Factur-X`}
                       </span>
                     </div>
                     <p className="text-[11px] text-[var(--k-dim)] mt-0.5">
-                      Inspecte les métadonnées comptables (SIRET, TVA, IBAN, HT, TTC) et permet d’intégrer le fichier XML officiel <code className="text-amber-200">factur-x.xml</code> au cœur du PDF.
+                      {tx`Inspecte les métadonnées comptables (SIRET, TVA, IBAN, HT, TTC) et permet d’intégrer le fichier XML officiel`}{' '}<code className="text-amber-200">factur-x.xml</code>{' '}{tx`au cœur du PDF.`}
                     </p>
                   </div>
 
@@ -1379,15 +1421,15 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       onClick={async () => {
                         const xml = generateFacturXXmlString(invoice);
                         const bytes = new TextEncoder().encode(xml);
-                        await onSaveBytesToDisk(bytes, 'factur-x.xml', [
+                        const saved = await onSaveBytesToDisk(bytes, 'factur-x.xml', [
                           { name: 'XML Factur-X', extensions: ['xml'] },
                         ]);
-                        onShowToast('Fichier factur-x.xml exporté');
+                        if (saved) onShowToast(tx`Fichier factur-x.xml exporté`);
                       }}
                       className="k-btn text-xs py-1.5 px-2.5"
                     >
                       <Download className="h-3.5 w-3.5 text-amber-300" />
-                      Extraire XML
+                      {tx`Extraire XML`}
                     </button>
                     <button
                       type="button"
@@ -1397,8 +1439,8 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     >
                       <Receipt className="h-3.5 w-3.5" />
                       {isExportingFacturX
-                        ? 'Génération…'
-                        : 'Exporter PDF Hybride Factur-X'}
+                        ? tx`Génération…`
+                        : tx`Exporter PDF Hybride Factur-X`}
                     </button>
                   </div>
                 </div>
@@ -1406,9 +1448,9 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <div>
                     <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
-                      N° de Facture / Référence
+                      {tx`N° de Facture / Référence`}
                     </label>
-                    <input
+                    <input aria-label={tx`N° de Facture / Référence`}
                       type="text"
                       value={invoice.invoiceNumber}
                       onChange={(e) =>
@@ -1419,9 +1461,9 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
-                      Date d’émission
+                      {tx`Date d’émission`}
                     </label>
-                    <input
+                    <input aria-label={tx`Date d’émission`}
                       type="text"
                       value={invoice.issueDate}
                       onChange={(e) =>
@@ -1432,9 +1474,9 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
-                      IBAN de règlement
+                      {tx`IBAN de règlement`}
                     </label>
-                    <input
+                    <input aria-label={tx`IBAN de règlement`}
                       type="text"
                       value={invoice.iban}
                       onChange={(e) =>
@@ -1446,9 +1488,9 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
 
                   <div>
                     <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
-                      Vendeur / Émetteur
+                      {tx`Vendeur / Émetteur`}
                     </label>
-                    <input
+                    <input aria-label={tx`Vendeur / Émetteur`}
                       type="text"
                       value={invoice.sellerName}
                       onChange={(e) =>
@@ -1459,9 +1501,9 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
-                      SIRET / SIREN Émetteur
+                      {tx`SIRET / SIREN Émetteur`}
                     </label>
-                    <input
+                    <input aria-label={tx`SIRET / SIREN Émetteur`}
                       type="text"
                       value={invoice.sellerSiret}
                       onChange={(e) =>
@@ -1472,9 +1514,9 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
-                      N° TVA Intracommunautaire
+                      {tx`N° TVA Intracommunautaire`}
                     </label>
-                    <input
+                    <input aria-label={tx`N° TVA Intracommunautaire`}
                       type="text"
                       value={invoice.sellerVat}
                       onChange={(e) =>
@@ -1486,9 +1528,9 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
 
                   <div>
                     <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
-                      Total HT ({invoice.currency})
+                      {tx`Total HT (`}{invoice.currency})
                     </label>
-                    <input
+                    <input aria-label={tx`Total HT (`}
                       type="text"
                       value={invoice.totalTaxBasisHt}
                       onChange={(e) =>
@@ -1499,9 +1541,9 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
-                      Montant TVA ({invoice.currency})
+                      {tx`Montant TVA (`}{invoice.currency})
                     </label>
-                    <input
+                    <input aria-label={tx`Montant TVA (`}
                       type="text"
                       value={invoice.totalTaxTva}
                       onChange={(e) =>
@@ -1512,9 +1554,9 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[10.5px] text-[var(--k-dim)] mb-1">
-                      Total TTC à payer ({invoice.currency})
+                      {tx`Total TTC à payer (`}{invoice.currency})
                     </label>
-                    <input
+                    <input aria-label={tx`Total TTC à payer (`}
                       type="text"
                       value={invoice.totalAmountTtc}
                       onChange={(e) =>
@@ -1532,10 +1574,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   <div>
                     <h4 className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
                       <Paperclip className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Extracteur & Gestionnaire de Pièces Jointes Embarquées ({attachments.length})
+                      {tx`Extracteur & Gestionnaire de Pièces Jointes Embarquées (`}{attachments.length})
                     </h4>
                     <p className="text-[11px] text-[var(--k-dim)]">
-                      Extrait les fichiers attachés à l’intérieur du PDF (XML, Excel, ZIP, justificatifs) ou attache de nouvelles pièces jointes.
+                      {tx`Extrait les fichiers attachés à l’intérieur du PDF (XML, Excel, ZIP, justificatifs) ou attache de nouvelles pièces jointes.`}
                     </p>
                   </div>
 
@@ -1553,14 +1595,16 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       className="k-btn text-xs py-1.5 px-3"
                     >
                       <Plus className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Joindre un fichier dans le PDF
+                      {tx`Joindre un fichier dans le PDF`}
                     </button>
                   </div>
                 </div>
 
                 {attachments.length === 0 ? (
                   <div className="rounded-lg bg-black/25 border border-white/5 p-3 text-xs text-[var(--k-dim)]">
-                    Aucune pièce jointe embarquée détectée dans ce PDF. Clique sur « Joindre un fichier » ou « Exporter PDF Hybride Factur-X » pour en intégrer.
+                    {attachmentsLeftOut > 0
+                      ? safetyString(language, 'attachmentsLeftOutNote')
+                      : tx`Aucune pièce jointe embarquée détectée dans ce PDF. Cliquez sur « Joindre un fichier » ou « Exporter PDF Hybride Factur-X » pour en intégrer.`}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1586,7 +1630,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                             className="k-btn py-1 px-2 text-[11px]"
                           >
                             <Download className="h-3 w-3 text-emerald-400" />
-                            Extraire
+                            {tx`Extraire`}
                           </button>
                           <button
                             type="button"
@@ -1612,10 +1656,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   <div>
                     <h4 className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
                       <ImageIcon className="h-3.5 w-3.5 text-sky-400" />
-                      Extracteur d’Images Pleine Qualité Native (Flux XObject & 300 DPI)
+                      {tx`Extracteur d’Images Pleine Qualité Native (Flux XObject & 300 DPI)`}
                     </h4>
                     <p className="text-[11px] text-[var(--k-dim)]">
-                      Extrait les flux JPEG natifs sans recompression + les rendus pleine résolution de chaque page.
+                      {tx`Extrait les flux JPEG natifs sans recompression + les rendus pleine résolution de chaque page.`}
                     </p>
                   </div>
 
@@ -1628,8 +1672,8 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     >
                       <Sparkles className="h-3.5 w-3.5 text-[var(--k-accent)]" />
                       {isExtractingImages
-                        ? 'Extraction pleine qualité…'
-                        : 'Extraire les images en pleine qualité'}
+                        ? tx`Extraction pleine qualité…`
+                        : tx`Extraire les images en pleine qualité`}
                     </button>
                     {fullResImages.length > 0 && (
                       <button
@@ -1638,7 +1682,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                         className="k-btn k-btn--primary text-xs py-1.5 px-3"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        Tout télécharger (.ZIP)
+                        {tx`Tout télécharger (.ZIP)`}
                       </button>
                     )}
                   </div>
@@ -1672,7 +1716,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                           className="k-btn w-full py-1 text-[11px] justify-center"
                         >
                           <Download className="h-3 w-3 text-[var(--k-accent)]" />
-                          Enregistrer HD
+                          {tx`Enregistrer HD`}
                         </button>
                       </div>
                     ))}
@@ -1691,10 +1735,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div>
                   <h3 className="text-xs font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
                     <IdCard className="h-4 w-4" />
-                    Studio Pièce d’Identité & Justificatifs Recto-Verso sur Mesure
+                    {tx`Studio Pièce d’Identité & Justificatifs Recto-Verso sur Mesure`}
                   </h3>
                   <p className="text-xs text-[var(--k-dim)] mt-0.5">
-                    Sélectionne exactement ce que tu veux afficher au <strong className="text-white">Recto</strong> et au <strong className="text-white">Verso</strong> (depuis les pages de ton PDF ou des photos importées), sur 1 seule page A4 ou en 2 pages Recto-Verso.
+                    {tx`Choisissez ce que vous voulez afficher au`}{' '}<strong className="text-white">{tx`Recto`}</strong>{' '}{tx`et au`}{' '}<strong className="text-white">{tx`Verso`}</strong>{' '}{tx`(depuis les pages de votre PDF ou des photos importées), sur 1 seule page A4 ou en 2 pages Recto-Verso.`}
                   </p>
                 </div>
 
@@ -1709,7 +1753,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     role="radio"
  aria-checked={rvConfig.layoutMode === 'single-a4'}
                   >
-<span className="k-lab">Planche 1 Page A4 (Recto + Verso réunis)</span>
+<span className="k-lab">{tx`Planche 1 Page A4 (Recto + Verso réunis)`}</span>
 </button>
                   <button
                     type="button"
@@ -1722,7 +1766,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     role="radio"
  aria-checked={rvConfig.layoutMode === 'two-pages-recto-verso'}
                   >
-<span className="k-lab">Mode 2 Pages (Page 1 = Recto, Page 2 = Verso)</span>
+<span className="k-lab">{tx`Mode 2 Pages (Page 1 = Recto, Page 2 = Verso)`}</span>
 </button>
                 </div>
               </div>
@@ -1733,7 +1777,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div className="k-glass-card p-4 space-y-3 border border-sky-400/25">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-sky-300">
-                      1. Contenu du RECTO (Face 1)
+                      {tx`1. Contenu du RECTO (Face 1)`}
                     </span>
                     <button
                       type="button"
@@ -1746,7 +1790,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       className="k-btn py-1 px-2 text-[11px]"
                     >
                       <RotateCw className="h-3 w-3" />
-                      Pivoter ({rvConfig.rectoRotation}°)
+                      {tx`Pivoter (`}{rvConfig.rectoRotation}°)
                     </button>
                   </div>
 
@@ -1763,7 +1807,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       role="radio"
  aria-checked={rvConfig.rectoSourceType === 'workspace-page'}
                     >
-<span className="k-lab">Page du PDF</span>
+<span className="k-lab">{tx`Page du PDF`}</span>
 </button>
                     <button
                       type="button"
@@ -1772,7 +1816,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
  aria-checked={rvConfig.rectoSourceType === 'upload'}
                     >
 <Upload className="h-3 w-3" />
-<span className="k-lab">Importer image</span>
+<span className="k-lab">{tx`Importer image`}</span>
 </button>
                     <button
                       type="button"
@@ -1782,7 +1826,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       role="radio"
  aria-checked={rvConfig.rectoSourceType === 'none'}
                     >
-<span className="k-lab">Vide</span>
+<span className="k-lab">{tx`Vide`}</span>
 </button>
                   </div>
                   <input
@@ -1798,7 +1842,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   {rvConfig.rectoSourceType === 'workspace-page' && (
                     <div>
                       <label className="block text-[11px] text-[var(--k-dim)] mb-1">
-                        Choisir la page à placer au Recto :
+                        {tx`Choisir la page à placer au Recto :`}
                       </label>
                       <KaonaSelect
                         value={rvConfig.rectoWorkspacePageIndex}
@@ -1821,16 +1865,16 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
 
                   {rvConfig.rectoSourceType === 'upload' && (
                     <div className="text-xs text-emerald-300 truncate">
-                      Fichier Recto : {rvConfig.rectoName || 'Image importée'}
+                      {tx`Fichier Recto :`}{' '}{rvConfig.rectoName || tx`Image importée`}
                     </div>
                   )}
 
                   <div>
                     <div className="flex justify-between text-[11px] text-[var(--k-dim)] mb-1">
-                      <span>Échelle / Taille du Recto</span>
+                      <span>{tx`Échelle / Taille du Recto`}</span>
                       <span>{Math.round(rvConfig.rectoScale * 100)}%</span>
                     </div>
-                    <input
+                    <input aria-label={tx`Échelle / Taille du Recto`}
                       type="range"
                       min={0.5}
                       max={1.4}
@@ -1851,7 +1895,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div className="k-glass-card p-4 space-y-3 border border-amber-400/25">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                      2. Contenu du VERSO (Face 2)
+                      {tx`2. Contenu du VERSO (Face 2)`}
                     </span>
                     <button
                       type="button"
@@ -1864,7 +1908,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       className="k-btn py-1 px-2 text-[11px]"
                     >
                       <RotateCw className="h-3 w-3" />
-                      Pivoter ({rvConfig.versoRotation}°)
+                      {tx`Pivoter (`}{rvConfig.versoRotation}°)
                     </button>
                   </div>
 
@@ -1881,7 +1925,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       role="radio"
  aria-checked={rvConfig.versoSourceType === 'workspace-page'}
                     >
-<span className="k-lab">Page du PDF</span>
+<span className="k-lab">{tx`Page du PDF`}</span>
 </button>
                     <button
                       type="button"
@@ -1890,7 +1934,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
  aria-checked={rvConfig.versoSourceType === 'upload'}
                     >
 <Upload className="h-3 w-3" />
-<span className="k-lab">Importer image</span>
+<span className="k-lab">{tx`Importer image`}</span>
 </button>
                     <button
                       type="button"
@@ -1900,7 +1944,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       role="radio"
  aria-checked={rvConfig.versoSourceType === 'none'}
                     >
-<span className="k-lab">Vide</span>
+<span className="k-lab">{tx`Vide`}</span>
 </button>
                   </div>
                   <input
@@ -1916,7 +1960,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   {rvConfig.versoSourceType === 'workspace-page' && (
                     <div>
                       <label className="block text-[11px] text-[var(--k-dim)] mb-1">
-                        Choisir la page à placer au Verso :
+                        {tx`Choisir la page à placer au Verso :`}
                       </label>
                       <KaonaSelect
                         value={rvConfig.versoWorkspacePageIndex}
@@ -1939,16 +1983,16 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
 
                   {rvConfig.versoSourceType === 'upload' && (
                     <div className="text-xs text-emerald-300 truncate">
-                      Fichier Verso : {rvConfig.versoName || 'Image importée'}
+                      {tx`Fichier Verso :`}{' '}{rvConfig.versoName || tx`Image importée`}
                     </div>
                   )}
 
                   <div>
                     <div className="flex justify-between text-[11px] text-[var(--k-dim)] mb-1">
-                      <span>Échelle / Taille du Verso</span>
+                      <span>{tx`Échelle / Taille du Verso`}</span>
                       <span>{Math.round(rvConfig.versoScale * 100)}%</span>
                     </div>
-                    <input
+                    <input aria-label={tx`Échelle / Taille du Verso`}
                       type="range"
                       min={0.5}
                       max={1.4}
@@ -1971,7 +2015,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] text-[var(--k-dim)] mb-1">
-                      Gabarit de pièce
+                      {tx`Gabarit de pièce`}
                     </label>
                     <KaonaSelect
                       value={rvConfig.documentPreset}
@@ -1985,21 +2029,21 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       className="k-input w-full py-1.5 px-2.5 text-xs"
                     >
                       <option value="id-card">
-                        Carte d’Identité / Carte Vitale (ID-1)
+                        {tx`Carte d’Identité / Carte Vitale (ID-1)`}
                       </option>
-                      <option value="driver-license">Permis de conduire</option>
-                      <option value="passport">Passeport</option>
+                      <option value="driver-license">{tx`Permis de conduire`}</option>
+                      <option value="passport">{tx`Passeport`}</option>
                       <option value="free-fit">
-                        Justificatif / Document Grand Format
+                        {tx`Justificatif / Document Grand Format`}
                       </option>
                     </KaonaSelect>
                   </div>
 
                   <div>
                     <label className="block text-[11px] text-[var(--k-dim)] mb-1">
-                      Titre d’en-tête de la planche
+                      {tx`Titre d’en-tête de la planche`}
                     </label>
-                    <input
+                    <input aria-label={tx`Titre d’en-tête de la planche`}
                       type="text"
                       value={rvConfig.headerTitle}
                       onChange={(e) =>
@@ -2022,7 +2066,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                         }
                         className="h-4 w-4 accent-[var(--k-accent)]"
                       />
-                      <span>Afficher les cadres & repères de découpe</span>
+                      <span>{tx`Afficher les cadres & repères de découpe`}</span>
                     </label>
                   </div>
                 </div>
@@ -2040,7 +2084,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       }
                       className="h-4 w-4 accent-[var(--k-accent)]"
                     />
-                    <span>Filigrane Officiel Anti-Usurpation d’Identité</span>
+                    <span>{tx`Filigrane anti-usurpation d’Identité`}</span>
                   </label>
 
                   {rvConfig.antiFraudWatermarkEnabled && (
@@ -2054,7 +2098,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                             antiFraudRecipient: e.target.value,
                           })
                         }
-                        placeholder="Organisme destinataire (ex: Agence Immo, Banque)"
+                        placeholder={tx`Organisme destinataire (ex: Agence Immo, Banque)`}
                         className="k-input py-1.5 px-2.5 text-xs"
                       />
                       <input
@@ -2081,7 +2125,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     className="k-btn k-btn--soft text-xs py-2 px-4"
                   >
                     <FolderOpen className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                    Ouvrir dans un nouvel onglet Kaona
+                    {tx`Ouvrir dans un nouvel onglet {brandName}`}
                   </button>
                   <button
                     type="button"
@@ -2091,8 +2135,8 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   >
                     <Download className="h-3.5 w-3.5" />
                     {isBuildingRv
-                      ? 'Création en cours…'
-                      : 'Exporter le PDF Recto-Verso'}
+                      ? tx`Création en cours…`
+                      : tx`Exporter le PDF Recto-Verso`}
                   </button>
                 </div>
               </div>
@@ -2112,10 +2156,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   </div>
                   <div>
                     <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-300">
-                      Mode Impression Économie d’Encre & Toner (Eco-Print -45%)
+                      {tx`Impression économe en encre`}
                     </h3>
                     <p className="text-xs text-[var(--k-dim)] mt-0.5">
-                      Blanchit automatiquement les fonds gris/colorés gourmands en toner et adoucit les aplats noirs tout en gardant le texte parfaitement net.
+                      {tx`Blanchit automatiquement les fonds gris/colorés gourmands en toner et adoucit les aplats noirs tout en gardant le texte parfaitement net.`}
                     </p>
                   </div>
                 </div>
@@ -2128,14 +2172,14 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     }
                     className="k-input py-1.5 px-3 text-xs"
                   >
-                    <option value="normal">Couleurs Originales (Standard)</option>
+                    <option value="normal">{tx`Couleurs Originales (Standard)`}</option>
                     <option value="eco-ink">
-                      Mode Éco-Encre (-45% de toner à l’impression)
+                      {tx`Économiser l’encre`}
                     </option>
-                    <option value="grayscale">Niveaux de gris</option>
-                    <option value="scanner-bw">Scanner Contraste N&B</option>
+                    <option value="grayscale">{tx`Niveaux de gris`}</option>
+                    <option value="scanner-bw">{tx`Scanner Contraste N&B`}</option>
                     <option value="bw-1bit">
-                      Noir & Blanc Binaire Pur (1-bit ultra-léger)
+                      {tx`Noir & Blanc Binaire Pur (1-bit ultra-léger)`}
                     </option>
                   </KaonaSelect>
                 </div>
@@ -2147,10 +2191,10 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                   <div>
                     <h3 className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
                       <Scissors className="h-4 w-4 text-[var(--k-accent)]" />
-                      Découpage Intelligent par Chapitres, par Taille Maximale (Mo) ou par Plages
+                      {tx`Découpage Intelligent par Chapitres, par Taille Maximale (Mo) ou par Plages`}
                     </h3>
                     <p className="text-xs text-[var(--k-dim)] mt-0.5">
-                      Scinde automatiquement un long PDF en fichiers distincts nommés proprement.
+                      {tx`Scinde automatiquement un long PDF en fichiers distincts nommés proprement.`}
                     </p>
                   </div>
 
@@ -2163,8 +2207,8 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     >
                       <Scissors className="h-3.5 w-3.5 text-[var(--k-accent)]" />
                       {isSplitting
-                        ? 'Découpage en cours…'
-                        : 'Simuler & Générer les lots PDF'}
+                        ? tx`Découpage en cours…`
+                        : tx`Simuler & Générer les lots PDF`}
                     </button>
                     {splitChunks.length > 0 && (
                       <button
@@ -2173,7 +2217,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                         className="k-btn k-btn--primary text-xs py-1.5 px-3.5 font-semibold"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        Télécharger tous les lots (.ZIP)
+                        {tx`Télécharger tous les lots (.ZIP)`}
                       </button>
                     )}
                   </div>
@@ -2184,22 +2228,22 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                     [
                       {
                         id: 'by-chapters',
-                        title: 'Par Chapitres du Sommaire',
-                        sub: `${bookmarks.length} chapitre(s) détecté(s)`,
+                        title: tx`Par Chapitres du Sommaire`,
+                        sub: tx`${bookmarks.length} chapitre(s) trouvé(s)`,
                       },
                       {
                         id: 'by-max-size-mb',
-                        title: 'Par Poids Maximal (Mo)',
-                        sub: 'Idéal portails ANTS / Impôts',
+                        title: tx`Par Poids Maximal (Mo)`,
+                        sub: tx`Pour les sites qui limitent la taille`,
                       },
                       {
                         id: 'every-n-pages',
-                        title: 'Toutes les N pages',
-                        sub: 'Découpage régulier',
+                        title: tx`Toutes les N pages`,
+                        sub: tx`Découpage régulier`,
                       },
                       {
                         id: 'custom-ranges',
-                        title: 'Plages sur mesure',
+                        title: tx`Plages sur mesure`,
                         sub: 'Ex: 1-2, 3-5, 6',
                       },
                     ] as const
@@ -2224,9 +2268,9 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 {splitConfig.mode === 'by-max-size-mb' && (
                   <div className="flex items-center gap-3 pt-1">
                     <span className="text-xs text-[var(--k-muted)]">
-                      Taille maximale par fichier PDF :
+                      {tx`Taille maximale par fichier PDF :`}
                     </span>
-                    <input
+                    <input aria-label={tx`Taille maximale par fichier PDF :`}
                       type="number"
                       min={0.5}
                       max={100}
@@ -2240,16 +2284,16 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                       }
                       className="k-input w-24 py-1 px-2.5 text-xs"
                     />
-                    <span className="text-xs text-[var(--k-dim)]">Mo maximum</span>
+                    <span className="text-xs text-[var(--k-dim)]">{tx`Mo maximum`}</span>
                   </div>
                 )}
 
                 {splitConfig.mode === 'every-n-pages' && (
                   <div className="flex items-center gap-3 pt-1">
                     <span className="text-xs text-[var(--k-muted)]">
-                      Créer un nouveau fichier PDF toutes les :
+                      {tx`Créer un nouveau fichier PDF toutes les :`}
                     </span>
-                    <input
+                    <input aria-label={tx`Créer un nouveau fichier PDF toutes les :`}
                       type="number"
                       min={1}
                       max={pages.length || 100}
@@ -2269,7 +2313,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 {splitConfig.mode === 'custom-ranges' && (
                   <div className="flex items-center gap-3 pt-1">
                     <span className="text-xs text-[var(--k-muted)]">
-                      Plages de pages (séparées par des virgules) :
+                      {tx`Plages de pages (séparées par des virgules) :`}
                     </span>
                     <input
                       type="text"
@@ -2289,7 +2333,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                 {splitChunks.length > 0 && (
                   <div className="space-y-2 pt-2 border-t border-white/10">
                     <div className="text-xs font-semibold text-[var(--k-accent)]">
-                      Lots PDF générés ({splitChunks.length}) :
+                      {tx`Lots PDF générés (`}{splitChunks.length}) :
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {splitChunks.map((ch) => (
@@ -2313,15 +2357,15 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
                                 onOpenGeneratedPdfInNewTab(ch.bytes, ch.filename)
                               }
                               className="k-btn py-1 px-2 text-[11px]"
-                              title="Ouvrir ce lot dans un nouvel onglet"
+                              title={tx`Ouvrir ce lot dans un nouvel onglet`}
                             >
-                              Onglet
+                              {tx`Onglet`}
                             </button>
                             <button
                               type="button"
                               onClick={() =>
                                 onSaveBytesToDisk(ch.bytes, ch.filename, [
-                                  { name: 'Document PDF', extensions: ['pdf'] },
+                                  { name: tx`Document PDF`, extensions: ['pdf'] },
                                 ])
                               }
                               className="k-btn py-1 px-2 text-[11px]"
@@ -2340,6 +2384,6 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

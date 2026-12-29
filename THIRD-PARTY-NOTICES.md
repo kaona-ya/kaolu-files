@@ -1,19 +1,20 @@
 # Code et ressources d'autrui / Third-party notices
 
-La licence FSL-1.1-ALv2 ([LICENSE.md](LICENSE.md)) couvre seulement le code de Kaona Files. Les fichiers ci-dessous, copiés dans le dépôt, gardent leur propre licence.
-The FSL-1.1-ALv2 license covers Kaona Files' own code only. The files below keep their own licenses.
+La licence FSL-1.1-ALv2 ([LICENSE.md](LICENSE.md)) couvre seulement le code de Kaolu Files. Les fichiers ci-dessous, copiés dans le dépôt, gardent leur propre licence.
+The FSL-1.1-ALv2 license covers Kaolu Files' own code only. The files below keep their own licenses.
 
 | Fichiers / Files | Origine / Origin | Licence / License |
 | --- | --- | --- |
 | `public/tesseract/` (moteur OCR, worker, `lang-data/*.traineddata.gz`) | tesseract.js, tesseract.js-core, tessdata | Apache 2.0 — [licenses/tesseract/](licenses/tesseract/) |
 | `public/cmaps/` | pdf.js (CMaps d'Adobe) | BSD 3 clauses — [licenses/pdfjs-cmaps/LICENSE](licenses/pdfjs-cmaps/LICENSE) |
 | `public/inter-latin*.woff2` | Inter | SIL OFL 1.1 — [public/OFL.txt](public/OFL.txt) |
+| `pdfjs-dist/standard_fonts/LiberationSans-*.ttf` (incluses dans le build / bundled) | Liberation Sans (Google, Red Hat) | SIL OFL 1.1 — [licenses/fonts/OFL-1.1.txt](licenses/fonts/OFL-1.1.txt), copyrights : [licenses/fonts/COPYRIGHTS.txt](licenses/fonts/COPYRIGHTS.txt) |
 | `public/fonts/` : Alex Brush, Allura, Caveat, Dancing Script, Great Vibes, JetBrains Mono, Parisienne, Pinyon Script, Playfair Display, Sacramento | Google Fonts | SIL OFL 1.1 — [licenses/fonts/OFL-1.1.txt](licenses/fonts/OFL-1.1.txt), copyrights : [licenses/fonts/COPYRIGHTS.txt](licenses/fonts/COPYRIGHTS.txt) |
 | `public/fonts/` : Homemade Apple, Satisfy | Google Fonts | Apache 2.0 — [licenses/fonts/Apache-2.0.txt](licenses/fonts/Apache-2.0.txt), copyrights : [licenses/fonts/COPYRIGHTS.txt](licenses/fonts/COPYRIGHTS.txt) |
 | Capacitor 8 (`@capacitor/core` dans le code web ; `@capacitor/android` et `capacitor-swift-pm` compilés dans les applis Android et iOS / in the web code, and built into the Android and iOS apps) | Capacitor (Drifty Co.) | MIT — [licenses/capacitor/LICENSE](licenses/capacitor/LICENSE) |
 | Apache Cordova (couche de compatibilité de Capacitor, applis Android et iOS / Capacitor's compatibility layer, Android and iOS apps) | The Apache Software Foundation | Apache 2.0 — [licenses/capacitor/Apache-2.0.txt](licenses/capacitor/Apache-2.0.txt), notice : [licenses/capacitor/NOTICE-Apache-Cordova.txt](licenses/capacitor/NOTICE-Apache-Cordova.txt) |
 | Bibliothèques Android de Google (AndroidX, Media3) / Google's Android libraries | Google | Apache 2.0 — [licenses/capacitor/Apache-2.0.txt](licenses/capacitor/Apache-2.0.txt) |
-| ML Kit Document Scanner (`play-services-mlkit-document-scanner`, appli Android) | Google | Conditions de Google, hors licence de Kaona Files / Google's terms, not covered by Kaona Files' license |
+| ML Kit Document Scanner (`play-services-mlkit-document-scanner`, appli Android) | Google | Conditions de Google, hors licence de Kaolu Files / Google's terms, not covered by Kaolu Files' license |
 | `electron/vendor/nacl-fast.min.js` | TweetNaCl.js 1.0.3 | Domaine public / Unlicense — [electron/vendor/README.md](electron/vendor/README.md) |
 | `android/gradlew`, `android/gradlew.bat`, `android/gradle/wrapper/` | Gradle Wrapper | Apache 2.0 |
 | FFmpeg (téléchargé au moment du build, absent du dépôt / downloaded at build time, not in the repository) | FFmpeg, variante LGPL sans partie GPL | LGPL v3 — [licenses/ffmpeg/](licenses/ffmpeg/) |

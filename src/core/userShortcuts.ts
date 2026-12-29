@@ -4,6 +4,12 @@
  * No shortcut is global by default.
  */
 
+import { SUITE_APPS } from '../config/brand.ts';
+import { isQuestionOpen } from '../utils/askQuestion.ts';
+import { isMac } from '../utils/shortcutLabel.ts';
+
+export { isMac };
+
 export interface UserShortcut {
   combo: string;
   global: boolean;
@@ -23,9 +29,6 @@ export interface CatalogCommand {
 
 const STORAGE_KEY = 'kaona:shortcuts:v1';
 const MODS = ['Ctrl', 'Alt', 'Shift', 'Meta'] as const;
-
-export const isMac = (): boolean =>
-  typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
 
 // ─── Combos ────────────────────────────────────────────────────────────────
 
@@ -170,16 +173,16 @@ const APP_FIXED: Array<{ combo: string; name: string }> = [
   { combo: 'Ctrl+,', name: 'Settings' },
 ];
 
-/** Default shortcuts of the other Kaona apps (kept distinct so none steals another's keys). */
+/** Default shortcuts of the other Kaolu apps (kept distinct so none steals another's keys). */
 export const SUITE_DEFAULTS: Array<{ combo: string; app: string; action: string }> = [
-  { combo: 'Ctrl+Meta+Space', app: 'Kaona Flow', action: 'Hands-free' },
-  { combo: 'PrintScreen', app: 'Kaona Capture', action: 'Capture' },
-  { combo: 'Shift+PrintScreen', app: 'Kaona Capture', action: 'Record' },
-  { combo: 'Ctrl+PrintScreen', app: 'Kaona Capture', action: 'Replay' },
-  { combo: 'Shift+Meta+2', app: 'Kaona Capture', action: 'Capture' },
-  { combo: 'Shift+Meta+7', app: 'Kaona Capture', action: 'Record' },
-  { combo: 'Shift+Meta+8', app: 'Kaona Capture', action: 'Replay' },
-  { combo: 'Alt+Space', app: 'Kaona Wheel', action: 'Wheel' },
+  { combo: 'Ctrl+Meta+Space', app: SUITE_APPS.voice, action: 'Hands-free' },
+  { combo: 'PrintScreen', app: SUITE_APPS.clip, action: 'Capture' },
+  { combo: 'Shift+PrintScreen', app: SUITE_APPS.clip, action: 'Record' },
+  { combo: 'Ctrl+PrintScreen', app: SUITE_APPS.clip, action: 'Replay' },
+  { combo: 'Shift+Meta+2', app: SUITE_APPS.clip, action: 'Capture' },
+  { combo: 'Shift+Meta+7', app: SUITE_APPS.clip, action: 'Record' },
+  { combo: 'Shift+Meta+8', app: SUITE_APPS.clip, action: 'Replay' },
+  { combo: 'Alt+Space', app: SUITE_APPS.wheel, action: 'Wheel' },
 ];
 
 export type Conflict =
@@ -192,15 +195,19 @@ export function findConflict(
   combo: string,
   ownId: string,
   catalog: CatalogCommand[],
-  all: Record<string, UserShortcut> = getAll()
+  all: Record<string, UserShortcut> = getAll(),
+  mac = isMac()
 ): Conflict | null {
+  // The app's own shortcuts answer to ⌘ as well as Ctrl on a Mac
+  const own = mac ? normaliseCombo(combo.replace('Meta', 'Ctrl')) : combo;
+  const isOwn = (c: string | null) => c !== null && (c === combo || c === own);
   for (const c of catalog) {
     if (c.id === ownId || !c.shortcut) continue;
     for (const part of c.shortcut.split(' / ')) {
-      if (normaliseCombo(part) === combo) return { kind: 'app', name: c.title };
+      if (isOwn(normaliseCombo(part))) return { kind: 'app', name: c.title };
     }
   }
-  for (const f of APP_FIXED) if (f.combo === combo) return { kind: 'app', name: f.name };
+  for (const f of APP_FIXED) if (isOwn(f.combo)) return { kind: 'app', name: f.name };
   for (const [id, s] of Object.entries(all)) {
     if (id !== ownId && s.combo === combo) {
       return { kind: 'custom', id, name: catalog.find((c) => c.id === id)?.title ?? id };
@@ -342,16 +349,19 @@ export function startGlobalShortcuts(): void {
   if (globalHooked || !hasGlobalSupport()) return;
   globalHooked = true;
   window.kaonaDesktop!.onGlobalShortcut?.((id: string) => {
+    if (isQuestionOpen()) return;
     runCommand(id);
   });
   void syncGlobal();
 }
 
-/** A combo as written on the keys of this platform ("Ctrl+Meta+K" shows "Ctrl+Win+K"). */
+const MAC_KEYS: Record<string, string> = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Meta: '⌘' };
+
+/** A combo as written on the keys of this platform ("Ctrl+Meta+K" shows "Ctrl+Win+K", or "⌃+⌘+K" on a Mac). */
 export function displayCombo(combo: string, mac = isMac()): string {
   const { mods, key } = comboParts(combo);
   const name = (k: string) =>
-    k === 'Meta' ? (mac ? 'Cmd' : 'Win') : k === 'PrintScreen' ? 'Prt Sc' : k === 'Escape' ? 'Esc' : k;
+    mac && MAC_KEYS[k] ? MAC_KEYS[k] : k === 'Meta' ? 'Win' : k === 'PrintScreen' ? 'Prt Sc' : k === 'Escape' ? 'Esc' : k;
   return [...mods, key].map(name).join('+');
 }
 

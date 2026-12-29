@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 /// Document scanner (VisionKit, the same scanner as Notes: edge detection, perspective
 /// correction, several pages) and "Save to…" export of the resulting PDF into Files
-/// (iCloud Drive, On My iPhone, connected SMB servers such as the Hetzner Storage Box…).
+/// (cloud storage, On My iPhone, connected network servers…).
 ///
 /// Pages are returned to JS as JPEG base64, downscaled to `maxDimension` (long side) so the
 /// bridge stays light; the PDF itself is assembled in JS with pdf-lib.

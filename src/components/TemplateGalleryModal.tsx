@@ -23,6 +23,8 @@ import {
   getDefaultTemplateVariables,
 } from '../utils/templateLibraryEngine';
 import { KaonaSelect } from './KaonaSelect';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 interface TemplateGalleryModalProps {
   isOpen: boolean;
@@ -37,12 +39,12 @@ interface TemplateGalleryModalProps {
 }
 
 const ACCENT_PALETTES = [
-  { hex: '#4f46e5', label: 'Indigo Kaona' },
-  { hex: '#1d4ed8', label: 'Bleu Saphir' },
-  { hex: '#059669', label: 'Émeraude' },
-  { hex: '#0f172a', label: 'Carbone' },
-  { hex: '#b45309', label: 'Ambre Cuivré' },
-  { hex: '#be123c', label: 'Rubis' },
+  { hex: '#4f46e5', get label() { return tx`Indigo {brandName}`; } },
+  { hex: '#1d4ed8', get label() { return tx`Bleu Saphir`; } },
+  { hex: '#059669', get label() { return tx`Émeraude`; } },
+  { hex: '#0f172a', get label() { return tx`Carbone`; } },
+  { hex: '#b45309', get label() { return tx`Ambre Cuivré`; } },
+  { hex: '#be123c', get label() { return tx`Rubis`; } },
 ];
 
 export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
@@ -120,12 +122,12 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
       onClose();
       onNotify(
         mode === 'new-tab'
-          ? `Modèle « ${activeEntry.title} » généré dans un nouvel onglet !`
-          : `Modèle « ${activeEntry.title} » ajouté au document actif !`
+          ? tx`Modèle « ${activeEntry.title} » généré dans un nouvel onglet`
+          : tx`Modèle « ${activeEntry.title} » ajouté au document actif`
       );
     } catch (err) {
       console.error('Template generation failed:', err);
-      onNotify('Erreur lors de la génération du modèle');
+      onNotify(tx`Erreur lors de la génération du modèle`);
     } finally {
       setIsGenerating(false);
     }
@@ -136,7 +138,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
   );
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} unsaved={isGenerating}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
       onClick={onClose}
     >
@@ -152,15 +154,15 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-bold text-white">
-                Bibliothèque de Modèles A4 &amp; Slides 16:9 Prêts à l’Emploi
+                {tx`Bibliothèque de Modèles A4 & Slides 16:9 Prêts à l’Emploi`}
               </h2>
               <p className="text-xs text-white/55">
-                Devis, factures, NDA, contrats, couvertures éditoriales et présentations pré-remplis avec votre Coffre d’Auto-Remplissage
+                {tx`Devis, factures, NDA, contrats, couvertures éditoriales et présentations pré-remplis avec vos coordonnées`}
               </p>
             </div>
           </div>
 
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
             onClick={onClose}
             className="k-btn k-btn--icon p-1.5 rounded-lg text-white/60 hover:text-white"
@@ -175,11 +177,11 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
           <span className="k-seg__th" />
           {(
             [
-              { id: 'all', label: 'Tous les modèles (8)' },
-              { id: 'commercial', label: 'Devis & Factures' },
-              { id: 'legal', label: 'Contrats & NDA' },
-              { id: 'presentation', label: 'Slides 16:9 & Couvertures' },
-              { id: 'admin', label: 'Réunion & Attestations' },
+              { id: 'all', label: tx`Tous les modèles (8)` },
+              { id: 'commercial', label: tx`Devis & Factures` },
+              { id: 'legal', label: tx`Contrats & NDA` },
+              { id: 'presentation', label: tx`Slides 16:9 & Couvertures` },
+              { id: 'admin', label: tx`Réunion & Attestations` },
             ] as const
           ).map((cat) => (
             <button
@@ -226,7 +228,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   {tpl.hasInteractiveFields && (
                     <div className="mt-2 flex items-center gap-1.5 text-[12px] text-[var(--kg-muted)]">
                       <FormInput className="h-3 w-3" />
-                      Champs AcroForm remplissables inclus
+                      {tx`Avec champs à remplir`}
                     </div>
                   )}
                 </button>
@@ -243,8 +245,8 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   <UserCheck className="h-4 w-4 text-emerald-400 shrink-0" />
                   <span>
                     {hasVaultData
-                      ? `Pré-rempli avec votre Coffre : ${profile.company || profile.fullName}`
-                      : 'Coordonnées émetteur (personnalisables à la volée)'}
+                      ? tx`Pré-rempli avec vos coordonnées : ${profile.company || profile.fullName}`
+                      : tx`Coordonnées émetteur (personnalisables à la volée)`}
                   </span>
                 </div>
                 <button
@@ -252,7 +254,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   onClick={() => setEditingIssuerInline((v) => !v)}
                   className="text-[11px] font-medium text-emerald-300 hover:underline"
                 >
-                  {editingIssuerInline ? 'Masquer' : 'Ajuster mes infos'}
+                  {editingIssuerInline ? tx`Masquer` : tx`Ajuster mes infos`}
                 </button>
               </div>
 
@@ -260,7 +262,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                   <input
                     type="text"
-                    placeholder="Votre nom complet (ex: Marie Dupont)"
+                    placeholder={tx`Votre nom complet (ex: Marie Dupont)`}
                     value={profile.fullName}
                     onChange={(e) =>
                       setProfile((p) => ({ ...p, fullName: e.target.value }))
@@ -269,7 +271,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   />
                   <input
                     type="text"
-                    placeholder="Société / Studio"
+                    placeholder={tx`Société / Studio`}
                     value={profile.company}
                     onChange={(e) =>
                       setProfile((p) => ({ ...p, company: e.target.value }))
@@ -278,7 +280,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   />
                   <input
                     type="text"
-                    placeholder="Fonction (ex: Fondateur)"
+                    placeholder={tx`Fonction (ex: Fondateur)`}
                     value={profile.role}
                     onChange={(e) =>
                       setProfile((p) => ({ ...p, role: e.target.value }))
@@ -287,7 +289,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   />
                   <input
                     type="text"
-                    placeholder="Ville (ex: Paris)"
+                    placeholder={tx`Ville (ex: Paris)`}
                     value={profile.city}
                     onChange={(e) =>
                       setProfile((p) => ({ ...p, city: e.target.value }))
@@ -296,7 +298,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   />
                   <input
                     type="text"
-                    placeholder="Adresse professionnelle"
+                    placeholder={tx`Adresse professionnelle`}
                     value={profile.address}
                     onChange={(e) =>
                       setProfile((p) => ({ ...p, address: e.target.value }))
@@ -305,7 +307,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   />
                   <input
                     type="text"
-                    placeholder="E-mail de contact"
+                    placeholder={tx`E-mail de contact`}
                     value={profile.email}
                     onChange={(e) =>
                       setProfile((p) => ({ ...p, email: e.target.value }))
@@ -319,7 +321,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
             {/* Accent Color Swatches */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-white/55">
-                Couleur d’accentuation :
+                {tx`Couleur d’accentuation :`}
               </span>
               <div className="flex items-center gap-1.5">
                 {ACCENT_PALETTES.map((sw) => (
@@ -343,9 +345,9 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div className="sm:col-span-2">
                 <label className="block text-[11px] text-white/60 mb-1">
-                  Titre / Objet du document
+                  {tx`Titre / Objet du document`}
                 </label>
-                <input
+                <input aria-label={tx`Titre / Objet du document`}
                   type="text"
                   value={vars.documentTitle}
                   onChange={(e) =>
@@ -357,9 +359,9 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
 
               <div>
                 <label className="block text-[11px] text-white/60 mb-1">
-                  Référence / N°
+                  {tx`Référence / N°`}
                 </label>
-                <input
+                <input aria-label={tx`Référence / N°`}
                   type="text"
                   value={vars.documentNumber}
                   onChange={(e) =>
@@ -374,9 +376,9 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
               selectedId === 'executive-cover') && (
               <div>
                 <label className="block text-[11px] text-white/60 mb-1">
-                  Sous-titre éditorial
+                  {tx`Sous-titre éditorial`}
                 </label>
-                <input
+                <input aria-label={tx`Sous-titre éditorial`}
                   type="text"
                   value={vars.documentSubtitle}
                   onChange={(e) =>
@@ -390,9 +392,9 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
             {selectedId === 'sworn-statement' && (
               <div>
                 <label className="block text-[11px] text-white/60 mb-1">
-                  Fait attesté sur l’honneur
+                  {tx`Fait attesté sur l’honneur`}
                 </label>
-                <textarea
+                <textarea aria-label={tx`Fait attesté sur l’honneur`}
                   rows={3}
                   value={vars.customBodyNote}
                   onChange={(e) =>
@@ -407,12 +409,12 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
             {showCounterparty && (
               <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3.5 space-y-2">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-white/55">
-                  Destinataire / Client / Contrepartie
+                  {tx`Destinataire / Client / Contrepartie`}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
                     type="text"
-                    placeholder="Société cliente"
+                    placeholder={tx`Société cliente`}
                     value={vars.counterpartyCompany}
                     onChange={(e) =>
                       setVars((v) => ({ ...v, counterpartyCompany: e.target.value }))
@@ -421,7 +423,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   />
                   <input
                     type="text"
-                    placeholder="Interlocuteur (ex: Camille Exemple)"
+                    placeholder={tx`Interlocuteur (ex: Camille Exemple)`}
                     value={vars.counterpartyName}
                     onChange={(e) =>
                       setVars((v) => ({ ...v, counterpartyName: e.target.value }))
@@ -430,7 +432,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   />
                   <input
                     type="text"
-                    placeholder="Adresse du client"
+                    placeholder={tx`Adresse du client`}
                     value={vars.counterpartyAddress}
                     onChange={(e) =>
                       setVars((v) => ({ ...v, counterpartyAddress: e.target.value }))
@@ -439,7 +441,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   />
                   <input
                     type="text"
-                    placeholder="E-mail du client"
+                    placeholder={tx`E-mail du client`}
                     value={vars.counterpartyEmail}
                     onChange={(e) =>
                       setVars((v) => ({ ...v, counterpartyEmail: e.target.value }))
@@ -456,12 +458,12 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-white/55">
                     {selectedId === 'meeting-minutes'
-                      ? 'Actions à mener'
-                      : 'Lignes de prestations & Calcul automatique'}
+                      ? tx`Actions à mener`
+                      : tx`Lignes de prestations & Calcul automatique`}
                   </span>
                   {selectedId !== 'meeting-minutes' && (
                     <div className="flex items-center gap-2 text-xs">
-                      <span className="text-white/55">TVA :</span>
+                      <span className="text-white/55">{tx`TVA :`}</span>
                       <KaonaSelect
                         value={vars.vatRatePercent}
                         onChange={(e) =>
@@ -475,7 +477,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                         <option value={20}>20 %</option>
                         <option value={10}>10 %</option>
                         <option value={5.5}>5,5 %</option>
-                        <option value={0}>0 % (Franchise art. 293 B)</option>
+                        <option value={0}>{tx`0 % (Franchise art. 293 B)`}</option>
                       </KaonaSelect>
                     </div>
                   )}
@@ -486,7 +488,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                     <div key={idx} className="flex items-center gap-1.5">
                       <input
                         type="text"
-                        placeholder="Désignation"
+                        placeholder={tx`Désignation`}
                         value={it.description}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -516,7 +518,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                               }));
                             }}
                             className="k-input w-14 py-1 px-2 text-xs text-center font-mono"
-                            title="Quantité"
+                            title={tx`Quantité`}
                           />
                           <input
                             type="number"
@@ -533,12 +535,12 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                               }));
                             }}
                             className="k-input w-24 py-1 px-2 text-xs text-right font-mono"
-                            title="Prix Unitaire HT (€)"
+                            title={tx`Prix Unitaire HT (€)`}
                           />
                         </>
                       )}
                       {vars.lineItems.length > 1 && (
-                        <button
+                        <button aria-label={tx`Supprimer la ligne`}
                           type="button"
                           onClick={() =>
                             setVars((v) => ({
@@ -565,7 +567,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                           lineItems: [
                             ...v.lineItems,
                             {
-                              description: 'Prestation complémentaire',
+                              description: tx`Prestation complémentaire`,
                               quantity: 1,
                               unitPriceHt: 450,
                             },
@@ -575,7 +577,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                       className="text-xs text-[var(--k-accent)] hover:underline inline-flex items-center gap-1.5 leading-none"
                     >
                       <Plus className="h-3.5 w-3.5 relative -top-[0.5px]" />
-                      Ajouter une ligne
+                      {tx`Ajouter une ligne`}
                     </button>
                   ) : (
                     <span />
@@ -583,7 +585,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
 
                   {selectedId !== 'meeting-minutes' && (
                     <div className="text-xs text-white/80 font-mono">
-                      HT : <strong>{totalHt.toFixed(2)} €</strong> • TTC :{' '}
+                      HT : <strong>{totalHt.toFixed(2)} €</strong>{' '}{tx`• TTC :`}{' '}
                       <strong className="text-[var(--k-accent)]">
                         {totalTtc.toFixed(2)} €
                       </strong>
@@ -603,7 +605,7 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
                   className="k-btn py-2.5 px-4 text-xs font-semibold flex items-center gap-2"
                 >
                   <Layers className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                  Ajouter au document actif
+                  {tx`Ajouter au document actif`}
                 </button>
               )}
 
@@ -615,13 +617,13 @@ export const TemplateGalleryModal: React.FC<TemplateGalleryModalProps> = ({
               >
                 <FilePlus2 className="h-4 w-4" />
                 {isGenerating
-                  ? 'Génération en cours…'
-                  : `Générer « ${activeEntry.title} »`}
+                  ? tx`Génération en cours…`
+                  : tx`Générer « ${activeEntry.title} »`}
               </button>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

@@ -178,7 +178,7 @@ export const ConvertModal: React.FC<Props> = ({ paths, onClose, onDone, showToas
           ) : (
             <div className="flex items-center gap-2">
               <span className="text-white/55">{C('to')}</span>
-              <select value={preset} onChange={(e) => setPreset(e.target.value)} disabled={Boolean(progress)} className="h-8 rounded-lg bg-black/30 border border-white/10 px-2 text-white" data-testid="convert-target">
+              <select aria-label={C('to')} value={preset} onChange={(e) => setPreset(e.target.value)} disabled={Boolean(progress)} className="h-8 rounded-lg bg-black/30 border border-white/10 px-2 text-white" data-testid="convert-target">
                 {targets.map((t) => (
                   <option key={t} value={t}>
                     {LABELS[t] || t}

@@ -1,5 +1,5 @@
-// Publishes the Kaona Files desktop installers of the current version to kaona-api (app "pdf"),
-// with their Ed25519 signatures, then updates the manifest. Same flow as Kaona Capture.
+// Publishes the Kaolu Files desktop installers of the current version to kaona-api (app "pdf"),
+// with their Ed25519 signatures, then updates the manifest. Same flow as Kaolu Capture.
 //
 //   node scripts/publish-release.mjs --dry-run   show what would be sent, send nothing
 //   node scripts/publish-release.mjs             upload installers + .sig, then the manifest
@@ -22,6 +22,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describeTarget, isDryRun, missingTokenMessage, resolvePublishTarget, resolveSshUpload, resolveUpdatesToken, sharedTokenWarning } from './publish-endpoint.mjs';
+import { APP_FILE_NAME, APP_NAME } from './brand.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Local settings (ignored by git): KAONA_API_URL and the like.
@@ -64,20 +65,20 @@ function sha256File(file) {
   return hash.digest('hex');
 }
 
-// Local build name -> published name (kaona-api convention: KaonaFiles_<v>_<platform>.<ext>)
+// Local build name -> published name (kaona-api convention: KaoluFiles_<v>_<platform>.<ext>)
 function candidates() {
   const list = [
-    { platforms: ['windows-x86_64'], local: `Kaona Files_${version}_x64-setup.exe`, remote: `KaonaFiles_${version}_windows-x86_64.exe` },
+    { platforms: ['windows-x86_64'], local: `${APP_NAME}_${version}_x64-setup.exe`, remote: `${APP_FILE_NAME}_${version}_windows-x86_64.exe` },
     // linux-x86_64 is what an AppImage install (and any client without ?bundle=) is offered
-    { platforms: ['linux-x86_64'], local: `Kaona Files_${version}_linux-x86_64.AppImage`, remote: `KaonaFiles_${version}_linux-x86_64.AppImage` },
-    { platforms: ['linux-x86_64-deb'], local: `Kaona Files_${version}_linux-amd64.deb`, remote: `KaonaFiles_${version}_linux-x86_64.deb` },
+    { platforms: ['linux-x86_64'], local: `${APP_NAME}_${version}_linux-x86_64.AppImage`, remote: `${APP_FILE_NAME}_${version}_linux-x86_64.AppImage` },
+    { platforms: ['linux-x86_64-deb'], local: `${APP_NAME}_${version}_linux-amd64.deb`, remote: `${APP_FILE_NAME}_${version}_linux-x86_64.deb` },
     // macOS Apple Silicon (scripts/sign-notarize-macos.sh). The app hands the download to
     // shell.openPath: a dmg opens the usual "drag to Applications" window, so it is preferred;
     // the zip is only the fallback when the Mac built no dmg (NO_DMG=1).
     ...['dmg', 'zip'].map((ext) => ({
       platforms: ['darwin-aarch64'],
-      local: `Kaona Files_${version}_darwin-aarch64.${ext}`,
-      remote: `KaonaFiles_${version}_darwin-aarch64.${ext}`,
+      local: `${APP_NAME}_${version}_darwin-aarch64.${ext}`,
+      remote: `${APP_FILE_NAME}_${version}_darwin-aarch64.${ext}`,
     })),
   ];
   const seen = new Set();
@@ -109,6 +110,7 @@ function uploadViaSsh(ssh, localPath, remoteName) {
 async function uploadDirect(localPath, remoteName) {
   const res = await fetch(`${API_BASE}/v1/updates/${APP}/files/${encodeURIComponent(remoteName)}`, {
     method: 'PUT',
+    redirect: 'error',
     headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/octet-stream' },
     body: fs.readFileSync(localPath),
   });
@@ -118,7 +120,7 @@ async function uploadDirect(localPath, remoteName) {
 
 const items = candidates();
 if (!items.length) {
-  console.error(`Aucun installeur Kaona Files ${version} dans release/.`);
+  console.error(`Aucun installeur ${APP_NAME} ${version} dans release/.`);
   process.exit(1);
 }
 const verify = spawnSync(process.execPath, [path.join(root, 'scripts', 'sign-update.mjs'), '--verify', ...items.map((i) => i.localPath)], { encoding: 'utf8' });
@@ -197,6 +199,7 @@ if (dryRun) {
 }
 const res = await fetch(`${API_BASE}/v1/updates/${APP}/manifest`, {
   method: 'PUT',
+  redirect: 'error',
   headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
   body: JSON.stringify(manifest),
 });

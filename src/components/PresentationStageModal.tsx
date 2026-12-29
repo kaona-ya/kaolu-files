@@ -20,7 +20,9 @@ import type {
   PageDescriptor,
   PresentationDeckState,
 } from '../types/pdf';
-import { renderPageToCanvas } from '../utils/pdfEngine';
+import { redactionsKey } from '../utils/redactedPages';
+import { renderShownPage, stackedAnnotations } from '../utils/shownPages';
+import { tx } from '../i18n/phrases';
 
 interface PresentationStageModalProps {
   isOpen: boolean;
@@ -83,6 +85,7 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
   const currentPage = pages[activePageIndex] || pages[0];
   const currentSourceDoc = currentPage ? sourceDocsMap.get(currentPage.sourceDocId) : undefined;
   const currentAnnotations = currentPage ? annotationsByPage[currentPage.id] || [] : [];
+  const currentRedactions = currentPage ? redactionsKey(currentAnnotations, currentPage.id) : '';
   const currentStrokes = currentPage ? strokesByPage[currentPage.id] || [] : [];
 
   // Meeting timer
@@ -149,9 +152,10 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
       const baseH = isRotated90 ? currentPage.width : currentPage.height;
       const fitScale = Math.min(availW / Math.max(1, baseW), availH / Math.max(1, baseH));
 
-      renderPageToCanvas(
+      renderShownPage(
         currentSourceDoc,
         currentPage,
+        currentAnnotations,
         slideCanvasRef.current,
         fitScale,
         true,
@@ -169,7 +173,7 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
       cancelled = true;
       window.removeEventListener('resize', computeAndRender);
     };
-  }, [isOpen, currentPage, currentSourceDoc, magic]);
+  }, [isOpen, currentPage, currentSourceDoc, currentRedactions, magic]);
 
   // 60fps Laser Trail animation loop
   useEffect(() => {
@@ -264,7 +268,7 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
 
     onCommitWhiteboardStrokesToPdf(toCommit);
     setStrokesByPage({});
-    onNotify(`${totalStrokesCount} annotation(s) de réunion conservée(s) sur le PDF !`);
+    onNotify(tx`${totalStrokesCount} annotation(s) de réunion conservée(s) sur le PDF`);
   };
 
   const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
@@ -281,7 +285,7 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
         <div className="flex items-center gap-3">
           <span className="rounded-full bg-rose-500/20 border border-rose-400/40 px-2.5 py-0.5 text-[11px] font-bold text-rose-200 flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
-            SCÈNE PRÉSENTATION
+            {tx`SCÈNE PRÉSENTATION`}
           </span>
           <span className="text-xs text-white/70 font-mono flex items-center gap-1">
             <Clock className="h-3.5 w-3.5 text-[var(--k-accent)]" />
@@ -299,12 +303,12 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
               onClick={() => setShowSpeakerNotes((v) => !v)}
               className={`rounded-xl px-3 py-1.5 text-xs font-medium border transition flex items-center gap-1.5 ${
                 showSpeakerNotes
-                  ? 'bg-violet-500/25 border-violet-400/50 text-violet-200'
+                  ? 'bg-[rgba(var(--k-accent-rgb),0.18)] border-[rgba(var(--k-accent-rgb),0.5)] text-[var(--k-accent)]'
                   : 'bg-white/8 border-white/12 text-white/80 hover:bg-white/15'
               }`}
             >
               <FileText className="h-3.5 w-3.5" />
-              Notes de l’orateur
+              {tx`Notes de l’orateur`}
             </button>
           )}
 
@@ -312,11 +316,11 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
             <button
               type="button"
               onClick={onOpenQrRemoteBridge}
-              title="Piloter les slides à distance avec votre smartphone via QR Code"
+              title={tx`Piloter les slides à distance avec votre smartphone via QR Code`}
               className="rounded-xl px-3 py-1.5 text-xs font-medium bg-white/8 hover:bg-white/15 border border-white/12 flex items-center gap-1.5 transition"
             >
               <Smartphone className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-              Télécommande QR
+              {tx`Télécommande QR`}
             </button>
           )}
 
@@ -327,7 +331,7 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
                 stageRootRef.current.requestFullscreen().catch(() => {});
               }
             }}
-            title="Plein écran (F11)"
+            title={tx`Plein écran (F11)`}
             className="rounded-xl p-1.5 bg-white/8 hover:bg-white/15 border border-white/12 text-white/80"
           >
             <Maximize2 className="h-4 w-4" />
@@ -339,7 +343,7 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
             className="rounded-xl px-3 py-1.5 text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 flex items-center gap-1"
           >
             <X className="h-3.5 w-3.5" />
-            Quitter (Échap)
+            {tx`Quitter (Échap)`}
           </button>
         </div>
       </div>
@@ -407,7 +411,7 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
 
           {/* Read-only placed annotations on this slide */}
           <div className="pointer-events-none absolute inset-0">
-            {currentAnnotations.map((ann) => {
+            {stackedAnnotations(currentAnnotations).map((ann) => {
               const lx = ann.x * slideBoxSize.width;
               const ty = ann.y * slideBoxSize.height;
               const w = ann.width * slideBoxSize.width;
@@ -453,6 +457,9 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
                     >
                       {ann.text}
                     </div>
+                  )}
+                  {ann.type === 'redact' && (
+                    <div style={{ backgroundColor: ann.backgroundColor }} className="absolute -inset-px" />
                   )}
                   {ann.type === 'highlight' && (
                     <div
@@ -504,9 +511,9 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
 
         {/* Optional Keynote Speaker Notes Card */}
         {showSpeakerNotes && currentNotes && (
-          <div className="absolute right-6 top-4 w-80 max-h-[70vh] overflow-y-auto rounded-2xl bg-[#0d1018]/95 border border-violet-400/35 p-4 shadow-2xl z-30">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-violet-300 mb-2">
-              Notes extraites de la Slide {activePageIndex + 1}
+          <div className="absolute right-6 top-4 w-80 max-h-[70vh] overflow-y-auto rounded-2xl bg-[#0d1018]/95 border border-[rgba(var(--k-accent-rgb),0.3)] p-4 shadow-2xl z-30">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--k-accent)] mb-2">
+              {tx`Notes extraites de la Slide`}{' '}{activePageIndex + 1}
             </div>
             <div className="text-xs text-white/85 whitespace-pre-wrap leading-relaxed">
               {currentNotes}
@@ -522,7 +529,7 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
           disabled={activePageIndex <= 0}
           onClick={() => onChangePageIndex(Math.max(0, activePageIndex - 1))}
           className="rounded-xl p-2 hover:bg-white/10 disabled:opacity-30 transition"
-          title="Slide précédente (←)"
+          title={tx`Slide précédente (←)`}
         >
           <ChevronLeft className="h-4 w-4" />
         </button>
@@ -536,7 +543,7 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
           disabled={activePageIndex >= pages.length - 1}
           onClick={() => onChangePageIndex(Math.min(pages.length - 1, activePageIndex + 1))}
           className="rounded-xl p-2 hover:bg-white/10 disabled:opacity-30 transition"
-          title="Slide suivante (→ / Espace)"
+          title={tx`Slide suivante (→ / Espace)`}
         >
           <ChevronRight className="h-4 w-4" />
         </button>
@@ -564,10 +571,10 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
               ? 'bg-amber-400 text-black shadow'
               : 'text-white/75 hover:bg-white/10'
           }`}
-          title="Molette souris pour ajuster le rayon du projecteur"
+          title={tx`Molette souris pour ajuster le rayon du projecteur`}
         >
           <Focus className="h-3.5 w-3.5" />
-          Projecteur (S)
+          {tx`Projecteur (S)`}
         </button>
 
         <button
@@ -580,7 +587,7 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
           }`}
         >
           <PenTool className="h-3.5 w-3.5" />
-          Feutre Réunion (P)
+          {tx`Feutre Réunion (P)`}
         </button>
 
         {pointerMode === 'pen' && (
@@ -606,10 +613,10 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
               type="button"
               onClick={() => setStrokesByPage({})}
               className="flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs text-white/75 hover:bg-white/10"
-              title="Effacer les traits du tableau blanc"
+              title={tx`Effacer les traits du tableau blanc`}
             >
               <Eraser className="h-3.5 w-3.5 text-rose-300" />
-              Effacer
+              {tx`Effacer`}
             </button>
 
             <button
@@ -618,7 +625,7 @@ export const PresentationStageModal: React.FC<PresentationStageModalProps> = ({
               className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/30 transition"
             >
               <Pin className="h-3.5 w-3.5" />
-              Conserver sur le PDF ({totalStrokesCount})
+              {tx`Conserver sur le PDF (`}{totalStrokesCount})
             </button>
           </>
         )}

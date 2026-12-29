@@ -1,3 +1,4 @@
+import { APP_NAME } from '../config/brand.ts';
 import {
   PDFDocument,
   PDFNumber,
@@ -9,8 +10,14 @@ import {
   pushGraphicsState,
   rgb,
 } from 'pdf-lib';
-import { clearPdfjsCache, getPdfjsProxy, renderPageToCanvas } from './pdfEngine';
+import { clearPdfjsCache, getPdfjsProxy } from './pdfEngine';
+import { renderShownPage } from './shownPages';
 import type { LoadedSourceDoc, PageDescriptor } from '../types/pdf';
+import { markLayers, writeLayers } from './pdfLayers';
+import { loadWritablePdf } from './pdfProtection';
+import { isMarkedRedacted, withRedactedMark } from './redactedMark';
+import { isRedactedName } from './redactedSave';
+import { tx } from '../i18n/phrases.ts';
 
 export type AntiUsurpationPresetId =
   | 'rental'
@@ -30,38 +37,38 @@ export interface AntiUsurpationPreset {
 export const ANTI_USURPATION_PRESETS: AntiUsurpationPreset[] = [
   {
     id: 'rental',
-    label: 'Dossier Location Immobilière',
-    recipientPlaceholder: 'Ex : Agence Foncia / Propriétaire M. Martin',
+    get label() { return tx`Dossier Location Immobilière`; },
+    get recipientPlaceholder() { return tx`Ex : agence immobilière / propriétaire`; },
     defaultPurpose: 'Dossier de candidature location uniquement',
   },
   {
     id: 'bank-loan',
-    label: 'Banque / Crédit / Assurance',
-    recipientPlaceholder: 'Ex : Crédit Mutuel / Courtiers',
+    get label() { return tx`Banque / Crédit / Assurance`; },
+    get recipientPlaceholder() { return tx`Ex : votre banque / un courtier`; },
     defaultPurpose: 'Étude de dossier bancaire ou assurance uniquement',
   },
   {
     id: 'employment',
-    label: 'Embauche / RH / Freelance',
-    recipientPlaceholder: 'Ex : Service RH Entreprise SAS',
+    get label() { return tx`Embauche / RH / Freelance`; },
+    get recipientPlaceholder() { return tx`Ex : service RH de l’entreprise`; },
     defaultPurpose: 'Constitution du dossier administratif RH uniquement',
   },
   {
     id: 'administration',
-    label: 'Administration / Mutuelle / École',
-    recipientPlaceholder: 'Ex : CPAM / CAF / Préfecture / Université',
+    get label() { return tx`Administration / Mutuelle / École`; },
+    get recipientPlaceholder() { return tx`Ex : préfecture / université`; },
     defaultPurpose: 'Justificatif administratif strictement personnel',
   },
   {
     id: 'vehicle',
-    label: 'Achat / Vente Véhicule',
-    recipientPlaceholder: 'Ex : Concessionnaire / Acheteur identifié',
+    get label() { return tx`Achat / Vente Véhicule`; },
+    get recipientPlaceholder() { return tx`Ex : concessionnaire / acheteur`; },
     defaultPurpose: 'Transaction véhicule uniquement — reproduction interdite',
   },
   {
     id: 'custom',
-    label: 'Motif personnalisé',
-    recipientPlaceholder: 'Nom précis du destinataire autorisé',
+    get label() { return tx`Motif personnalisé`; },
+    get recipientPlaceholder() { return tx`Nom précis du destinataire autorisé`; },
     defaultPurpose: 'Toute autre utilisation est strictement interdite',
   },
 ];
@@ -74,10 +81,10 @@ export const ANTI_USURPATION_COLORS: Array<{
   hex: string;
   rgbTuple: [number, number, number];
 }> = [
-  { id: 'marianne-blue', label: 'Bleu Officiel', hex: '#1e3a8a', rgbTuple: [0.118, 0.227, 0.541] },
-  { id: 'security-red', label: 'Rouge Sécurité', hex: '#991b1b', rgbTuple: [0.6, 0.106, 0.106] },
-  { id: 'slate-neutral', label: 'Ardoise Discret', hex: '#334155', rgbTuple: [0.2, 0.255, 0.333] },
-  { id: 'emerald-legal', label: 'Émeraude Certifié', hex: '#065f46', rgbTuple: [0.024, 0.373, 0.275] },
+  { id: 'marianne-blue', get label() { return tx`Bleu`; }, hex: '#1e3a8a', rgbTuple: [0.118, 0.227, 0.541] },
+  { id: 'security-red', get label() { return tx`Rouge`; }, hex: '#991b1b', rgbTuple: [0.6, 0.106, 0.106] },
+  { id: 'slate-neutral', get label() { return tx`Ardoise`; }, hex: '#334155', rgbTuple: [0.2, 0.255, 0.333] },
+  { id: 'emerald-legal', get label() { return tx`Émeraude`; }, hex: '#065f46', rgbTuple: [0.024, 0.373, 0.275] },
 ];
 
 export interface AntiUsurpationConfig {
@@ -338,17 +345,17 @@ export async function compressPdfBytesToTargetMaxMb(
       achievedBytes: inputPdfBytes.byteLength,
       targetBytes,
       wasCompressed: false,
-      appliedPassLabel: 'Déjà sous la taille cible (sans perte)',
+      appliedPassLabel: tx`Déjà sous la taille cible (sans perte)`,
     };
   }
 
   const candidatePasses = [
-    { scale: 1.9, quality: 0.8, label: '140 DPI • Qualité Haute (80%)' },
-    { scale: 1.55, quality: 0.7, label: '112 DPI • Équilibré (70%)' },
+    { scale: 1.9, quality: 0.8, label: tx`140 DPI • Qualité Haute (80%)` },
+    { scale: 1.55, quality: 0.7, label: tx`112 DPI • Équilibré (70%)` },
     { scale: 1.3, quality: 0.6, label: '96 DPI • Compact (60%)' },
-    { scale: 1.08, quality: 0.5, label: '80 DPI • Ultra-Compact (50%)' },
-    { scale: 0.88, quality: 0.4, label: '65 DPI • Portail Strict (40%)' },
-    { scale: 0.72, quality: 0.32, label: '52 DPI • Limite Extrême (32%)' },
+    { scale: 1.08, quality: 0.5, label: tx`80 DPI • Ultra-Compact (50%)` },
+    { scale: 0.88, quality: 0.4, label: tx`65 DPI • Petit fichier (40%)` },
+    { scale: 0.72, quality: 0.32, label: tx`52 DPI • Plus petit fichier (32%)` },
   ];
 
   const tempId = `target_sz_${Date.now()}`;
@@ -395,7 +402,7 @@ export async function compressPdfBytesToTargetMaxMb(
     for (let passIdx = 0; passIdx < candidatePasses.length; passIdx++) {
       const pass = candidatePasses[passIdx];
       onProgress?.(
-        `Optimisation taille garantie ≤ ${targetMaxMb} Mo (passe ${passIdx + 1}/${candidatePasses.length} : ${pass.label})…`
+        tx`Réduction sous ${targetMaxMb} Mo (passe ${passIdx + 1}/${candidatePasses.length})…`
       );
 
       const outPdf = await PDFDocument.create();
@@ -506,6 +513,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
   const fontBold = await masterPdf.embedFont(StandardFonts.HelveticaBold);
   const fontRegular = await masterPdf.embedFont(StandardFonts.Helvetica);
 
+  let redactedCopy = mode === 'active-workspace' && sourceDocs.some((d) => d.redactedCopy && pages.some((p) => p.sourceDocId === d.id));
   const pieceSummaryEntries: Array<{ label: string; startPage: number; pagesCount: number }> = [];
 
   // Reserve Cover Page slot if enabled (A4 Portrait 595.28 x 841.89)
@@ -514,10 +522,11 @@ export async function buildAntiUsurpationDossierPdf(options: {
   let runningPageNumber = hasCover ? 2 : 1;
 
   if (mode === 'active-workspace') {
-    onProgress?.('Préparation des pages du document actif…');
+    onProgress?.(tx`Préparation des pages du document actif…`);
     const loadedCache = new Map<string, PDFDocument>();
     for (const sDoc of sourceDocs) {
-      loadedCache.set(sDoc.id, await PDFDocument.load(sDoc.bytes, { ignoreEncryption: true }));
+      loadedCache.set(sDoc.id, await loadWritablePdf(sDoc.bytes));
+      markLayers(loadedCache.get(sDoc.id)!);
     }
 
     const startPage = runningPageNumber;
@@ -537,7 +546,8 @@ export async function buildAntiUsurpationDossierPdf(options: {
         const sDoc = sourceDocs.find((s) => s.id === pDesc.sourceDocId);
         if (sDoc) {
           const cv = document.createElement('canvas');
-          await renderPageToCanvas(sDoc, pDesc, cv, 2);
+          // Les pages reçues sont déjà celles du PDF compilé quand il y a un caviardage.
+          await renderShownPage(sDoc, pDesc, [], cv, 2);
           const jpgUrl = cv.toDataURL('image/jpeg', 0.88);
           const b64 = jpgUrl.split(',')[1] || '';
           const bin = atob(b64);
@@ -559,14 +569,16 @@ export async function buildAntiUsurpationDossierPdf(options: {
     // Multi-piece administrative dossier assembly (PDFs + JPG/PNG/WebP images normalized to A4)
     for (let idx = 0; idx < uploadedPieces.length; idx++) {
       const piece = uploadedPieces[idx];
-      onProgress?.(`Assemblage de la pièce ${idx + 1}/${uploadedPieces.length} : ${piece.pieceLabel}…`);
+      onProgress?.(tx`Assemblage de la pièce ${idx + 1}/${uploadedPieces.length} : ${piece.pieceLabel}…`);
       const startPage = runningPageNumber;
       const isPdf =
         piece.mimeOrExt.toLowerCase().includes('pdf') || /\.pdf$/i.test(piece.fileName);
 
       if (isPdf) {
-        const piecePdf = await PDFDocument.load(piece.bytes, { ignoreEncryption: true });
+        const piecePdf = await loadWritablePdf(piece.bytes);
+        redactedCopy ||= isMarkedRedacted(piecePdf) || isRedactedName(piece.fileName);
         const indices = piecePdf.getPageIndices();
+        markLayers(piecePdf);
         const copiedPages = await masterPdf.copyPages(piecePdf, indices);
         for (const cp of copiedPages) {
           masterPdf.addPage(cp);
@@ -777,7 +789,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
 
     coverPage.drawText(
       sanitizePdfWinAnsi(
-        'Généré localement hors-ligne avec Kaona Files — Aucune pièce transmise sur Internet.'
+        `Généré localement hors-ligne avec ${APP_NAME} — Aucune pièce transmise sur Internet.`
       ),
       {
         x: 44,
@@ -789,14 +801,15 @@ export async function buildAntiUsurpationDossierPdf(options: {
     );
   }
 
-  onProgress?.('Application du filigrane haute sécurité anti-usurpation…');
+  onProgress?.(tx`Pose du filigrane…`);
   await stampAntiUsurpationOnPdfDoc(masterPdf, config, Boolean(coverPage));
 
   masterPdf.setTitle(config.dossierTitle || 'Dossier Justificatif Protégé');
   masterPdf.setSubject(buildAntiUsurpationStatement(config).primaryLine);
-  masterPdf.setProducer('Kaona Files Anti-Usurpation Studio (100% Offline)');
+  masterPdf.setProducer(`${APP_NAME} Anti-Usurpation Studio (100% Offline)`);
 
   const totalPageCount = masterPdf.getPageCount();
+  writeLayers(masterPdf);
   let finalBytes = await masterPdf.save({ useObjectStreams: true });
   let wasSizeCompressed = false;
   let targetReached: boolean | undefined;
@@ -814,6 +827,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
     appliedPassLabel = opt.appliedPassLabel;
   }
 
+  if (redactedCopy) finalBytes = await withRedactedMark(finalBytes);
   return {
     pdfBytes: finalBytes,
     pageCount: totalPageCount,

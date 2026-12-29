@@ -27,8 +27,8 @@ interface WindowControlsProps {
 
 /**
  * Windows: Minimize and Maximize stay faint until the group is hovered, Close gets a soft red.
- * macOS: three muted dots (green, yellow, red, Close in the corner) that take their full colour
- * and symbol on hover.
+ * macOS: three muted dots (Close, Minimize, Maximize from the leading corner, where the system
+ * draws them) that take their full colour and symbol on hover.
  */
 export const WindowControls: React.FC<WindowControlsProps> = ({
   style,
@@ -41,9 +41,9 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
   if (style === 'mac') {
     return (
       <div className="k-wc k-wc--mac">
-        <button type="button" className="k-wc__dot k-wc__dot--g" onClick={onToggleMaximize} aria-label={isMaximized ? labels.restore : labels.maximize}>
+        <button type="button" className="k-wc__dot k-wc__dot--r" onClick={onClose} aria-label={labels.close}>
           <svg viewBox="0 0 8 8" aria-hidden="true">
-            <path d="M2.2 5.8 5.8 2.2M2.6 2.2h3.2v3.2" />
+            <path d="m2.2 2.2 3.6 3.6M5.8 2.2 2.2 5.8" />
           </svg>
         </button>
         <button type="button" className="k-wc__dot k-wc__dot--y" onClick={onMinimize} aria-label={labels.minimize}>
@@ -51,9 +51,9 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
             <path d="M1.8 4h4.4" />
           </svg>
         </button>
-        <button type="button" className="k-wc__dot k-wc__dot--r" onClick={onClose} aria-label={labels.close}>
+        <button type="button" className="k-wc__dot k-wc__dot--g" onClick={onToggleMaximize} aria-label={isMaximized ? labels.restore : labels.maximize}>
           <svg viewBox="0 0 8 8" aria-hidden="true">
-            <path d="m2.2 2.2 3.6 3.6M5.8 2.2 2.2 5.8" />
+            <path d="M2.2 5.8 5.8 2.2M2.6 2.2h3.2v3.2" />
           </svg>
         </button>
       </div>

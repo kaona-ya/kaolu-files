@@ -34,7 +34,7 @@ function optionsSignature(sel: HTMLSelectElement): string {
 }
 
 /**
- * The kit draws the menu `position: absolute` inside its `.kselect`. In Kaona Files that is not
+ * The kit draws the menu `position: absolute` inside its `.kselect`. In Kaolu Files that is not
  * enough: modal bodies and mobile toolbars scroll (they would cut the menu), and the glass toolbars
  * have a backdrop-filter, which makes them a stacking context, so the menu ends up under the page.
  * So the menu lives in a `.kselect` layer of its own at the end of <body>, `position: fixed` at the

@@ -5,6 +5,7 @@
 // before the window exists, and the renderer's settings file is rewritten whole by the window.
 // Pure helpers only: main.cjs applies them to the window, the Dock and the tray.
 
+const { appName: APP_NAME } = require("./brand.json");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -72,21 +73,21 @@ function closeAction(prefs, { quitting = false, platform = process.platform } = 
 // Tray / menu bar labels. The window pushes its language (kaona:locale); until then the
 // system's language is used. Same 15 languages as the window.
 const TRAY_STRINGS = {
-  en: { open: "Open Kaona Files", settings: "Settings", quit: "Quit" },
-  fr: { open: "Ouvrir Kaona Files", settings: "Paramètres", quit: "Quitter" },
-  es: { open: "Abrir Kaona Files", settings: "Ajustes", quit: "Salir" },
-  de: { open: "Kaona Files öffnen", settings: "Einstellungen", quit: "Beenden" },
-  it: { open: "Apri Kaona Files", settings: "Impostazioni", quit: "Esci" },
-  pt: { open: "Abrir o Kaona Files", settings: "Definições", quit: "Sair" },
-  nl: { open: "Kaona Files openen", settings: "Instellingen", quit: "Afsluiten" },
-  pl: { open: "Otwórz Kaona Files", settings: "Ustawienia", quit: "Zakończ" },
-  tr: { open: "Kaona Files’ı aç", settings: "Ayarlar", quit: "Çık" },
-  ru: { open: "Открыть Kaona Files", settings: "Настройки", quit: "Выйти" },
-  ar: { open: "فتح Kaona Files", settings: "الإعدادات", quit: "إنهاء" },
-  sv: { open: "Öppna Kaona Files", settings: "Inställningar", quit: "Avsluta" },
-  ja: { open: "Kaona Files を開く", settings: "設定", quit: "終了" },
-  ko: { open: "Kaona Files 열기", settings: "설정", quit: "종료" },
-  zh: { open: "打开 Kaona Files", settings: "设置", quit: "退出" },
+  en: { open: `Open ${APP_NAME}`, settings: "Settings", quit: "Quit" },
+  fr: { open: `Ouvrir ${APP_NAME}`, settings: "Paramètres", quit: "Quitter" },
+  es: { open: `Abrir ${APP_NAME}`, settings: "Ajustes", quit: "Salir" },
+  de: { open: `${APP_NAME} öffnen`, settings: "Einstellungen", quit: "Beenden" },
+  it: { open: `Apri ${APP_NAME}`, settings: "Impostazioni", quit: "Esci" },
+  pt: { open: `Abrir o ${APP_NAME}`, settings: "Definições", quit: "Sair" },
+  nl: { open: `${APP_NAME} openen`, settings: "Instellingen", quit: "Afsluiten" },
+  pl: { open: `Otwórz ${APP_NAME}`, settings: "Ustawienia", quit: "Zakończ" },
+  tr: { open: `${APP_NAME}’ı aç`, settings: "Ayarlar", quit: "Çık" },
+  ru: { open: `Открыть ${APP_NAME}`, settings: "Настройки", quit: "Выйти" },
+  ar: { open: `فتح ${APP_NAME}`, settings: "الإعدادات", quit: "إنهاء" },
+  sv: { open: `Öppna ${APP_NAME}`, settings: "Inställningar", quit: "Avsluta" },
+  ja: { open: `${APP_NAME} を開く`, settings: "設定", quit: "終了" },
+  ko: { open: `${APP_NAME} 열기`, settings: "설정", quit: "종료" },
+  zh: { open: `打开 ${APP_NAME}`, settings: "设置", quit: "退出" },
 };
 
 function trayLabels(locale) {

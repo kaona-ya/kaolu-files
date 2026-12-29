@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds "Kaona Files.app" for macOS on a Mac, then signs and notarizes it.
+# Builds "Kaolu Files.app" for macOS on a Mac, then signs and notarizes it.
 #   ASC_KEY_ID=<id> bash scripts/build-macos-app.sh Apple Silicon (arm64)
 #   ARCH=x64 bash scripts/build-macos-app.sh        Intel
 #   bash scripts/build-macos-app.sh --no-notarize   build + Developer ID signature only
@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 ARCH="${ARCH:-arm64}"
 case "$ARCH" in arm64) OUTDIR="release/mac-arm64" ;; x64) OUTDIR="release/mac" ;; *) echo "ARCH=arm64|x64"; exit 2 ;; esac
-APP="$ROOT/$OUTDIR/Kaona Files.app"
+APP="$ROOT/$OUTDIR/Kaolu Files.app"
 # Notarization needs the App Store Connect key id (no default): fail before the long build.
 if [ "${1:-}" != "--no-notarize" ] && [ -z "${ASC_KEY_ID:-}" ]; then
   echo "ASC_KEY_ID manquant : identifiant de la clé App Store Connect (ou --no-notarize)."

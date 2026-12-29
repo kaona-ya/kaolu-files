@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AlertCircle, Archive, File as FileIcon, Folder, Loader2, Lock, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { zipErrorKey, zipString, type ZipStringKey } from '../i18n/zipStrings';
+import { safetyString } from '../i18n/safetyStrings';
 import type { ZipEntryInfo } from '../types/pdf';
 import { formatBytes, LIBRARY_OPENABLE_EXT } from '../utils/libraryModel';
 
@@ -21,6 +22,7 @@ export const ArchiveModal: React.FC<Props> = (props) => {
   const api = window.kaonaDesktop?.library;
   const [entries, setEntries] = useState<ZipEntryInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [unreadable, setUnreadable] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [skipped, setSkipped] = useState<Array<{ name: string; error: string }>>([]);
@@ -83,6 +85,7 @@ export const ArchiveModal: React.FC<Props> = (props) => {
     try {
       const res = await api.zipCreate(props.paths, name);
       if (!res.ok) {
+        setUnreadable(res.error === 'read-failed' ? res.file || '' : '');
         if (res.error !== 'stopped') setError(res.error === 'EEXIST' ? 'zip-exists' : res.error || 'failed');
         return;
       }
@@ -141,7 +144,7 @@ export const ArchiveModal: React.FC<Props> = (props) => {
                 <span className="text-white/45">.zip</span>
               </div>
             </label>
-            {error && <div className="text-amber-200/90">{error === 'zip-exists' ? Z('zipExists') : Z(zipErrorKey(error))}</div>}
+            {error && <div className="text-amber-200/90">{error === 'zip-exists' ? Z('zipExists') : error === 'read-failed' ? safetyString(language, 'zipUnreadable', { name: unreadable }) : mode === 'create' && zipErrorKey(error) === 'noSpace' ? safetyString(language, 'zipNoSpace') : Z(zipErrorKey(error))}</div>}
             <div className="flex items-center gap-2">
               {progress && <span className="text-white/60 flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" />{progressText}</span>}
               {progress && (
@@ -179,7 +182,7 @@ export const ArchiveModal: React.FC<Props> = (props) => {
                       return (
                         <tr key={e.name} className="border-b border-white/[0.04] hover:bg-white/[0.03]" onDoubleClick={() => openEntry(e)} title={e.name} data-zip-entry={e.name}>
                           <td className="pl-3">
-                            <input
+                            <input aria-label={e.name}
                               type="checkbox"
                               checked={selected.has(e.name)}
                               onChange={() =>

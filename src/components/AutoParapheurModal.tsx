@@ -16,14 +16,22 @@ import type {
   SignatureItem,
 } from '../types/pdf';
 import { renderLetteredSignature, renderStampBadge } from '../utils/signatureRenderer';
+import { redactionsOf } from '../utils/redactedPages';
 import { extractNormalizedTextSpansForPage } from '../utils/pdfPrecisionTools';
 import { KaonaSelect } from './KaonaSelect';
+import { useI18n } from '../i18n/I18nContext';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
+import { measuredTextBox } from '../utils/textBox';
+import { shortcutLabel } from '../utils/shortcutLabel';
+import { doneAtMention, mentionString } from '../i18n/mentionStrings';
 
 interface AutoParapheurModalProps {
   isOpen: boolean;
   onClose: () => void;
   pages: PageDescriptor[];
   sourceDocsMap: Map<string, LoadedSourceDoc>;
+  annotations: PageAnnotation[];
   signatures: SignatureItem[];
   onApplyBatchAnnotations: (byPage: Record<string, PageAnnotation[]>) => void;
   onOpenSignatureVault: () => void;
@@ -38,11 +46,13 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
   onClose,
   pages,
   sourceDocsMap,
+  annotations,
   signatures,
   onApplyBatchAnnotations,
   onOpenSignatureVault,
   onNotify,
 }) => {
+  const { language } = useI18n();
   const initialsVault = signatures.filter((s) => s.category === 'initials');
   const fullSigsVault = signatures.filter((s) => s.category === 'signature');
 
@@ -64,7 +74,8 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
   );
   const [customFullName, setCustomFullName] = useState('');
   const [includeLegalMention, setIncludeLegalMention] = useState(true);
-  const [legalPrefix, setLegalPrefix] = useState('Lu et approuvé — Bon pour accord');
+  const [typedPrefix, setLegalPrefix] = useState<string | null>(null);
+  const legalPrefix = typedPrefix ?? `${mentionString(language, 'approved')} — ${mentionString(language, 'agreed')}`;
   const [city, setCity] = useState('Paris');
   const [dateStr, setDateStr] = useState(() =>
     new Date().toLocaleDateString('fr-FR', {
@@ -75,11 +86,20 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
   );
 
   const [enableDaterStamp, setEnableDaterStamp] = useState(false);
-  const [stampLabel, setStampLabel] = useState('BON POUR ACCORD');
+  // Null tant que la personne garde l'intitulé proposé : il suit alors la langue.
+  const [chosenStamp, setChosenStamp] = useState<string | null>(null);
+  const agreedStamp = mentionString(language, 'agreed').toLocaleUpperCase(language);
+  const stampLabel = chosenStamp ?? agreedStamp;
   const [stampColor, setStampColor] = useState('#1d4ed8');
   const [isApplying, setIsApplying] = useState(false);
 
   if (!isOpen) return null;
+
+  /** Ce qu'une signature doit éviter : le texte et les zones caviardées. */
+  const occupiedAreas = async (srcDoc: LoadedSourceDoc | undefined, page: PageDescriptor) => [
+    ...(await extractNormalizedTextSpansForPage(srcDoc, page, annotations)),
+    ...redactionsOf(annotations, page.id),
+  ];
 
   const findCleanSlot = (
     spans: Array<{ x: number; y: number; width: number; height: number }>,
@@ -162,7 +182,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
 
           if (smartCollisionAvoidance) {
             const srcDoc = sourceDocsMap.get(pg.sourceDocId);
-            const spans = await extractNormalizedTextSpansForPage(srcDoc, pg);
+            const spans = await occupiedAreas(srcDoc, pg);
             const slot = findCleanSlot(spans, baseX, baseY, w, h);
             baseX = slot.x;
             baseY = slot.y;
@@ -190,7 +210,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
         if (!batchByPage[lastPage.id]) batchByPage[lastPage.id] = [];
         const srcDoc = sourceDocsMap.get(lastPage.sourceDocId);
         const lastSpans = smartCollisionAvoidance
-          ? await extractNormalizedTextSpansForPage(srcDoc, lastPage)
+          ? await occupiedAreas(srcDoc, lastPage)
           : [];
 
         if (enableFinalSignature) {
@@ -208,13 +228,15 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
           if (includeLegalMention) {
             const mentionLines = [
               legalPrefix.trim(),
-              city.trim() ? `Fait à ${city.trim()}, le ${dateStr}` : `Le ${dateStr}`,
+              doneAtMention(language, city, dateStr),
             ]
               .filter(Boolean)
               .join('\n');
+            const mentionStyle = { fontSize: 10.5, fontFamily: 'Inter' as const, lineHeight: 1.28 };
+            const mention = await measuredTextBox(mentionLines, lastPage, { ...mentionStyle, maxWidth: 0.44 });
 
             const mentionSlot = smartCollisionAvoidance
-              ? findCleanSlot(lastSpans, 0.54, 0.755, 0.38, 0.052)
+              ? findCleanSlot(lastSpans, 0.54, 0.755, Math.max(0.38, mention.width), Math.max(0.052, mention.height))
               : { x: 0.54, y: 0.755, shifted: false };
 
             batchByPage[lastPage.id].push({
@@ -223,13 +245,9 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
               type: 'text',
               x: mentionSlot.x,
               y: mentionSlot.y,
-              width: 0.39,
-              height: 0.055,
-              text: mentionLines,
-              fontSize: 10.5,
-              fontFamily: 'Inter',
+              ...mentionStyle,
+              ...mention,
               color: inkColor,
-              lineHeight: 1.28,
             });
 
             batchByPage[lastPage.id].push({
@@ -237,7 +255,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
               pageId: lastPage.id,
               type: 'signature',
               x: mentionSlot.x + 0.02,
-              y: Math.min(0.89, mentionSlot.y + 0.056),
+              y: Math.min(0.89, mentionSlot.y + Math.max(0.055, mention.height) + 0.001),
               width: 0.25,
               height: 0.085,
               imageDataUrl: fullSigUrl,
@@ -262,7 +280,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
 
         if (enableDaterStamp) {
           const stampPng = renderStampBadge({
-            label: stampLabel.trim() || 'BON POUR ACCORD',
+            label: stampLabel,
             subtext: city.trim() ? `${city.trim()} • ${dateStr}` : dateStr,
             color: stampColor,
             includeDate: false,
@@ -285,11 +303,9 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
 
       onApplyBatchAnnotations(batchByPage);
       onNotify(
-        `Parapheur appliqué (${parapheCount} paraphe(s)${
-          avoidedCollisions > 0
-            ? `, ${avoidedCollisions} pied(s) de page évité(s) automatiquement`
-            : ''
-        }${enableFinalSignature ? ' + signature finale' : ''}) — annulable en 1 seul Ctrl+Z !`
+        tx`Parapheur appliqué (${parapheCount} paraphe(s)${avoidedCollisions > 0
+            ? tx`, ${avoidedCollisions} pied(s) de page évité(s) automatiquement`
+            : ''}${enableFinalSignature ? tx` + signature finale` : ''}) — annulable en 1 seul Ctrl+Z`
       );
       onClose();
     } finally {
@@ -298,7 +314,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
+    <DialogOverlay onDismiss={onClose} unsaved={isApplying} className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
       <div className="k-glass-modal relative w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl border border-white/15 shadow-2xl overflow-hidden text-white">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-white/[0.02]">
@@ -308,18 +324,18 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold tracking-tight flex items-center gap-2">
-                Parapheur & Tampon Dateur Automatique
+                {tx`Parapheur & Tampon Dateur Automatique`}
                 <span className="rounded-full bg-emerald-500/20 border border-emerald-400/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
-                  Anti-Chevauchement Intelligent
+                  {tx`Évite les numéros de page`}
                 </span>
               </h2>
               <p className="text-xs text-white/60">
-                Paraphez toutes vos pages en 1 clic sans jamais mordre sur les numéros de page, avec signature datée finale.
+                {tx`Paraphez toutes vos pages en 1 clic sans jamais mordre sur les numéros de page, avec signature datée finale.`}
               </p>
             </div>
           </div>
 
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
             onClick={onClose}
             className="rounded-xl p-2 text-white/60 hover:text-white hover:bg-white/10 transition"
@@ -341,7 +357,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                   className="accent-[var(--k-accent)] h-4 w-4"
                 />
                 <PenTool className="h-4 w-4 text-[var(--k-accent)]" />
-                1. Parapher automatiquement les pages (Initiales)
+                {tx`1. Parapher automatiquement les pages (Initiales)`}
               </label>
 
               <button
@@ -352,7 +368,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                 }}
                 className="text-[11px] text-[var(--k-accent)] hover:underline"
               >
-                Dessiner mes initiales dans le Coffre →
+                {tx`Dessiner mes initiales →`}
               </button>
             </div>
 
@@ -360,7 +376,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 <div>
                   <label className="block text-[11px] text-white/60 mb-1">
-                    Source du paraphe
+                    {tx`Source du paraphe`}
                   </label>
                   <KaonaSelect
                     value={selectedInitialsId}
@@ -368,7 +384,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                     className="w-full rounded-lg bg-black/40 border border-white/15 px-2.5 py-1.5 text-xs text-white"
                   >
                     <option value="auto-monogram">
-                      Monogramme manuscrit instantané ({customMonogram || 'LM'})
+                      {tx`Monogramme manuscrit instantané (`}{customMonogram || 'LM'})
                     </option>
                     {signatures.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -382,9 +398,9 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                   <div className="flex items-end gap-2">
                     <div className="flex-1">
                       <label className="block text-[11px] text-white/60 mb-1">
-                        Vos initiales (2 à 4 lettres)
+                        {tx`Vos initiales (2 à 4 lettres)`}
                       </label>
-                      <input
+                      <input aria-label={tx`Vos initiales (2 à 4 lettres)`}
                         type="text"
                         maxLength={5}
                         value={customMonogram}
@@ -393,8 +409,8 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-white/60 mb-1">Encre</label>
-                      <input
+                      <label className="block text-[11px] text-white/60 mb-1">{tx`Encre`}</label>
+                      <input aria-label={tx`Encre`}
                         type="color"
                         value={inkColor}
                         onChange={(e) => setInkColor(e.target.value)}
@@ -406,7 +422,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-white/60 mb-1">
-                    Pages à parapher ({pages.length} page(s) au total)
+                    {tx`Pages à parapher (`}{pages.length}{' '}{tx`page(s) au total)`}
                   </label>
                   <KaonaSelect
                     value={pageScope}
@@ -414,26 +430,26 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                     className="w-full rounded-lg bg-black/40 border border-white/15 px-2.5 py-1.5 text-xs text-white"
                   >
                     <option value="all-except-last">
-                      Pages 1 à {Math.max(1, pages.length - 1)} (contrat standard)
+                      {tx`Pages 1 à`}{' '}{Math.max(1, pages.length - 1)}{' '}{tx`(contrat standard)`}
                     </option>
-                    <option value="all">Toutes les pages (1 à {pages.length})</option>
-                    <option value="odd">Pages impaires uniquement</option>
-                    <option value="even">Pages paires uniquement</option>
+                    <option value="all">{tx`Toutes les pages (1 à`}{' '}{pages.length})</option>
+                    <option value="odd">{tx`Pages impaires uniquement`}</option>
+                    <option value="even">{tx`Pages paires uniquement`}</option>
                   </KaonaSelect>
                 </div>
 
                 <div>
                   <label className="block text-[11px] text-white/60 mb-1">
-                    Coin de placement
+                    {tx`Coin de placement`}
                   </label>
                   <KaonaSelect
                     value={corner}
                     onChange={(e) => setCorner(e.target.value as ParapheCorner)}
                     className="w-full rounded-lg bg-black/40 border border-white/15 px-2.5 py-1.5 text-xs text-white"
                   >
-                    <option value="bottom-right">Bas à droite (recommandé)</option>
-                    <option value="bottom-left">Bas à gauche</option>
-                    <option value="top-right">Haut à droite</option>
+                    <option value="bottom-right">{tx`Bas à droite (recommandé)`}</option>
+                    <option value="bottom-left">{tx`Bas à gauche`}</option>
+                    <option value="top-right">{tx`Haut à droite`}</option>
                   </KaonaSelect>
                 </div>
 
@@ -446,7 +462,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                   />
                   <Sparkles className="h-3.5 w-3.5 shrink-0" />
                   <span>
-                    <strong>Évitement intelligent des pieds de page :</strong> décale automatiquement le paraphe dans une marge blanche si un numéro de page ou texte légal occupe déjà le coin.
+                    <strong>{tx`Évitement intelligent des pieds de page :`}</strong>{' '}{tx`décale automatiquement le paraphe dans une marge blanche si un numéro de page ou texte légal occupe déjà le coin.`}
                   </span>
                 </label>
               </div>
@@ -463,14 +479,14 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                 className="accent-[var(--k-accent)] h-4 w-4"
               />
               <ShieldCheck className="h-4 w-4 text-sky-300" />
-              2. Signature complète & mention datée en dernière page (Page {pages.length})
+              {tx`2. Signature complète & mention datée en dernière page (Page`}{' '}{pages.length})
             </label>
 
             {enableFinalSignature && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 <div>
                   <label className="block text-[11px] text-white/60 mb-1">
-                    Signature à apposer
+                    {tx`Signature à apposer`}
                   </label>
                   <KaonaSelect
                     value={selectedFullSigId}
@@ -478,7 +494,7 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                     className="w-full rounded-lg bg-black/40 border border-white/15 px-2.5 py-1.5 text-xs text-white"
                   >
                     <option value="auto-cursive">
-                      Signature manuscrite ({customFullName || 'Nom'})
+                      {tx`Signature manuscrite (`}{customFullName || tx`Nom`})
                     </option>
                     {signatures.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -491,9 +507,9 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                 {selectedFullSigId === 'auto-cursive' && (
                   <div>
                     <label className="block text-[11px] text-white/60 mb-1">
-                      Nom complet du signataire
+                      {tx`Nom complet du signataire`}
                     </label>
-                    <input
+                    <input aria-label={tx`Nom complet du signataire`}
                       type="text"
                       value={customFullName}
                       onChange={(e) => setCustomFullName(e.target.value)}
@@ -509,16 +525,16 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                     onChange={(e) => setIncludeLegalMention(e.target.checked)}
                     className="accent-[var(--k-accent)] h-4 w-4"
                   />
-                  Ajouter automatiquement la mention légale datée au-dessus de la signature
+                  {tx`Ajouter automatiquement la mention légale datée au-dessus de la signature`}
                 </label>
 
                 {includeLegalMention && (
                   <>
                     <div className="sm:col-span-2">
                       <label className="block text-[11px] text-white/60 mb-1">
-                        Mention manuscrite / d’accord
+                        {tx`Mention manuscrite / d’accord`}
                       </label>
-                      <input
+                      <input aria-label={tx`Mention manuscrite / d’accord`}
                         type="text"
                         value={legalPrefix}
                         onChange={(e) => setLegalPrefix(e.target.value)}
@@ -527,21 +543,21 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                     </div>
                     <div>
                       <label className="flex items-center gap-1 text-[11px] text-white/60 mb-1">
-                        <MapPin className="h-3 w-3" /> Lieu (« Fait à… »)
+                        <MapPin className="h-3 w-3" />{' '}{tx`Lieu (« Fait à… »)`}
                       </label>
                       <input
                         type="text"
                         value={city}
                         onChange={(e) => setCity(e.target.value)}
-                        placeholder="Ex: Paris"
+                        placeholder={tx`Ex: Paris`}
                         className="w-full rounded-lg bg-black/40 border border-white/15 px-2.5 py-1.5 text-xs text-white"
                       />
                     </div>
                     <div>
                       <label className="flex items-center gap-1 text-[11px] text-white/60 mb-1">
-                        <Calendar className="h-3 w-3" /> Date du jour
+                        <Calendar className="h-3 w-3" />{' '}{tx`Date du jour`}
                       </label>
-                      <input
+                      <input aria-label={tx`Signature à apposer`}
                         type="text"
                         value={dateStr}
                         onChange={(e) => setDateStr(e.target.value)}
@@ -564,21 +580,21 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                 className="accent-[var(--k-accent)] h-4 w-4"
               />
               <Stamp className="h-4 w-4 text-amber-300" />
-              3. Apposer également un Tampon Dateur Officiel en dernière page
+              {tx`3. Apposer également un tampon dateur en dernière page`}
             </label>
 
             {enableDaterStamp && (
               <div className="flex flex-wrap items-end gap-3 pt-1">
                 <div className="flex-1 min-w-[200px]">
                   <label className="block text-[11px] text-white/60 mb-1">
-                    Intitulé du cachet dateur
+                    {tx`Intitulé du cachet dateur`}
                   </label>
                   <KaonaSelect
                     value={stampLabel}
-                    onChange={(e) => setStampLabel(e.target.value)}
+                    onChange={(e) => setChosenStamp(e.target.value === agreedStamp ? null : e.target.value)}
                     className="w-full rounded-lg bg-black/40 border border-white/15 px-2.5 py-1.5 text-xs text-white"
                   >
-                    <option value="BON POUR ACCORD">BON POUR ACCORD</option>
+                    <option value={agreedStamp}>{agreedStamp}</option>
                     <option value="SIGNÉ & VALIDÉ">SIGNÉ & VALIDÉ</option>
                     <option value="CERTIFIÉ CONFORME">CERTIFIÉ CONFORME</option>
                     <option value="REÇU LE">REÇU LE</option>
@@ -587,8 +603,8 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-white/60 mb-1">Couleur tampon</label>
-                  <input
+                  <label className="block text-[11px] text-white/60 mb-1">{tx`Couleur tampon`}</label>
+                  <input aria-label={tx`Couleur tampon`}
                     type="color"
                     value={stampColor}
                     onChange={(e) => setStampColor(e.target.value)}
@@ -603,11 +619,11 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
         {/* Footer */}
         <div className="flex items-center justify-between px-6 py-4 border-t border-white/10 bg-white/[0.02]">
           <span className="text-xs text-white/55">
-            Réversible en 1 seul clic via <kbd className="rounded bg-white/10 px-1.5 py-0.5">Ctrl+Z</kbd>
+            {tx`Réversible en 1 seul clic via`}{' '}<kbd className="rounded bg-white/10 px-1.5 py-0.5">{shortcutLabel('Ctrl+Z')}</kbd>
           </span>
           <div className="flex items-center gap-2">
             <button type="button" onClick={onClose} className="k-btn px-4 py-2 text-xs">
-              Annuler
+              {tx`Annuler`}
             </button>
             <button
               type="button"
@@ -616,11 +632,11 @@ export const AutoParapheurModal: React.FC<AutoParapheurModalProps> = ({
               className="k-btn k-btn--primary px-5 py-2 text-xs font-bold flex items-center gap-2"
             >
               <Check className="h-4 w-4" />
-              {isApplying ? 'Placement intelligent…' : 'Parapher & Dater le document'}
+              {isApplying ? tx`Pose des paraphes…` : tx`Parapher & Dater le document`}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

@@ -38,3 +38,12 @@ export function compareSha256(expected: string, actual: string): HashComparison 
   if (!e) return 'invalid';
   return e === actual.trim().toLowerCase() ? 'match' : 'mismatch';
 }
+
+/** Empreinte d'un fichier pour le reconnaître ; rien si l'appareil ne sait pas la calculer. */
+export async function contentHashOf(bytes: Uint8Array): Promise<string | undefined> {
+  try {
+    return await sha256Hex(bytes);
+  } catch {
+    return undefined;
+  }
+}

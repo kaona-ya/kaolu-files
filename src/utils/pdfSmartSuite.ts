@@ -1,3 +1,4 @@
+import { APP_NAME, BRAND_NAME, SUITE_NAME } from '../config/brand.ts';
 import JSZip from 'jszip';
 import {
   PDFArray,
@@ -16,12 +17,21 @@ import type {
   FacturXInvoiceSummary,
   IdCardRectoVersoConfig,
   LoadedSourceDoc,
+  PageAnnotation,
   PageDescriptor,
   PdfAttachmentItem,
   PdfBookmarkItem,
   SmartSplitConfig,
 } from '../types/pdf';
-import { getPdfjsProxy, renderPageToCanvas } from './pdfEngine';
+import { getPdfjsProxy } from './pdfEngine';
+import { renderShownPage, shownTextContent } from './shownPages';
+import { markLayers, writeLayers } from './pdfLayers';
+import { loadWritablePdf } from './pdfProtection';
+import { carryMark, markRedacted } from './redactedMark';
+import { hasRedactions } from './redactedSave';
+import { workspaceHasRedactions } from './redactionGeometry';
+import { tx } from '../i18n/phrases.ts';
+import { documentFileBase } from './documentFileName';
 
 function sanitizeWinAnsi(text: string): string {
   return text
@@ -59,6 +69,7 @@ interface PositionedToken {
 export async function extractTablesFromPdfWorkspace(
   sourceDocs: LoadedSourceDoc[],
   pages: PageDescriptor[],
+  annotations: PageAnnotation[],
   targetPageIndex?: number
 ): Promise<ExtractedTableData[]> {
   const tables: ExtractedTableData[] = [];
@@ -75,7 +86,7 @@ export async function extractTablesFromPdfWorkspace(
     try {
       const pdfjsDoc = await getPdfjsProxy(srcDoc);
       const page = await pdfjsDoc.getPage(pageDesc.sourcePageIndex + 1);
-      const textContent = await page.getTextContent();
+      const textContent = await shownTextContent(page, pageDesc, annotations);
       const rawItems = textContent.items as Array<{
         str?: string;
         transform?: number[];
@@ -206,13 +217,13 @@ export async function extractTablesFromPdfWorkspace(
             nonEmptyColIndices.map((idx) => (r[idx] || '').trim())
           );
 
-          const headers = cleanedGrid[0].map((h, i) => h || `Colonne ${i + 1}`);
+          const headers = cleanedGrid[0].map((h, i) => h || tx`Colonne ${i + 1}`);
           const dataRows = cleanedGrid.slice(1);
 
           tables.push({
             id: `tbl_p${pageIdx + 1}_1`,
             pageNumber: pageIdx + 1,
-            title: `Tableau détecté — Page ${pageIdx + 1}`,
+            title: tx`Tableau détecté — Page ${pageIdx + 1}`,
             headers,
             rows: dataRows,
             columnCount: headers.length,
@@ -245,7 +256,7 @@ export async function extractTablesFromPdfWorkspace(
         tables.push({
           id: `tbl_kv_p${pageIdx + 1}`,
           pageNumber: pageIdx + 1,
-          title: `Données structurées (Clé / Valeur) — Page ${pageIdx + 1}`,
+          title: tx`Données structurées (Clé / Valeur) — Page ${pageIdx + 1}`,
           headers: ['Champ / Référence', 'Valeur / Détail'],
           rows: kvRows,
           columnCount: 2,
@@ -305,18 +316,22 @@ export function convertTableToMarkdown(table: ExtractedTableData): string {
 
 export async function inspectFacturXAndAttachments(
   sourceDocs: LoadedSourceDoc[],
-  pages: PageDescriptor[]
+  pages: PageDescriptor[],
+  annotations: PageAnnotation[]
 ): Promise<{
   attachments: PdfAttachmentItem[];
   invoice: FacturXInvoiceSummary;
+  /** Le document est caviardé : ses pièces jointes d'origine ne sont ni lues ni reprises. */
+  leftOut: number;
 }> {
-  const attachments: PdfAttachmentItem[] = [];
+  const redacted = workspaceHasRedactions(annotations, pages);
+  let attachments: PdfAttachmentItem[] = [];
   let embeddedXmlString: string | undefined;
 
   // 1. Inspect raw PDF bytes & catalog for /EmbeddedFiles streams
   for (const srcDoc of sourceDocs) {
     try {
-      const pdfDoc = await PDFDocument.load(srcDoc.bytes, { ignoreEncryption: true });
+      const pdfDoc = await loadWritablePdf(srcDoc.bytes);
       const objects = pdfDoc.context.enumerateIndirectObjects();
 
       for (const [, obj] of objects) {
@@ -415,6 +430,12 @@ export async function inspectFacturXAndAttachments(
     }
   }
 
+  const leftOut = redacted ? attachments.length : 0;
+  if (redacted) {
+    attachments = [];
+    embeddedXmlString = undefined;
+  }
+
   // 2. If we found an embedded Factur-X XML, parse it!
   if (embeddedXmlString) {
     const extractXmlTag = (xml: string, tag: string): string => {
@@ -460,6 +481,7 @@ export async function inspectFacturXAndAttachments(
 
     return {
       attachments,
+      leftOut,
       invoice: {
         isFacturXOrInvoice: true,
         hasEmbeddedXml: true,
@@ -492,7 +514,7 @@ export async function inspectFacturXAndAttachments(
     try {
       const pdfjsDoc = await getPdfjsProxy(srcDoc);
       const page = await pdfjsDoc.getPage(pDesc.sourcePageIndex + 1);
-      const tc = await page.getTextContent();
+      const tc = await shownTextContent(page, pDesc, annotations);
       const pageStr = (tc.items as Array<{ str?: string }>)
         .map((it) => it.str || '')
         .join(' ');
@@ -525,14 +547,15 @@ export async function inspectFacturXAndAttachments(
 
   return {
     attachments,
+    leftOut,
     invoice: {
       isFacturXOrInvoice: Boolean(invMatch[1] || htMatch[1] || ttcMatch[1]),
       hasEmbeddedXml: false,
-      profile: 'Détection Comptable Intelligente (Prêt à sceller en Factur-X)',
+      profile: tx`Lu sur la page (prêt à enregistrer en Factur-X)`,
       invoiceNumber: invMatch[1] || 'FAC-2026-0042',
       issueDate: dateMatch[1] || new Date().toLocaleDateString('fr-FR'),
       dueDate: new Date(Date.now() + 30 * 86400000).toLocaleDateString('fr-FR'),
-      sellerName: 'Kaona Studio SAS',
+      sellerName: `${SUITE_NAME} SAS`,
       sellerSiret: (siretMatch[1] || '123 456 789 00012').trim(),
       sellerVat: (vatMatch[1] || 'FR 00 123456789').trim(),
       buyerName: 'Client / Partenaire',
@@ -544,7 +567,7 @@ export async function inspectFacturXAndAttachments(
       iban: (ibanMatch[1] || 'FR00 0000 0000 0000 0000 0000 000').trim(),
       lineItems: [
         {
-          description: 'Prestation Principale / Licence Kaona Enterprise',
+          description: `Prestation Principale / Licence ${BRAND_NAME} Enterprise`,
           quantity: '1',
           unitPrice: '2400.00',
           totalHt: '2400.00',
@@ -628,7 +651,7 @@ export async function embedFacturXAndAttachmentsIntoPdfBytes(
   invoiceToEmbed: FacturXInvoiceSummary | null,
   extraAttachments: PdfAttachmentItem[]
 ): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.load(basePdfBytes, { ignoreEncryption: true });
+  const pdfDoc = await loadWritablePdf(basePdfBytes);
 
   if (invoiceToEmbed) {
     const xmlStr = generateFacturXXmlString(invoiceToEmbed);
@@ -645,7 +668,7 @@ export async function embedFacturXAndAttachmentsIntoPdfBytes(
     if (invoiceToEmbed && att.filename === 'factur-x.xml') continue;
     await pdfDoc.attach(att.bytes, att.filename, {
       mimeType: att.mimeType || 'application/octet-stream',
-      description: att.description || `Pièce jointe embarquée via Kaona Files`,
+      description: att.description || `Pièce jointe embarquée via ${APP_NAME}`,
       creationDate: new Date(),
       modificationDate: new Date(),
     });
@@ -660,14 +683,15 @@ export async function embedFacturXAndAttachmentsIntoPdfBytes(
 
 export async function extractFullQualityNativeImagesFromPdf(
   sourceDocs: LoadedSourceDoc[],
-  pages: PageDescriptor[]
+  pages: PageDescriptor[],
+  annotations: PageAnnotation[]
 ): Promise<ExtractedImageItem[]> {
   const results: ExtractedImageItem[] = [];
 
   // Pass 1: Extract direct native JPEG (/DCTDecode) XObject streams from source PDFs at 100% untouched quality
   for (const srcDoc of sourceDocs) {
     try {
-      const pdfDoc = await PDFDocument.load(srcDoc.bytes, { ignoreEncryption: true });
+      const pdfDoc = await loadWritablePdf(srcDoc.bytes);
       const objects = pdfDoc.context.enumerateIndirectObjects();
       let rawImgIdx = 1;
 
@@ -726,7 +750,7 @@ export async function extractFullQualityNativeImagesFromPdf(
     if (!srcDoc) continue;
 
     try {
-      await renderPageToCanvas(srcDoc, pDesc, canvas, 2.5, false);
+      await renderShownPage(srcDoc, pDesc, annotations, canvas, 2.5, false);
       const dataUrl = canvas.toDataURL('image/png');
       const pngBytes = dataUrlToUint8Array(dataUrl);
       results.push({
@@ -753,6 +777,7 @@ export async function extractFullQualityNativeImagesFromPdf(
 export async function extractPageSentencesForVoiceReader(
   sourceDocs: LoadedSourceDoc[],
   pages: PageDescriptor[],
+  annotations: PageAnnotation[],
   pageIndex: number
 ): Promise<{ sentences: string[]; detectedLang: string }> {
   if (pageIndex < 0 || pageIndex >= pages.length) {
@@ -766,7 +791,7 @@ export async function extractPageSentencesForVoiceReader(
   try {
     const pdfjsDoc = await getPdfjsProxy(srcDoc);
     const page = await pdfjsDoc.getPage(pageDesc.sourcePageIndex + 1);
-    const tc = await page.getTextContent();
+    const tc = await shownTextContent(page, pageDesc, annotations);
     const rawItems = tc.items as Array<{ str?: string; transform?: number[] }>;
 
     // Group by Y line top-to-bottom
@@ -854,17 +879,12 @@ export async function smartSplitPdfBytes(
   config: SmartSplitConfig,
   baseDocTitle: string
 ): Promise<SmartSplitChunk[]> {
-  const srcPdf = await PDFDocument.load(compiledPdfBytes, { ignoreEncryption: true });
+  const srcPdf = await loadWritablePdf(compiledPdfBytes);
   const totalPages = srcPdf.getPageCount();
   if (totalPages === 0) return [];
 
   const cleanSlug = (str: string) =>
-    str
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-zA-Z0-9_-]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-      .slice(0, 42) || 'Section';
+    Array.from(documentFileBase(str, 'Section', '_')).slice(0, 42).join('').replace(/_+$/, '');
 
   const baseSlug = cleanSlug(baseDocTitle || 'Document');
   const chunks: SmartSplitChunk[] = [];
@@ -875,8 +895,11 @@ export async function smartSplitPdfBytes(
     rangeLabel: string
   ): Promise<SmartSplitChunk> => {
     const subDoc = await PDFDocument.create();
+    markLayers(srcPdf);
     const copied = await subDoc.copyPages(srcPdf, indices);
     copied.forEach((p) => subDoc.addPage(p));
+    writeLayers(subDoc);
+    carryMark(srcPdf, subDoc);
     const bytes = await subDoc.save();
     return {
       id: `chunk_${chunks.length + 1}_${Date.now()}`,
@@ -1030,7 +1053,8 @@ async function resolveSideImageDataUrl(
   workspacePageIndex: number,
   rotation: number,
   sourceDocs: LoadedSourceDoc[],
-  pages: PageDescriptor[]
+  pages: PageDescriptor[],
+  annotations: PageAnnotation[]
 ): Promise<{ dataUrl: string; width: number; height: number } | null> {
   if (sourceType === 'none') return null;
 
@@ -1044,7 +1068,7 @@ async function resolveSideImageDataUrl(
     const srcDoc = sourceDocs.find((s) => s.id === pDesc.sourceDocId);
     if (!srcDoc) return null;
     const canvas = document.createElement('canvas');
-    await renderPageToCanvas(srcDoc, pDesc, canvas, 2.2, false);
+    await renderShownPage(srcDoc, pDesc, annotations, canvas, 2.2, false);
     baseDataUrl = canvas.toDataURL('image/png');
   }
 
@@ -1080,10 +1104,15 @@ async function resolveSideImageDataUrl(
   });
 }
 
+/** Vrai si cette page est caviardée, ou vient d'une copie caviardée. */
+export const showsRedacted = (page: PageDescriptor, sourceDocs: LoadedSourceDoc[], annotations: PageAnnotation[]): boolean =>
+  hasRedactions(annotations.filter((a) => a.pageId === page.id)) || sourceDocs.some((d) => d.id === page.sourceDocId && d.redactedCopy);
+
 export async function generateIdCardRectoVersoPdfBytes(
   config: IdCardRectoVersoConfig,
   sourceDocs: LoadedSourceDoc[],
-  pages: PageDescriptor[]
+  pages: PageDescriptor[],
+  annotations: PageAnnotation[]
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -1098,7 +1127,8 @@ export async function generateIdCardRectoVersoPdfBytes(
     config.rectoWorkspacePageIndex,
     config.rectoRotation,
     sourceDocs,
-    pages
+    pages,
+    annotations
   );
 
   const versoImg = await resolveSideImageDataUrl(
@@ -1107,8 +1137,15 @@ export async function generateIdCardRectoVersoPdfBytes(
     config.versoWorkspacePageIndex,
     config.versoRotation,
     sourceDocs,
-    pages
+    pages,
+    annotations
   );
+
+  const shown = [
+    config.rectoSourceType === 'workspace-page' ? pages[config.rectoWorkspacePageIndex] : undefined,
+    config.versoSourceType === 'workspace-page' ? pages[config.versoWorkspacePageIndex] : undefined,
+  ];
+  if (shown.some((page) => page && showsRedacted(page, sourceDocs, annotations))) markRedacted(pdfDoc);
 
   // Target box dimensions based on preset
   const presetBox =

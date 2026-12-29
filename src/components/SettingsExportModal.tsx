@@ -1,3 +1,4 @@
+import { APP_NAME, SUITE_NAME } from '../config/brand.ts';
 import React, { useEffect, useState } from 'react';
 import {
   X,
@@ -58,11 +59,13 @@ import {
   formatBytes,
 } from '../utils/pdfEngine';
 import { useI18n } from '../i18n/I18nContext';
+import { KaonaSoundSettings } from './KaonaSoundSettings';
 import { getLanguageMeta, SUPPORTED_LANGUAGES, type TranslationKey } from '../i18n/translations';
 import {
   getKaonaMotion,
   isKaonaSoundsMuted,
   getKaonaSoundGroups,
+  hasKaonaSoundCollections,
   hasMousePointer,
   onKaonaSoundsChange,
   setKaonaSoundGroupMuted,
@@ -76,7 +79,13 @@ import { KaonaSelect } from './KaonaSelect';
 import { BackgroundSection, KaonaAccountSection } from './KaonaAccountSettings';
 import { ShortcutsSettingsSection } from './ShortcutsSettingsSection';
 import { releaseNoteBullets } from '../utils/releaseNotes';
-import { apiHost } from '../config/services';
+import { apiHost, SERVICES } from '../config/services';
+import { MOBILE_TAB_BAR_CLEARANCE } from './mobile/MobileTabBar';
+import { createPortal } from 'react-dom';
+import { mobileString } from '../i18n/mobileStrings';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
+import { shortcutLabel } from '../utils/shortcutLabel';
 
 interface SettingsExportModalProps {
   isOpen: boolean;
@@ -102,6 +111,13 @@ interface SettingsExportModalProps {
   isInstallingUpdate: boolean;
   updateProgressPercent: number | null;
   onClose: () => void;
+  /**
+   * Phone with the tab bar: Settings is one of the tabs. The page stops above the bar (which stays in
+   * view) and has no Close button: another tab closes it.
+   */
+  asTab?: boolean;
+  /** With asTab: the layer of the tab pages, under the tab bar (the page is drawn there). */
+  tabLayer?: HTMLElement | null;
   onUpdateExportSettings: (next: ExportSettings) => void;
   onChangeTheme: (t: KaonaThemeId) => void;
   onUpdateAppearancePrefs: (patch: Partial<AppearancePreferences>) => void;
@@ -126,29 +142,29 @@ const COMPRESSION_PRESETS: Array<{
 }> = [
   {
     id: 'lossless',
-    title: 'Sans perte • Impression Pro (300 DPI)',
-    subtitle: 'Flux vectoriels originaux + signatures 3× haute définition',
+    get title() { return tx`Sans perte • Impression Pro (300 DPI)`; },
+    get subtitle() { return tx`Flux vectoriels originaux + signatures 3× haute définition`; },
     dpi: 3,
     quality: 0.96,
   },
   {
     id: 'balanced',
-    title: 'Équilibré • Bureau Standard (150 DPI)',
-    subtitle: 'Flux PDF optimisés, netteté parfaite, poids maîtrisé',
+    get title() { return tx`Équilibré • Bureau Standard (150 DPI)`; },
+    get subtitle() { return tx`Flux PDF optimisés, netteté parfaite, poids maîtrisé`; },
     dpi: 2,
     quality: 0.84,
   },
   {
     id: 'compact',
     title: 'Compact • Email & Web (110 DPI)',
-    subtitle: 'Aplatit et compresse les pages pour réduire fortement la taille',
+    get subtitle() { return tx`Aplatit et compresse les pages pour réduire fortement la taille`; },
     dpi: 1.5,
     quality: 0.72,
   },
   {
     id: 'extreme',
-    title: 'Ultra-Compressé • Pièce jointe légère (80 DPI)',
-    subtitle: 'Compression maximale pour les portails limités en Mo',
+    get title() { return tx`Ultra-Compressé • Pièce jointe légère (80 DPI)`; },
+    get subtitle() { return tx`Compression maximale pour les portails limités en Mo`; },
     dpi: 1.05,
     quality: 0.5,
   },
@@ -177,6 +193,8 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
   isInstallingUpdate,
   updateProgressPercent,
   onClose,
+  asTab = false,
+  tabLayer = null,
   onUpdateExportSettings,
   onChangeTheme,
   onUpdateAppearancePrefs,
@@ -197,6 +215,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
   );
   const {
     t,
+    language,
     languagePreference,
     setLanguagePreference,
     autoDetectedLanguage,
@@ -338,13 +357,15 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
       ? t('settings.languageSource.system')
       : t('settings.languageSource.default');
 
-  return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/92 sm:bg-black/80 backdrop-blur-xl px-3 sm:px-4"
+  const page = (
+    <DialogOverlay onDismiss={asTab ? undefined : onClose} data-kept
+      onClick={asTab ? undefined : onClose}
+      className={`fixed inset-0 ${asTab ? 'z-[50]' : 'z-[120]'} flex items-center justify-center bg-black/92 sm:bg-black/80 backdrop-blur-xl px-3 sm:px-4${
+        asTab ? ' k-settings-tab' : ''
+      }`}
       style={{
         paddingTop: 'max(16px, calc(var(--k-safe-top, 0px) + 10px))',
-        paddingBottom: 'max(16px, calc(var(--k-safe-bottom, 0px) + 10px))',
+        paddingBottom: asTab ? MOBILE_TAB_BAR_CLEARANCE : 'max(16px, calc(var(--k-safe-bottom, 0px) + 10px))',
       }}
     >
       <div
@@ -359,10 +380,10 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 <Settings className="h-4 w-4" />
               </div>
               <div className="min-w-0">
-                <h2 className="text-base font-semibold text-white truncate">
+                <h2 className="text-base font-semibold text-white sm:truncate">
                   {t('settings.title')}
                 </h2>
-                <p className="text-xs text-[var(--k-dim)] line-clamp-2">
+                <p className="text-xs text-[var(--k-dim)] sm:line-clamp-2">
                   {t('settings.subtitle')}
                 </p>
               </div>
@@ -377,21 +398,23 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                     onOpenBugReport();
                   }}
                   title={t('app.reportBug')}
+                  aria-label={t('app.reportBug')}
                   className="k-liquid k-liquid--sm"
                 >
                   <Bug aria-hidden="true" />
-                  <span className="k-lab hidden sm:block">{t('app.reportBug')}</span>
+                  {/* As a phone tab the title needs the width: the button keeps its icon only */}
+                  {!asTab && <span className="k-lab max-sm:hidden!">{t('app.reportBug')}</span>}
                 </button>
               )}
 
-              <button
+              {!asTab && <button data-dialog-close
                 type="button"
                 onClick={onClose}
                 aria-label={t('settings.close')}
                 className="h-8 w-8 rounded-full bg-white/[0.06] hover:bg-white/12 active:bg-white/18 border border-white/10 flex items-center justify-center text-[var(--k-muted)] hover:text-white transition shrink-0"
               >
                 <X className="h-4 w-4" />
-              </button>
+              </button>}
             </div>
           </div>
 
@@ -439,7 +462,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                           {t('app.commandPalette')}
                         </div>
                         <div className="text-[10.5px] text-[var(--k-dim)] font-mono hidden md:block">
-                          Ctrl + K
+                          {shortcutLabel('Ctrl + K')}
                         </div>
                       </div>
                     </button>
@@ -542,58 +565,64 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 </div>
               </div>
 
-              {/* INTERFACE SOUNDS (KAONA KIT 1.1.0 — localStorage['kaona:sons']) */}
+              {/* INTERFACE SOUNDS: the kit's block on a computer, a short list of types on a phone or a tablet */}
               <div className="border-t border-white/10 pt-5 space-y-2.5">
-                <div className="k-glass-card p-3.5 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="h-9 w-9 rounded-xl bg-white/[0.05] border border-white/10 flex items-center justify-center text-[var(--k-accent)] shrink-0">
-                      {soundsMuted ? (
-                        <VolumeX className="h-4 w-4 text-[var(--k-muted)]" />
-                      ) : (
-                        <Volume2 className="h-4 w-4" />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white">
-                        {t('settings.soundsTitle')}
-                      </div>
-                      <div className="text-[11px] text-[var(--k-dim)] leading-snug">
-                        {t('settings.soundsDesc')}
-                      </div>
-                    </div>
-                  </div>
-                  <KaonaToggle
-                    checked={!soundsMuted}
-                    onChange={(on) => {
-                      if (on === soundsMuted) handleToggleSounds();
-                    }}
-                    label={t('settings.soundsTitle')}
-                  />
-                </div>
-                {!soundsMuted && soundGroups.length > 0 && (
-                  <div className="k-glass-card p-3.5 space-y-2" data-testid="sound-types">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-                      {t('settings.soundsTypes')}
-                    </div>
-                    {soundGroups
-                      .filter((g) => showHover || g.id !== 'hover')
-                      .map((g) => {
-                        const label = t(`settings.soundsGroup.${g.id as KaonaSoundGroupId}` as TranslationKey);
-                        return (
-                          <div key={g.id} className="flex items-center justify-between gap-3 pl-1" data-sound-type={g.id}>
-                            <span className="text-xs text-white/85">{label}</span>
-                            <KaonaToggle
-                              checked={!g.coupe}
-                              onChange={(on) => {
-                                setKaonaSoundGroupMuted(g.id, !on);
-                                setSoundGroups(getKaonaSoundGroups());
-                              }}
-                              label={label}
-                            />
+                {hasKaonaSoundCollections() ? (
+                  <KaonaSoundSettings />
+                ) : (
+                  <>
+                    <div className="k-glass-card p-3.5 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="h-9 w-9 rounded-xl bg-white/[0.05] border border-white/10 flex items-center justify-center text-[var(--k-accent)] shrink-0">
+                          {soundsMuted ? (
+                            <VolumeX className="h-4 w-4 text-[var(--k-muted)]" />
+                          ) : (
+                            <Volume2 className="h-4 w-4" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white">
+                            {t('settings.soundsTitle')}
                           </div>
-                        );
-                      })}
-                  </div>
+                          <div className="text-[11px] text-[var(--k-dim)] leading-snug">
+                            {t('settings.soundsDesc')}
+                          </div>
+                        </div>
+                      </div>
+                      <KaonaToggle
+                        checked={!soundsMuted}
+                        onChange={(on) => {
+                          if (on === soundsMuted) handleToggleSounds();
+                        }}
+                        label={t('settings.soundsTitle')}
+                      />
+                    </div>
+                    {!soundsMuted && soundGroups.length > 0 && (
+                      <div className="k-glass-card p-3.5 space-y-2" data-testid="sound-types">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
+                          {t('settings.soundsTypes')}
+                        </div>
+                        {soundGroups
+                          .filter((g) => showHover || g.id !== 'hover')
+                          .map((g) => {
+                            const label = t(`settings.soundsGroup.${g.id as KaonaSoundGroupId}` as TranslationKey);
+                            return (
+                              <div key={g.id} className="flex items-center justify-between gap-3 pl-1" data-sound-type={g.id}>
+                                <span className="text-xs text-white/85">{label}</span>
+                                <KaonaToggle
+                                  checked={!g.coupe}
+                                  onChange={(on) => {
+                                    setKaonaSoundGroupMuted(g.id, !on);
+                                    setSoundGroups(getKaonaSoundGroups());
+                                  }}
+                                  label={label}
+                                />
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -672,7 +701,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                     className="relative z-10 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white shrink-0 shadow-sm"
                     style={{ backgroundColor: resolvedAppearance.accentHex }}
                   >
-                    Kaona Files
+                    {APP_NAME}
                   </span>
                 </div>
 
@@ -740,7 +769,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                         : `${appearancePrefs.glowIntensity} %`}
                     </span>
                   </div>
-                  <input
+                  <input aria-label={t('settings.bgModeLabel')}
                     type="range"
                     min={0}
                     max={100}
@@ -875,7 +904,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                     </div>
                     <div className="flex items-center gap-2 flex-wrap">
                       {[
-                        { id: 'default', label: t('settings.accentDefault'), hex: '#d6bd4f' },
+                        { id: 'default', label: t('settings.accentDefault'), hex: '#e9d98f' },
                         ...KAONA_ACCENT_SWATCHES.filter((s) => s.id !== 'amber'),
                       ].map((sw) => {
                         const isSelected =
@@ -925,7 +954,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                   </div>
                 </div>
 
-                {/* 5. QUICK KAONA PRESETS & PDF CANVAS PAPER BACKDROP */}
+                {/* 5. QUICK KAOLU PRESETS & PDF CANVAS PAPER BACKDROP */}
                 <div className="space-y-2">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--k-muted)]">
                     {t('settings.themePresets')}
@@ -1004,7 +1033,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <div className="text-xs font-semibold text-white flex items-center gap-2">
-                          <span>Kaona Files v{appVersion}</span>
+                          <span>{APP_NAME} v{appVersion}</span>
                           {!isWindowsStore && updateCheckResult &&
                             !updateCheckResult.available &&
                             !updateCheckResult.error && (
@@ -1109,27 +1138,23 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                     <div className="flex items-center gap-3 min-w-0">
                       <img
                         src="./app-icon.png"
-                        alt="Kaona Files"
+                        alt={APP_NAME}
                         className="h-8 w-8 rounded-lg shrink-0"
                       />
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-white truncate">
-                          Kaona Files • v{appVersion}
+                          {APP_NAME} • v{appVersion}
                         </div>
                         <div className="text-[11px] text-[var(--k-dim)] truncate">
-                          Suite Kaona • 100 % local
+                          {SUITE_NAME} • 100 % local
                         </div>
                       </div>
                     </div>
-                    <span className="inline-flex items-center gap-1 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
-                      <KaonaDrawnCheck className="h-3 w-3" animate={false} />
-                      {t('settings.upToDate')}
-                    </span>
                   </div>
                 </div>
               )}
 
-              {/* KAONA ID ACCOUNT (sign in with the browser) + STARTUP / BACKGROUND / DOCK (desktop) */}
+              {/* KAOLU ACCOUNT (sign in with the browser) + STARTUP / BACKGROUND / DOCK (desktop) */}
               <KaonaAccountSection />
               <BackgroundSection
                 launchRow={
@@ -1253,6 +1278,24 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 </div>
               </div>
               )}
+
+              {/* Privacy policy of the app, on the public site (hidden when no site is configured) */}
+              {SERVICES.site && (
+                <a
+                  href={`${SERVICES.site.replace(/\/+$/, '')}/privacy/kaona-files`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="k-glass-card px-3.5 py-3 flex items-center gap-3 text-start active:bg-white/[0.06]"
+                >
+                  <span className="h-8 w-8 rounded-lg bg-white/[0.05] border border-white/10 flex items-center justify-center text-[var(--k-accent)] shrink-0">
+                    <Lock className="h-3.5 w-3.5" />
+                  </span>
+                  <span className="flex-1 min-w-0 text-[13px] font-medium text-white">
+                    {mobileString(language, 'privacyPolicy')}
+                  </span>
+                  <ExternalLink className="h-3.5 w-3.5 text-[var(--k-dim)] shrink-0" />
+                </a>
+              )}
             </>
           ) : (
             <>
@@ -1265,7 +1308,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 </div>
                 <div>
                   <div className="text-xs uppercase tracking-wider text-[var(--k-muted)] font-semibold">
-                    Estimation en Temps Réel ({pages.length}{' '}
+                    {tx`Estimation en Temps Réel (`}{pages.length}{' '}
                     {pages.length > 1 ? 'pages' : 'page'} •{' '}
                     {exportSettings.format.toUpperCase()})
                   </div>
@@ -1278,7 +1321,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                         : '—'}
                     </span>
                     <span className="text-xs text-[var(--k-dim)]">
-                      (Source originale : {formatBytes(originalSourceBytes)})
+                      {tx`(Source originale :`}{' '}{formatBytes(originalSourceBytes)})
                     </span>
                   </div>
                 </div>
@@ -1293,10 +1336,10 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                   }`}
                 >
                   {diffRatio <= 0
-                    ? `${diffRatio}% (${formatBytes(
+                    ? tx`${diffRatio}% (${formatBytes(
                         Math.max(0, originalSourceBytes - (estimatedBytes || 0))
                       )} économisés)`
-                    : `+${diffRatio}% (signatures & ajouts haute définition)`}
+                    : tx`+${diffRatio}% (signatures & ajouts haute définition)`}
                 </div>
               )}
             </div>
@@ -1305,15 +1348,15 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
           {/* 1. FORMAT D'EXPORT */}
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-[var(--k-dim)] mb-2.5">
-              1. Format d’exportation
+              1. {t('export.format')}
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {(
                 [
                   { id: 'pdf', label: 'PDF Document', sub: '.pdf standard', icon: FileText },
-                  { id: 'png', label: 'PNG Sans Perte', sub: '.png / .zip', icon: ImageIcon },
-                  { id: 'jpeg', label: 'JPEG Compressé', sub: '.jpg / .zip', icon: ImageIcon },
-                  { id: 'webp', label: 'WebP Moderne', sub: '.webp / .zip', icon: ImageIcon },
+                  { id: 'png', label: tx`PNG Sans Perte`, sub: '.png / .zip', icon: ImageIcon },
+                  { id: 'jpeg', label: tx`JPEG Compressé`, sub: '.jpg / .zip', icon: ImageIcon },
+                  { id: 'webp', label: 'WebP', sub: '.webp / .zip', icon: ImageIcon },
                 ] as Array<{
                   id: ExportFormat;
                   label: string;
@@ -1352,7 +1395,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
             <div className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[var(--k-dim)] mb-2.5">
-                  2. Profil de compression PDF
+                  {tx`2. Profil de compression PDF`}
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {COMPRESSION_PRESETS.map((preset) => {
@@ -1393,10 +1436,10 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                   <div>
                     <div className="text-xs font-semibold text-white flex items-center gap-2">
                       <HardDrive className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Taille maximale garantie (Portails Administratifs & Emails)
+                      {tx`Taille maximale (Portails Administratifs & Emails)`}
                     </div>
                     <div className="text-[11px] text-[var(--k-dim)]">
-                      Ajuste automatiquement la compression si nécessaire pour ne jamais dépasser le plafond choisi, tout en préservant le texte sélectionnable.
+                      {tx`Ajuste automatiquement la compression si nécessaire pour rester sous la limite choisie, et garde le texte sélectionnable.`}
                     </div>
                   </div>
                   {exportSettings.targetMaxSizeMb &&
@@ -1412,9 +1455,9 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
 
                 <div className="flex flex-wrap gap-2 pt-0.5">
                   {[
-                    { label: 'Aucune limite', value: undefined },
+                    { label: tx`Aucune limite`, value: undefined },
                     { label: '≤ 1 Mo', value: 1 },
-                    { label: '≤ 2 Mo (Impôts / CAF)', value: 2 },
+                    { label: tx`≤ 2 Mo (Impôts / CAF)`, value: 2 },
                     { label: '≤ 4 Mo', value: 4 },
                     { label: '≤ 5 Mo (DossierFacile)', value: 5 },
                     { label: '≤ 10 Mo', value: 10 },
@@ -1451,13 +1494,13 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
             <div className="k-glass-card p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-[var(--k-muted)]">
-                  Qualité d’image / Compression JPEG-WebP
+                  {tx`Qualité d’image / Compression JPEG-WebP`}
                 </span>
                 <span className="text-xs font-mono font-semibold text-[var(--k-accent)]">
                   {Math.round(exportSettings.imageQuality * 100)}%
                 </span>
               </div>
-              <input
+              <input aria-label={tx`Qualité d’image / Compression JPEG-WebP`}
                 type="range"
                 min={0.15}
                 max={1.0}
@@ -1472,22 +1515,22 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 className="w-full accent-[var(--k-accent)]"
               />
               <div className="flex justify-between text-[10px] text-[var(--k-dim)]">
-                <span>Taille minimale (15%)</span>
-                <span>Équilibré (80%)</span>
-                <span>Sans perte (100%)</span>
+                <span>{tx`Taille minimale (15%)`}</span>
+                <span>{tx`Équilibré (80%)`}</span>
+                <span>{tx`Sans perte (100%)`}</span>
               </div>
             </div>
 
             <div className="k-glass-card p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-[var(--k-muted)]">
-                  Résolution & Densité DPI
+                  {tx`Résolution & Densité DPI`}
                 </span>
                 <span className="text-xs font-mono font-semibold text-[var(--k-accent)]">
                   {Math.round(exportSettings.dpiScale * 72)} DPI ({exportSettings.dpiScale}×)
                 </span>
               </div>
-              <input
+              <input aria-label={tx`Résolution & Densité DPI`}
                 type="range"
                 min={1}
                 max={3}
@@ -1502,7 +1545,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 className="w-full accent-[var(--k-accent)]"
               />
               <div className="flex justify-between text-[10px] text-[var(--k-dim)]">
-                <span>72 DPI (Écran)</span>
+                <span>{tx`72 DPI (Écran)`}</span>
                 <span>150 DPI (Bureau)</span>
                 <span>216+ DPI (Impression)</span>
               </div>
@@ -1516,10 +1559,10 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 <Lock className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
                 <div>
                   <div className="text-xs font-semibold text-white">
-                    Verrouiller & Aplatir les signatures
+                    {tx`Verrouiller & Aplatir les signatures`}
                   </div>
                   <div className="text-[11px] text-[var(--k-dim)]">
-                    Fusionne les signatures dans les pixels de la page (anti-modification)
+                    {tx`Fusionne les signatures dans l’image de la page`}
                   </div>
                 </div>
               </div>
@@ -1542,10 +1585,10 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 <Hash className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
                 <div>
                   <div className="text-xs font-semibold text-white">
-                    Numérotation des pages
+                    {tx`Numérotation des pages`}
                   </div>
                   <div className="text-[11px] text-[var(--k-dim)]">
-                    Ajoute « 1 / {pages.length} » à l’export
+                    {tx`Ajoute « 1 /`}{' '}{pages.length}{' '}{tx`» à l’export`}
                   </div>
                 </div>
               </div>
@@ -1559,10 +1602,10 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 }
                 className="k-input py-1.5 px-2.5 text-xs"
               >
-                <option value="none">Aucune</option>
-                <option value="bottom-right">Bas à droite</option>
-                <option value="bottom-center">Bas centré</option>
-                <option value="top-right">Haut à droite</option>
+                <option value="none">{tx`Aucune`}</option>
+                <option value="bottom-right">{tx`Bas à droite`}</option>
+                <option value="bottom-center">{tx`Bas centré`}</option>
+                <option value="top-right">{tx`Haut à droite`}</option>
               </KaonaSelect>
             </div>
 
@@ -1572,10 +1615,10 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 <Contrast className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
                 <div>
                   <div className="text-xs font-semibold text-white">
-                    Filtre Couleur / Scanner
+                    {tx`Filtre Couleur / Scanner`}
                   </div>
                   <div className="text-[11px] text-[var(--k-dim)]">
-                    Convertit en Niveaux de gris ou Contraste Scanner N&B
+                    {tx`Convertit en Niveaux de gris ou Contraste Scanner N&B`}
                   </div>
                 </div>
               </div>
@@ -1587,13 +1630,13 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                     colorFilter: e.target.value as ColorFilterMode,
                   })
                 }
-                className="k-input py-1.5 px-2.5 text-xs"
+                className="k-input shrink-0 max-w-[60%] py-1.5 px-2.5 text-xs"
               >
-                <option value="normal">Couleurs originales</option>
-                <option value="eco-ink">Éco-Encre & Toner (-45% d’encre)</option>
-                <option value="grayscale">Niveaux de gris</option>
-                <option value="scanner-bw">Scanner Contraste N&B</option>
-                <option value="bw-1bit">Noir & Blanc Pur (1-bit binaire)</option>
+                <option value="normal">{t('export.color.normal')}</option>
+                <option value="eco-ink">{tx`Économie d’encre`}</option>
+                <option value="grayscale">{tx`Niveaux de gris`}</option>
+                <option value="scanner-bw">{tx`Scanner Contraste N&B`}</option>
+                <option value="bw-1bit">{tx`Noir & Blanc Pur (1-bit binaire)`}</option>
               </KaonaSelect>
             </div>
 
@@ -1604,10 +1647,10 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                   <ArrowDownUp className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
                   <div>
                     <div className="text-xs font-semibold text-white">
-                      Image Longue Panoramique (1 seul fichier)
+                      {tx`Image Longue Panoramique (1 seul fichier)`}
                     </div>
                     <div className="text-[11px] text-[var(--k-dim)]">
-                      Assemble toutes les pages verticalement dans une seule image .{exportSettings.format}
+                      {tx`Assemble toutes les pages verticalement dans une seule image .`}{exportSettings.format}
                     </div>
                   </div>
                 </div>
@@ -1629,15 +1672,16 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
           )}
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 sm:py-4 border-t border-white/10 bg-black/30">
-          <button
+        {/* Footer (as a tab with nothing to export, there is nothing left in it) */}
+        {!(asTab && pages.length === 0) && (
+        <div className="flex max-sm:flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5 sm:py-4 border-t border-white/10 bg-black/30">
+          {!asTab && <button
             type="button"
             onClick={onClose}
-            className={`k-btn py-2 px-5 ${pages.length === 0 ? 'w-full sm:w-auto sm:ml-auto justify-center' : ''}`}
+            className={`k-btn max-sm:grow py-2 px-5 ${pages.length === 0 ? 'w-full sm:w-auto sm:ml-auto justify-center' : ''}`}
           >
             {t('settings.close')}
-          </button>
+          </button>}
 
           {pages.length > 0 && (
             <button
@@ -1646,7 +1690,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 onClose();
                 onTriggerExportNow();
               }}
-              className="k-btn k-btn--primary px-5 py-2"
+              className="k-btn k-btn--primary max-sm:grow px-5 py-2"
             >
               <Download className="h-4 w-4" />
               {t('export.exportNow')} (
@@ -1657,7 +1701,10 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
             </button>
           )}
         </div>
+        )}
       </div>
-    </div>
+    </DialogOverlay>
   );
+  // As a tab, the page lives under the tab bar (same stacking layer as the other tabs)
+  return asTab && tabLayer ? createPortal(page, tabLayer) : page;
 };

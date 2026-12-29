@@ -13,6 +13,8 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- Behind the system bars, whatever the phone's theme: the app's own background (capacitor.config.ts). -->
+        <item name="android:windowBackground">@color/kaona_window</item>
     </style>
 
 

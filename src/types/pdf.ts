@@ -1,3 +1,6 @@
+import { BRAND_NAME } from '../config/brand.ts';
+import { tx } from '../i18n/phrases.ts';
+
 export type SignatureMode = 'lettered' | 'drawn' | 'uploaded';
 export type SignatureCategory = 'signature' | 'initials';
 
@@ -89,6 +92,11 @@ export type TranslationLanguageCode =
   | 'ja'
   | 'zh';
 
+export interface PagePoint {
+  x: number;
+  y: number;
+}
+
 export interface PageAnnotation {
   id: string;
   pageId: string;
@@ -101,6 +109,18 @@ export interface PageAnnotation {
   width: number;
   /** Normalized 0..1 relative to rendered page height */
   height: number;
+  /**
+   * L'endroit de la page d'origine que l'annotation couvre (quatre coins, page non tournée ni
+   * recadrée) et la place qui en découle à l'écran.
+   */
+  anchor?: {
+    sourceDocId: string;
+    sourcePageIndex: number;
+    corners: PagePoint[];
+    placed: [number, number, number, number];
+    /** Les quatre coins du cadre de la page à ce moment-là, quand elle était recadrée. */
+    frame?: PagePoint[];
+  };
   opacity?: number;
   // Smart Highlighter & Temporary Overlay properties (Permanent vs Temporary + Snapped PDF text)
   isTemporary?: boolean;
@@ -229,9 +249,23 @@ export interface PresentationDeckState {
 }
 
 export interface LoadedSourceDoc {
+  /** PDF chiffré mais ouvrable sans mot de passe : lecture seule. */
+  isProtected?: boolean;
   id: string;
   name: string;
   bytes: Uint8Array;
+  /** Empreinte du fichier choisi, prise à l'ouverture : la saisie et les conversions changent `bytes`. */
+  contentHash?: string;
+  /** Nom du fichier choisi : celui dont `contentHash` est l'empreinte. Absent si l'appli a fait le document. */
+  openedFile?: string;
+  /** Copie caviardée, d'après sa marque ou son nom. */
+  redactedCopy?: boolean;
+  /** Fait par l'appli : la page qu'il reprend (`pageKey`), ou `null` pour une page vierge. */
+  madeFrom?: string | null;
+  /** Ouvert avec un mot de passe : son contenu lisible reste en mémoire, jamais dans la session. */
+  openedWithPassword?: boolean;
+  /** L'entrée de la bibliothèque créée à son ouverture. */
+  libraryEntryId?: string;
   pageCount: number;
   /** True when the PDF bytes were natively rendered with a colored/dark Markdown theme */
   isNativeThemedMarkdown?: boolean;
@@ -250,6 +284,8 @@ export interface CropBoxNormalized {
 }
 
 export interface PageDescriptor {
+  /** La page que celle-ci remplace (scan), et les zones qui la couvraient à ce moment. */
+  replaces?: { page: PageDescriptor; zones: PageAnnotation[] };
   id: string;
   sourceDocId: string;
   sourcePageIndex: number; // 0-based
@@ -258,6 +294,8 @@ export interface PageDescriptor {
   height: number;
   sourceName: string;
   originalPageNumber: number; // 1-based
+  /** Taille affichée avant les réglages de l'appli : cadre visible et rotation du PDF compris. */
+  shownSize?: { width: number; height: number };
   isCloned?: boolean;
   cropBox?: CropBoxNormalized; // Manual or auto crop region
   deskewAngle?: number; // Fine scan straightening angle (-10..+10 deg)
@@ -368,6 +406,8 @@ export interface MarkdownSourceState {
   title: string;
   fontScale?: MarkdownFontScale;
   orientation?: MarkdownPageOrientation;
+  /** Texte modifié depuis le dernier rendu des pages. */
+  editedSinceRender?: boolean;
 }
 
 export interface PageVisualThemeOption {
@@ -382,67 +422,67 @@ export interface PageVisualThemeOption {
 export const PAGE_VISUAL_THEMES: PageVisualThemeOption[] = [
   {
     id: 'normal',
-    label: 'Clair Classique',
-    shortLabel: 'Clair',
+    get label() { return tx`Clair Classique`; },
+    get shortLabel() { return tx`Clair`; },
     swatchBg: '#ffffff',
     swatchAccent: '#2563eb',
-    description: 'Papier blanc traditionnel haute lisibilité',
+    get description() { return tx`Papier blanc`; },
   },
   {
     id: 'claude-warm',
-    label: 'Ivoire chaud (Crème & Terracotta)',
-    shortLabel: 'Ivoire',
+    get label() { return tx`Ivoire chaud (Crème & Terracotta)`; },
+    get shortLabel() { return tx`Ivoire`; },
     swatchBg: '#f6f1e7',
     swatchAccent: '#c96442',
-    description: 'Papier ivoire chaud & accents terracotta (idéal pour les longues synthèses)',
+    get description() { return tx`Papier ivoire chaud & accents terracotta (idéal pour les longues synthèses)`; },
   },
   {
     id: 'dark-paper',
-    label: 'Sombre Studio (Ardoise)',
-    shortLabel: 'Sombre',
+    get label() { return tx`Sombre Studio (Ardoise)`; },
+    get shortLabel() { return tx`Sombre`; },
     swatchBg: '#111621',
     swatchAccent: '#38bdf8',
-    description: 'Fond ardoise nuit reposant pour les yeux',
+    get description() { return tx`Fond ardoise nuit reposant pour les yeux`; },
   },
   {
     id: 'violet-kaona',
-    label: 'Violet Améthyste',
+    get label() { return tx`Violet Améthyste`; },
     shortLabel: 'Violet',
     swatchBg: '#140d29',
     swatchAccent: '#c084fc',
-    description: 'Thème nocturne violet profond & néon lavande',
+    get description() { return tx`Thème de nuit violet et lavande`; },
   },
   {
     id: 'oled-black',
-    label: 'OLED Noir Absolu',
+    get label() { return tx`OLED noir`; },
     shortLabel: 'OLED',
     swatchBg: '#000000',
     swatchAccent: '#d8ce78',
-    description: 'Noir pur #000000 à contraste infini et accents Or Kaona',
+    get description() { return tx`Noir pur #000000 et accents or`; },
   },
   {
     id: 'emerald-cyber',
-    label: 'Émeraude Terminal',
-    shortLabel: 'Émeraude',
+    get label() { return tx`Émeraude Terminal`; },
+    get shortLabel() { return tx`Émeraude`; },
     swatchBg: '#071712',
     swatchAccent: '#34d399',
-    description: 'Fond carbone forêt & typographie menthe développeur',
+    get description() { return tx`Fond vert sombre et texte menthe`; },
   },
   {
     id: 'ocean-midnight',
-    label: 'Océan Minuit',
-    shortLabel: 'Océan',
+    get label() { return tx`Océan Minuit`; },
+    get shortLabel() { return tx`Océan`; },
     swatchBg: '#071324',
     swatchAccent: '#60a5fa',
-    description: 'Bleu abyssal profond & titres azur lumineux',
+    get description() { return tx`Bleu abyssal profond & titres azur lumineux`; },
   },
   {
     id: 'rose-dawn',
-    label: 'Aurore Rose & Cuivre',
+    get label() { return tx`Aurore Rose & Cuivre`; },
     shortLabel: 'Rose',
     swatchBg: '#1a0d16',
     swatchAccent: '#fb7185',
-    description: 'Fond prune obsidienne & accents corail cuivré',
+    get description() { return tx`Fond prune obsidienne & accents corail cuivré`; },
   },
 ];
 
@@ -531,7 +571,7 @@ export interface SmartSplitConfig {
  *   signature, formulaire rempli…). Ce qui a été ajouté n'est couvert par aucune vérification.
  * - 'modified' : le calcul ne correspond pas aux octets signés.
  * - 'unreadable' : signature illisible ou format non pris en charge (rien n'a pu être vérifié).
- * - 'seal-unverified' : marqueur texte « sceau Kaona » sans clé publique : impossible à vérifier.
+ * - 'seal-unverified' : marqueur texte « sceau Kaolu » sans clé publique : impossible à vérifier.
  */
 export type SignatureCheckStatus =
   | 'integrity-ok'
@@ -742,25 +782,25 @@ export interface ColorSwatchOption {
 }
 
 export const KAONA_BG_SWATCHES: ColorSwatchOption[] = [
-  { id: 'obsidian', label: 'Obsidienne', hex: '#090b10' },
-  { id: 'oled', label: 'Noir OLED', hex: '#000000' },
-  { id: 'carbon', label: 'Carbone Mat', hex: '#121317' },
-  { id: 'slate', label: 'Ardoise Nuit', hex: '#0d1420' },
-  { id: 'espresso', label: 'Expresso', hex: '#14100e' },
-  { id: 'forest', label: 'Forêt Sombre', hex: '#0b1411' },
-  { id: 'plum', label: 'Prune Nuit', hex: '#130e1c' },
+  { id: 'obsidian', get label() { return tx`Obsidienne`; }, hex: '#090b10' },
+  { id: 'oled', get label() { return tx`Noir OLED`; }, hex: '#000000' },
+  { id: 'carbon', get label() { return tx`Carbone Mat`; }, hex: '#121317' },
+  { id: 'slate', get label() { return tx`Ardoise Nuit`; }, hex: '#0d1420' },
+  { id: 'espresso', get label() { return tx`Expresso`; }, hex: '#14100e' },
+  { id: 'forest', get label() { return tx`Forêt Sombre`; }, hex: '#0b1411' },
+  { id: 'plum', get label() { return tx`Prune Nuit`; }, hex: '#130e1c' },
   { id: 'graphite', label: 'Graphite', hex: '#181a20' },
 ];
 
 export const KAONA_ACCENT_SWATCHES: ColorSwatchOption[] = [
-  { id: 'marianne', label: 'Bleu Kaona', hex: '#3b82f6' },
-  { id: 'lavender', label: 'Lavande', hex: '#c4a8ff' },
-  { id: 'sky', label: 'Azur Doux', hex: '#7dd3fc' },
-  { id: 'emerald', label: 'Émeraude', hex: '#6ee7b7' },
-  { id: 'silver', label: 'Graphite Argent', hex: '#e2e8f0' },
-  { id: 'rose', label: 'Corail Poudré', hex: '#fda4af' },
-  { id: 'sage', label: 'Vert Sauge', hex: '#b9c971' },
-  { id: 'amber', label: 'Ambre', hex: '#fbbf24' },
+  { id: 'marianne', get label() { return tx`Bleu {brandName}`; }, hex: '#3b82f6' },
+  { id: 'lavender', get label() { return tx`Lavande`; }, hex: '#c4a8ff' },
+  { id: 'sky', get label() { return tx`Azur Doux`; }, hex: '#7dd3fc' },
+  { id: 'emerald', get label() { return tx`Émeraude`; }, hex: '#6ee7b7' },
+  { id: 'silver', get label() { return tx`Graphite Argent`; }, hex: '#e2e8f0' },
+  { id: 'rose', get label() { return tx`Corail Poudré`; }, hex: '#fda4af' },
+  { id: 'sage', get label() { return tx`Vert Sauge`; }, hex: '#b9c971' },
+  { id: 'amber', get label() { return tx`Ambre`; }, hex: '#fbbf24' },
 ];
 
 export interface KaonaThemeOption {
@@ -770,12 +810,12 @@ export interface KaonaThemeOption {
 }
 
 export const KAONA_THEMES: KaonaThemeOption[] = [
-  { id: 'glass', label: 'Kaona Graphite', color: '#3b82f6' },
-  { id: 'default', label: 'Bleu Marianne', color: '#1C349E' },
-  { id: 'oled', label: 'Noir Pur OLED', color: '#09090b' },
-  { id: 'violet', label: 'Violet Nocturne', color: '#a855f7' },
-  { id: 'aura', label: 'Ambre Velours', color: '#b9c971' },
-  { id: 'light', label: 'Clair doux', color: '#d3d6dd' },
+  { id: 'glass', label: `${BRAND_NAME} Graphite`, color: '#e9d98f' },
+  { id: 'default', get label() { return tx`Bleu Marianne`; }, color: '#1C349E' },
+  { id: 'oled', get label() { return tx`Noir Pur OLED`; }, color: '#09090b' },
+  { id: 'violet', get label() { return tx`Violet Nocturne`; }, color: '#a855f7' },
+  { id: 'aura', get label() { return tx`Ambre Velours`; }, color: '#b9c971' },
+  { id: 'light', get label() { return tx`Clair doux`; }, color: '#d3d6dd' },
 ];
 
 export interface SignatureFontOption {
@@ -786,25 +826,25 @@ export interface SignatureFontOption {
 }
 
 export const SIGNATURE_FONTS: SignatureFontOption[] = [
-  { id: 'great-vibes', name: 'Great Vibes', cssFamily: "'Great Vibes', cursive", styleLabel: 'Calligraphie Classique' },
-  { id: 'alex-brush', name: 'Alex Brush', cssFamily: "'Alex Brush', cursive", styleLabel: 'Pinceau Fluide' },
-  { id: 'dancing-script', name: 'Dancing Script', cssFamily: "'Dancing Script', cursive", styleLabel: 'Cursive Moderne' },
-  { id: 'sacramento', name: 'Sacramento', cssFamily: "'Sacramento', cursive", styleLabel: 'Plume Fine Monoligne' },
-  { id: 'caveat', name: 'Caveat', cssFamily: "'Caveat', cursive", styleLabel: 'Écriture Naturelle' },
-  { id: 'homemade-apple', name: 'Homemade Apple', cssFamily: "'Homemade Apple', cursive", styleLabel: 'Stylo Plume Authentique' },
-  { id: 'pinyon-script', name: 'Pinyon Script', cssFamily: "'Pinyon Script', cursive", styleLabel: 'Parafe Manuscrit' },
-  { id: 'allura', name: 'Allura', cssFamily: "'Allura', cursive", styleLabel: 'Signature Exécutive' },
-  { id: 'satisfy', name: 'Satisfy', cssFamily: "'Satisfy', cursive", styleLabel: 'Feutre Souple' },
-  { id: 'parisienne', name: 'Parisienne', cssFamily: "'Parisienne', cursive", styleLabel: 'Élégance Parisienne' },
+  { id: 'great-vibes', name: 'Great Vibes', cssFamily: "'Great Vibes', cursive", get styleLabel() { return tx`Calligraphie Classique`; } },
+  { id: 'alex-brush', name: 'Alex Brush', cssFamily: "'Alex Brush', cursive", get styleLabel() { return tx`Pinceau Fluide`; } },
+  { id: 'dancing-script', name: 'Dancing Script', cssFamily: "'Dancing Script', cursive", get styleLabel() { return tx`Cursive Moderne`; } },
+  { id: 'sacramento', name: 'Sacramento', cssFamily: "'Sacramento', cursive", get styleLabel() { return tx`Plume Fine Monoligne`; } },
+  { id: 'caveat', name: 'Caveat', cssFamily: "'Caveat', cursive", get styleLabel() { return tx`Écriture Naturelle`; } },
+  { id: 'homemade-apple', name: 'Homemade Apple', cssFamily: "'Homemade Apple', cursive", get styleLabel() { return tx`Stylo plume`; } },
+  { id: 'pinyon-script', name: 'Pinyon Script', cssFamily: "'Pinyon Script', cursive", get styleLabel() { return tx`Parafe Manuscrit`; } },
+  { id: 'allura', name: 'Allura', cssFamily: "'Allura', cursive", get styleLabel() { return tx`Signature d’affaires`; } },
+  { id: 'satisfy', name: 'Satisfy', cssFamily: "'Satisfy', cursive", get styleLabel() { return tx`Feutre Souple`; } },
+  { id: 'parisienne', name: 'Parisienne', cssFamily: "'Parisienne', cursive", get styleLabel() { return tx`Élégance Parisienne`; } },
 ];
 
 export const SIGNATURE_COLORS = [
-  { name: 'Bleu Stylo Plume', value: '#1d4ed8' },
-  { name: 'Bleu Nuit Royal', value: '#0f172a' },
-  { name: 'Noir Encre de Chine', value: '#09090b' },
-  { name: 'Indigo Profond', value: '#4338ca' },
-  { name: 'Rouge Sceau', value: '#b91c1c' },
-  { name: 'Vert Émeraude', value: '#047857' },
+  { get name() { return tx`Bleu Stylo Plume`; }, value: '#1d4ed8' },
+  { get name() { return tx`Bleu Nuit Royal`; }, value: '#0f172a' },
+  { get name() { return tx`Noir Encre de Chine`; }, value: '#09090b' },
+  { get name() { return tx`Indigo Profond`; }, value: '#4338ca' },
+  { get name() { return tx`Rouge Sceau`; }, value: '#b91c1c' },
+  { get name() { return tx`Vert Émeraude`; }, value: '#047857' },
 ];
 
 export interface StampPreset {
@@ -814,14 +854,15 @@ export interface StampPreset {
   color: string;
 }
 
+// Les textes suivent la langue de l’appli au moment où ils sont lus.
 export const STAMP_PRESETS: StampPreset[] = [
-  { id: 'approved', label: 'APPROUVÉ', subtext: 'VÉRIFIÉ KAONA FILES', color: '#15803d' },
-  { id: 'signed', label: 'SIGNÉ & CERTIFIÉ', subtext: 'DOCUMENT AUTHENTIQUE', color: '#1d4ed8' },
-  { id: 'confidential', label: 'CONFIDENTIEL', subtext: 'DIFFUSION RESTREINTE', color: '#b91c1c' },
-  { id: 'draft', label: 'BROUILLON', subtext: 'POUR RELECTURE', color: '#b45309' },
-  { id: 'paid', label: 'PAYÉ / ACQUITTÉ', subtext: 'COMPTABILITÉ', color: '#047857' },
-  { id: 'urgent', label: 'URGENT', subtext: 'PRIORITÉ HAUTE', color: '#dc2626' },
-  { id: 'copy', label: 'COPIE CONFORME', subtext: 'DUPLICATA CERTIFIÉ', color: '#6d28d9' },
+  { id: 'approved', color: '#15803d', get label() { return tx`APPROUVÉ`; }, get subtext() { return tx`VÉRIFIÉ {appNameCaps}`; } },
+  { id: 'signed', color: '#1d4ed8', get label() { return tx`SIGNÉ & CERTIFIÉ`; }, get subtext() { return tx`DOCUMENT AUTHENTIQUE`; } },
+  { id: 'confidential', color: '#b91c1c', get label() { return tx`CONFIDENTIEL`; }, get subtext() { return tx`DIFFUSION RESTREINTE`; } },
+  { id: 'draft', color: '#b45309', get label() { return tx`BROUILLON`; }, get subtext() { return tx`POUR RELECTURE`; } },
+  { id: 'paid', color: '#047857', get label() { return tx`PAYÉ / ACQUITTÉ`; }, get subtext() { return tx`COMPTABILITÉ`; } },
+  { id: 'urgent', color: '#dc2626', get label() { return tx`URGENT`; }, get subtext() { return tx`PRIORITÉ HAUTE`; } },
+  { id: 'copy', color: '#6d28d9', get label() { return tx`COPIE CONFORME`; }, get subtext() { return tx`DUPLICATA CERTIFIÉ`; } },
 ];
 
 export interface WindowStateInfo {
@@ -930,7 +971,7 @@ export interface DesktopLibraryApi {
     stopped?: 'canceled' | 'no-space' | null;
   }>;
   zipOpenEntry: (filePath: string, name: string) => Promise<ExternalOpenedFilePayload | null>;
-  zipCreate: (paths: string[], name: string) => Promise<{ ok: boolean; error?: string; path?: string; entries?: number; bytes?: number; total?: number }>;
+  zipCreate: (paths: string[], name: string) => Promise<{ ok: boolean; error?: string; file?: string; path?: string; entries?: number; bytes?: number; total?: number }>;
   /** Stops the extraction or the creation that is running. */
   zipCancel: () => Promise<{ ok: boolean }>;
   onZipProgress: (cb: (p: { done: number; total: number }) => void) => () => void;
@@ -1188,8 +1229,6 @@ export interface LanStatus {
   visibleUntil?: number | null;
   pairing?: { mode: 'qr' | 'code'; expiresAt: number } | null;
   peers?: LanPeerInfo[];
-  /** The share service is configured: share links can be made and opened. */
-  shareOn?: boolean;
   shares?: LanShareInfo[];
 }
 
@@ -1248,21 +1287,18 @@ export interface LanDesktopApi {
   setAutoAccept: (peerId: string, enabled: boolean) => Promise<LanStatus>;
   openReceived: (destDir: string) => Promise<{ ok: boolean }>;
   copyPairLink: () => Promise<{ ok: boolean }>;
-  createShareLink: (opts: { localOnly?: boolean; single?: boolean; withAddress?: boolean }) => Promise<{
+  createShareLink: (opts: { single?: boolean; withAddress?: boolean }) => Promise<{
     ok: boolean;
     error?: string;
     url?: string;
-    localOnly?: boolean;
-    expiresIn?: '7d' | '24h' | null;
-    r2Error?: string | null;
     directExpiresAt?: number;
   }>;
   closeShare: (key: string) => Promise<LanStatus>;
-  receiveLink: (url: string) => Promise<{ ok: boolean; error?: string; via?: 'lan' | 'r2'; destDir?: string }>;
+  receiveLink: (url: string) => Promise<{ ok: boolean; error?: string; destDir?: string }>;
   onEvent: (cb: (payload: LanEventPayload) => void) => () => void;
 }
 
-/** Kaona ID in Kaona Files: the state the main process shares, never a token. */
+/** Kaolu Account in Kaolu Files: the state the main process shares, never a token. */
 export interface KaonaAccountState {
   available: boolean;
   signedIn: boolean;
@@ -1312,7 +1348,11 @@ declare global {
       onOpenSettings?: (cb: () => void) => () => void;
       quitApp?: () => Promise<void>;
       showWindow?: () => Promise<void>;
-      onRequestQuit?: (cb: () => void) => () => void;
+      /** Les raccourcis du menu du système attendent la réponse à une question. */
+      holdMenuShortcuts?: (held: boolean) => Promise<void>;
+      /** Fermeture (ou départ de l'appli si `quit`) demandée hors de la page. */
+      onRequestClose?: (cb: (quit: boolean) => void) => () => void;
+      setUnsaved?: (unsaved: boolean) => Promise<void>;
       isDesktop: boolean;
       minimizeWindow: () => Promise<void>;
       toggleMaximizeWindow: () => Promise<boolean>;
@@ -1329,12 +1369,23 @@ declare global {
       savePdf: (
         buffer: Uint8Array,
         defaultName: string,
-        filters?: Array<{ name: string; extensions: string[] }>
-      ) => Promise<{ canceled: boolean; filePath?: string }>;
+        filters?: Array<{ name: string; extensions: string[] }>,
+        redacted?: boolean,
+        /** Fichier dont vient le document : sert à le reconnaître, rien n'y est écrit. */
+        originPath?: string,
+        /** Fichier à ne pas remplacer ; choisi quand même, `sameFile` rend son nom et rien n'est écrit. */
+        keepPath?: string
+      ) => Promise<{ canceled: boolean; filePath?: string; backupName?: string; sameFile?: string }>;
       saveFileDirect?: (
         filePath: string,
-        buffer: Uint8Array
-      ) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+        buffer: Uint8Array,
+        redacted?: boolean
+      ) => Promise<{ ok: boolean; filePath?: string; backupName?: string; code?: string; error?: string }>;
+      /** Le PDF tel quel ; code « viewer-unavailable » : imprimer les pages en images. */
+      printPdf?: (payload: {
+        data: Uint8Array;
+        copies?: number;
+      }) => Promise<{ ok: boolean; canceled?: boolean; error?: string; code?: string }>;
       printPages?: (payload: {
         pageDataUrls: string[];
         title?: string;
@@ -1342,8 +1393,8 @@ declare global {
         copies?: number;
         scaleMode?: 'fit' | 'actual-100';
       }) => Promise<{ ok: boolean; canceled?: boolean; error?: string }>;
-      loadVault: () => Promise<SignatureItem[] | null>;
-      saveVault: (items: SignatureItem[]) => Promise<{ ok: boolean; path?: string }>;
+      loadVault: () => Promise<SignatureItem[] | { unreadable: true; path: string } | null>;
+      saveVault: (items: SignatureItem[]) => Promise<{ ok: boolean; path?: string; code?: string }>;
       loadSettings: () => Promise<Record<string, unknown> | null>;
       saveSettings: (data: Record<string, unknown>) => Promise<{ ok: boolean }>;
       getAutoLaunch?: () => Promise<{ ok: boolean; enabled: boolean }>;

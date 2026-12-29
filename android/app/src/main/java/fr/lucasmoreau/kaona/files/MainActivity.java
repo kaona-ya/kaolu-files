@@ -19,8 +19,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(KaonaDocumentScannerPlugin.class);
         registerPlugin(KaonaFolderAccessPlugin.class);
         registerPlugin(KaonaMediaCompressorPlugin.class);
+        registerPlugin(KaonaFileOutputPlugin.class);
+        // Au démarrage, BridgeActivity passe déjà l'intention de départ à onNewIntent.
         super.onCreate(savedInstanceState);
-        handleIncomingIntent(getIntent());
     }
 
     @Override

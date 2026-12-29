@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { shortcutParts } from '../../utils/shortcutLabel';
 
 const SHOW_DELAY_MS = 450;
 const GAP_PX = 8;
@@ -74,7 +75,7 @@ export function useTooltipLayer(enabled: boolean): void {
       text.textContent = label;
       const shortcut = el.getAttribute('data-k-tip-kbd');
       kbd.replaceChildren(
-        ...(shortcut ? shortcut.split(/\s*\+\s*|\s+/).filter(Boolean) : []).map((part) => {
+        ...(shortcut ? shortcutParts(shortcut) : []).map((part) => {
           const key = document.createElement('span');
           key.className = 'k-key';
           key.textContent = part;

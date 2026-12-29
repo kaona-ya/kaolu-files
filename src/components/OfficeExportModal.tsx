@@ -1,4 +1,7 @@
+import { BRAND_SLUG } from '../config/brand.ts';
 import React, { useEffect, useMemo, useState } from 'react';
+import { visibleElsewhereNotice } from '../i18n/safetyStrings';
+import { safeRedactionReport } from '../utils/redactionReport';
 import { redactionSafeWorkspace } from '../utils/redactionSafeWorkspace';
 import {
   X,
@@ -19,6 +22,9 @@ import type {
   PageAnnotation,
   PageDescriptor,
 } from '../types/pdf';
+import { useI18n } from '../i18n/I18nContext';
+import { refusalText } from '../utils/failureText';
+import { saveFile } from '../utils/fileOutput';
 import {
   type OfficeExportFormat,
   type ReconstructedDocument,
@@ -29,9 +35,9 @@ import {
   exportToMarkdownText,
   exportToEditableHtmlText,
   exportToPlainText,
-  triggerBinaryDownload,
-  triggerTextDownload,
 } from '../utils/documentExportEngine';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 interface OfficeExportModalProps {
   isOpen: boolean;
@@ -56,7 +62,7 @@ const FORMAT_CARDS: Array<{
     title: 'Microsoft Word',
     ext: '.docx',
     badge: 'Word / Pages / Docs',
-    desc: 'OpenXML natif avec styles Titre 1–3, paragraphes fluides et tableaux structurés.',
+    get desc() { return tx`OpenXML natif avec styles Titre 1–3, paragraphes fluides et tableaux structurés.`; },
     accent: 'border-blue-400/50 bg-blue-500/12 text-blue-200',
   },
   {
@@ -64,39 +70,39 @@ const FORMAT_CARDS: Array<{
     title: 'LibreOffice Writer',
     ext: '.odt',
     badge: 'ODF 1.2 Standard',
-    desc: 'Format ouvert OASIS OpenDocument 1.2 natif pour LibreOffice, OpenOffice et Collabora.',
+    get desc() { return tx`Format ouvert OASIS OpenDocument 1.2 natif pour LibreOffice, OpenOffice et Collabora.`; },
     accent: 'border-emerald-400/50 bg-emerald-500/12 text-emerald-200',
   },
   {
     id: 'rtf',
-    title: 'Rich Text Universel',
+    get title() { return tx`Texte enrichi`; },
     ext: '.rtf',
-    badge: 'Universel',
-    desc: 'Compatible WordPad, macOS TextEdit, LibreOffice et tout traitement de texte.',
-    accent: 'border-violet-400/50 bg-violet-500/12 text-violet-200',
+    get badge() { return tx`Universel`; },
+    get desc() { return tx`Compatible WordPad, macOS TextEdit, LibreOffice et tout traitement de texte.`; },
+    accent: 'border-[rgba(var(--k-accent-rgb),0.5)] bg-[rgba(var(--k-accent-rgb),0.08)] text-[var(--k-accent)]',
   },
   {
     id: 'md',
-    title: 'Markdown Structuré',
+    get title() { return tx`Markdown Structuré`; },
     ext: '.md',
     badge: 'GFM / Notion / Obsidian',
-    desc: 'Titres #, listes, tableaux | pipe | et séparateurs — réouvrable dans Kaona Files.',
+    get desc() { return tx`Titres #, listes, tableaux | pipe | et séparateurs — réouvrable dans {appName}.`; },
     accent: 'border-amber-400/50 bg-amber-500/12 text-amber-200',
   },
   {
     id: 'html',
-    title: 'HTML5 Éditable',
+    get title() { return tx`HTML5 Éditable`; },
     ext: '.html',
-    badge: 'Web + Édition Directe',
-    desc: 'Page autonome responsive avec bouton intégré « Éditer le texte » dans le navigateur.',
+    get badge() { return tx`Web + Édition Directe`; },
+    get desc() { return tx`Page autonome responsive avec bouton intégré « Éditer le texte » dans le navigateur.`; },
     accent: 'border-sky-400/50 bg-sky-500/12 text-sky-200',
   },
   {
     id: 'txt',
-    title: 'Texte Brut UTF-8',
+    get title() { return tx`Texte Brut UTF-8`; },
     ext: '.txt',
-    badge: 'Texte pur',
-    desc: 'Paragraphes nettoyés sans césures cassées, listes indentées et colonnes alignées.',
+    get badge() { return tx`Texte pur`; },
+    get desc() { return tx`Paragraphes nettoyés sans césures cassées, listes indentées et colonnes alignées.`; },
     accent: 'border-zinc-400/40 bg-white/8 text-zinc-200',
   },
 ];
@@ -110,6 +116,7 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
   metadata,
   onNotify,
 }) => {
+  const { language } = useI18n();
   const [selectedFormat, setSelectedFormat] = useState<OfficeExportFormat>('docx');
   const [includeUserAnnotations, setIncludeUserAnnotations] = useState(true);
   const [detectTables, setDetectTables] = useState(true);
@@ -135,9 +142,9 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
           : annotationsByPage;
         return reconstructStructuredDocument(
           view.pages,
-          view.compiled ? new Map(view.sourceDocs.map((d) => [d.id, d])) : sourceDocsMap,
+          new Map(view.sourceDocs.map((d) => [d.id, d])),
           viewAnnotationsByPage,
-          metadata,
+          view.metadata ?? metadata,
           {
             includeUserAnnotations,
             detectTables,
@@ -149,10 +156,10 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
       .then((doc) => {
         if (!cancelled) setReconstructed(doc);
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
         setReconstructed(null);
-        onNotify('Export impossible : le document caviardé n’a pas pu être préparé.');
+        onNotify(refusalText(err, language) ?? tx`Export impossible : le document n’a pas pu être préparé.`);
       })
       .finally(() => {
         if (!cancelled) setIsAnalyzing(false);
@@ -165,7 +172,6 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
     isOpen,
     pages,
     sourceDocs,
-    sourceDocsMap,
     annotationsByPage,
     metadata,
     includeUserAnnotations,
@@ -176,49 +182,62 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
 
   if (!isOpen) return null;
 
-  const baseFileName = (metadata.title || 'document-kaona')
+  // Le titre du document reconstruit : celui qui peut sortir.
+  const baseFileName = (reconstructed?.title || `document-${BRAND_SLUG}`)
     .replace(/[<>:"/\\|?*]+/g, '-')
-    .trim() || 'document-kaona';
+    .trim() || `document-${BRAND_SLUG}`;
 
   const handleExportFormat = async (fmt: OfficeExportFormat) => {
     if (!reconstructed) return;
     setIsExporting(true);
     try {
+      const report = await safeRedactionReport({ sourceDocs, pages, annotations: annotationsByPage });
+      const notice = visibleElsewhereNotice(language, report.visibleElsewhere);
+      if (notice) onNotify(notice);
+      const save = async (content: Uint8Array | string, mimeType: string, done: (name: string) => string) => {
+        const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+        const result = await saveFile(bytes, `${baseFileName}.${fmt}`, mimeType);
+        if (result.saved) onNotify(done(result.name.replace(new RegExp(`\\.${fmt}$`, 'i'), '')));
+      };
       if (fmt === 'docx') {
-        const bytes = await exportToDocxBytes(reconstructed, insertPageBreaks);
-        triggerBinaryDownload(
-          bytes,
-          `${baseFileName}.docx`,
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        await save(
+          await exportToDocxBytes(reconstructed, insertPageBreaks),
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          (name) => tx`Export Microsoft Word terminé : ${name}.docx`
         );
-        onNotify(`Export Microsoft Word terminé : ${baseFileName}.docx`);
       } else if (fmt === 'odt') {
-        const bytes = await exportToOdtBytes(reconstructed, insertPageBreaks);
-        triggerBinaryDownload(
-          bytes,
-          `${baseFileName}.odt`,
-          'application/vnd.oasis.opendocument.text'
+        await save(
+          await exportToOdtBytes(reconstructed, insertPageBreaks),
+          'application/vnd.oasis.opendocument.text',
+          (name) => tx`Export LibreOffice Writer terminé : ${name}.odt`
         );
-        onNotify(`Export LibreOffice Writer terminé : ${baseFileName}.odt`);
       } else if (fmt === 'rtf') {
-        const bytes = exportToRtfBytes(reconstructed, insertPageBreaks);
-        triggerBinaryDownload(bytes, `${baseFileName}.rtf`, 'application/rtf');
-        onNotify(`Export Rich Text terminé : ${baseFileName}.rtf`);
+        await save(
+          exportToRtfBytes(reconstructed, insertPageBreaks),
+          'application/rtf',
+          (name) => tx`Export Rich Text terminé : ${name}.rtf`
+        );
       } else if (fmt === 'md') {
-        const md = exportToMarkdownText(reconstructed, insertPageBreaks);
-        triggerTextDownload(md, `${baseFileName}.md`, 'text/markdown;charset=utf-8');
-        onNotify(`Export Markdown terminé : ${baseFileName}.md`);
+        await save(
+          exportToMarkdownText(reconstructed, insertPageBreaks),
+          'text/markdown;charset=utf-8',
+          (name) => tx`Export Markdown terminé : ${name}.md`
+        );
       } else if (fmt === 'html') {
-        const html = exportToEditableHtmlText(reconstructed, insertPageBreaks);
-        triggerTextDownload(html, `${baseFileName}.html`, 'text/html;charset=utf-8');
-        onNotify(`Export HTML5 éditable terminé : ${baseFileName}.html`);
+        await save(
+          exportToEditableHtmlText(reconstructed, insertPageBreaks),
+          'text/html;charset=utf-8',
+          (name) => tx`Export HTML5 éditable terminé : ${name}.html`
+        );
       } else {
-        const txt = exportToPlainText(reconstructed, insertPageBreaks);
-        triggerTextDownload(txt, `${baseFileName}.txt`, 'text/plain;charset=utf-8');
-        onNotify(`Export Texte Brut terminé : ${baseFileName}.txt`);
+        await save(
+          exportToPlainText(reconstructed, insertPageBreaks),
+          'text/plain;charset=utf-8',
+          (name) => tx`Export Texte Brut terminé : ${name}.txt`
+        );
       }
     } catch (err) {
-      onNotify(`Erreur lors de l’export : ${err instanceof Error ? err.message : String(err)}`);
+      onNotify(tx`Erreur lors de l’export : ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsExporting(false);
     }
@@ -233,13 +252,13 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
     navigator.clipboard.writeText(text).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
-    onNotify('Contenu reconstruit copié dans le presse-papiers !');
+    onNotify(tx`Contenu reconstruit copié dans le presse-papiers`);
   };
 
   const activeCard = FORMAT_CARDS.find((c) => c.id === selectedFormat) || FORMAT_CARDS[0];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
+    <DialogOverlay onDismiss={onClose} unsaved={isExporting} className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
       <div className="k-glass-modal relative w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl border border-white/15 shadow-2xl overflow-hidden text-white">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-white/[0.02]">
@@ -249,17 +268,17 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold tracking-tight flex items-center gap-2">
-                Reconstruction & Export Bureautique
+                {tx`Export vers Word, LibreOffice et texte`}
                 <span className="rounded-full bg-[var(--k-accent)]/20 border border-[var(--k-accent)]/40 px-2 py-0.5 text-[10px] font-semibold text-[var(--k-accent)]">
                   Word • LibreOffice • RTF • MD • HTML • TXT
                 </span>
               </h2>
               <p className="text-xs text-white/60">
-                Reconstitue les vrais paragraphes fluides, titres hiérarchiques, listes et tableaux multi-colonnes sans boîtes figées.
+                {tx`Reconstitue les vrais paragraphes fluides, titres hiérarchiques, listes et tableaux multi-colonnes sans boîtes figées.`}
               </p>
             </div>
           </div>
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
             onClick={onClose}
             className="rounded-xl p-2 text-white/60 hover:text-white hover:bg-white/10 transition"
@@ -273,7 +292,7 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
           {/* Left column: Format chooser + Reconstruction options */}
           <div className="lg:col-span-6 flex flex-col gap-4">
             <div className="text-xs font-semibold uppercase tracking-wider text-white/55">
-              1. Choisir le format cible
+              {tx`1. Choisir le format cible`}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -309,11 +328,11 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
             <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3.5 space-y-2.5">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-white/55 flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                2. Intelligence de reconstruction géométrique
+                {tx`2. Intelligence de reconstruction géométrique`}
               </div>
 
               <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
-                <span className="text-white/85">Fusionner les lignes coupées en vrais paragraphes fluides</span>
+                <span className="text-white/85">{tx`Fusionner les lignes coupées en vrais paragraphes fluides`}</span>
                 <input
                   type="checkbox"
                   checked={mergeWrappedLines}
@@ -323,7 +342,7 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
               </label>
 
               <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
-                <span className="text-white/85">Détecter et reconstruire les tableaux multi-colonnes</span>
+                <span className="text-white/85">{tx`Détecter et reconstruire les tableaux multi-colonnes`}</span>
                 <input
                   type="checkbox"
                   checked={detectTables}
@@ -333,7 +352,7 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
               </label>
 
               <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
-                <span className="text-white/85">Inclure vos modifications & textes ajoutés sur le PDF</span>
+                <span className="text-white/85">{tx`Inclure vos modifications & textes ajoutés sur le PDF`}</span>
                 <input
                   type="checkbox"
                   checked={includeUserAnnotations}
@@ -343,7 +362,7 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
               </label>
 
               <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
-                <span className="text-white/85">Insérer des sauts de page entre les pages du PDF</span>
+                <span className="text-white/85">{tx`Insérer des sauts de page entre les pages du PDF`}</span>
                 <input
                   type="checkbox"
                   checked={insertPageBreaks}
@@ -358,7 +377,7 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
           <div className="lg:col-span-6 flex flex-col gap-3 min-h-[340px]">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-white/55">
-                Aperçu de la structure reconstruite
+                {tx`Aperçu de la structure reconstruite`}
               </span>
               <button
                 type="button"
@@ -369,12 +388,12 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
                 {copied ? (
                   <>
                     <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    Copié !
+                    {tx`Copié`}
                   </>
                 ) : (
                   <>
                     <Copy className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                    Copier le texte
+                    {tx`Copier le texte`}
                   </>
                 )}
               </button>
@@ -386,28 +405,28 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
                 <div className="rounded-lg bg-white/[0.04] border border-white/10 px-2.5 py-2">
                   <div className="flex items-center gap-1 text-[10px] text-white/55">
                     <Heading1 className="h-3 w-3 text-blue-300" />
-                    Titres
+                    {tx`Titres`}
                   </div>
                   <div className="text-sm font-bold">{reconstructed.stats.headingCount}</div>
                 </div>
                 <div className="rounded-lg bg-white/[0.04] border border-white/10 px-2.5 py-2">
                   <div className="flex items-center gap-1 text-[10px] text-white/55">
                     <AlignLeft className="h-3 w-3 text-emerald-300" />
-                    Paragraphes
+                    {tx`Paragraphes`}
                   </div>
                   <div className="text-sm font-bold">{reconstructed.stats.paragraphCount}</div>
                 </div>
                 <div className="rounded-lg bg-white/[0.04] border border-white/10 px-2.5 py-2">
                   <div className="flex items-center gap-1 text-[10px] text-white/55">
                     <List className="h-3 w-3 text-amber-300" />
-                    Listes
+                    {tx`Listes`}
                   </div>
                   <div className="text-sm font-bold">{reconstructed.stats.listCount}</div>
                 </div>
                 <div className="rounded-lg bg-white/[0.04] border border-white/10 px-2.5 py-2">
                   <div className="flex items-center gap-1 text-[10px] text-white/55">
-                    <Table2 className="h-3 w-3 text-violet-300" />
-                    Tableaux
+                    <Table2 className="h-3 w-3 text-[var(--k-accent)]" />
+                    {tx`Tableaux`}
                   </div>
                   <div className="text-sm font-bold">{reconstructed.stats.tableCount}</div>
                 </div>
@@ -419,17 +438,17 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
               {isAnalyzing ? (
                 <div className="h-44 flex flex-col items-center justify-center gap-2 text-white/60">
                   <RefreshCw className="h-5 w-5 animate-spin text-[var(--k-accent)]" />
-                  <span>Analyse géométrique des paragraphes et tableaux…</span>
+                  <span>{tx`Analyse géométrique des paragraphes et tableaux…`}</span>
                 </div>
               ) : !reconstructed ||
                 reconstructed.pages.every((p) => p.blocks.length === 0) ? (
                 <div className="h-44 flex flex-col items-center justify-center text-center px-4 text-white/55">
                   <p className="font-semibold text-white/80 mb-1">
-                    Aucun texte vectoriel détecté sur ces pages
+                    {tx`Aucun texte vectoriel détecté sur ces pages`}
                   </p>
                   <p className="text-[11px]">
-                    S’il s’agit d’un document scanné, lancez d’abord l’outil{' '}
-                    <strong>OCR Multilingue Local</strong> pour extraire le texte avant l’export Word / LibreOffice.
+                    {tx`S’il s’agit d’un document scanné, lancez d’abord l’outil`}{' '}
+                    <strong>{tx`OCR local`}</strong>{' '}{tx`pour extraire le texte avant l’export Word / LibreOffice.`}
                   </p>
                 </div>
               ) : (
@@ -513,12 +532,12 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
           <div className="text-xs text-white/60">
             {reconstructed ? (
               <>
-                <strong>{reconstructed.stats.wordCount}</strong> mots sur{' '}
-                <strong>{reconstructed.stats.pageCount}</strong> page(s) • Prêt pour{' '}
+                <strong>{reconstructed.stats.wordCount}</strong>{' '}{tx`mots sur`}{' '}
+                <strong>{reconstructed.stats.pageCount}</strong>{' '}{tx`page(s) • Prêt pour`}{' '}
                 <strong className="text-white">{activeCard.title}</strong> ({activeCard.ext})
               </>
             ) : (
-              'Préparation du document…'
+              tx`Préparation du document…`
             )}
           </div>
 
@@ -528,7 +547,7 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
               onClick={onClose}
               className="k-btn px-4 py-2 text-xs"
             >
-              Fermer
+              {tx`Fermer`}
             </button>
             <button
               type="button"
@@ -538,12 +557,12 @@ export const OfficeExportModal: React.FC<OfficeExportModalProps> = ({
             >
               <Download className="h-4 w-4" />
               {isExporting
-                ? 'Génération…'
-                : `Exporter en ${activeCard.title} (${activeCard.ext})`}
+                ? tx`Génération…`
+                : tx`Exporter en ${activeCard.title} (${activeCard.ext})`}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

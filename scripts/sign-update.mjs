@@ -1,4 +1,4 @@
-// Signs Kaona Files installers for the in-app updater (Ed25519).
+// Signs Kaolu Files installers for the in-app updater (Ed25519).
 //
 //   node scripts/sign-update.mjs                 every installer of the current version in release/
 //   node scripts/sign-update.mjs <file> [...]    these files
@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { APP_NAME } from './brand.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CONTEXT = 'kaona-files-update:v2';
@@ -42,7 +43,7 @@ function sha256File(file) {
   });
 }
 
-// Version in the file name when there is one ("Kaona Files_2.4.5_x64-setup.exe"), else package.json.
+// Version in the file name when there is one ("Kaolu Files_2.4.5_x64-setup.exe"), else package.json.
 function versionOf(file) {
   const m = /[_-]v?(\d+\.\d+\.\d+)(?=[_.-])/.exec(path.basename(file));
   return m ? m[1] : version;
@@ -57,7 +58,7 @@ function defaultInstallers() {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const p = path.join(dir, e.name);
       if (e.isDirectory() && depth < 1 && !/unpacked|stage/i.test(e.name)) walk(p, depth + 1);
-      else if (e.isFile() && INSTALLER_EXT.test(e.name) && e.name.includes(version) && /Kaona[ -]Files/i.test(e.name) && !/Extension/i.test(e.name)) out.push(p);
+      else if (e.isFile() && INSTALLER_EXT.test(e.name) && e.name.includes(version) && e.name.replace(/-/g, ' ').toLowerCase().includes(APP_NAME.toLowerCase()) && !/Extension/i.test(e.name)) out.push(p);
     }
   };
   walk(path.join(root, 'release'), 0);
@@ -66,7 +67,7 @@ function defaultInstallers() {
 
 const targets = files.length ? files.map((f) => path.resolve(f)) : defaultInstallers();
 if (!targets.length) {
-  console.error(`[sign-update] Aucun installeur Kaona Files ${version} dans release/.`);
+  console.error(`[sign-update] Aucun installeur ${APP_NAME} ${version} dans release/.`);
   process.exit(optional ? 0 : 1);
 }
 

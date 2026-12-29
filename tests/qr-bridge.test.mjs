@@ -216,6 +216,20 @@ test('qr bridge: declared oversize body, concurrent uploads and request rate are
   }
 });
 
+test('qr bridge: requests without the token are answered 404 and take no place in the budgets', async () => {
+  const b = await startBridge({ maxTrackedClients: 2, maxRequestsPerMinute: 3 });
+  try {
+    for (const path of ['/', '/favicon.ico', `/s/${'0'.repeat(32)}`, `${b.base}0`, '/s/', `${b.base}0/event`]) {
+      assert.equal((await b.req('GET', path)).status, 404, path);
+    }
+    assert.equal(b.session.rate.size, 0);
+    assert.equal((await b.req('GET', b.base)).status, 200, 'the phone gets its page');
+    assert.equal(b.session.rate.size, 1);
+  } finally {
+    await b.close();
+  }
+});
+
 test('qr bridge: the replay set and the event count are bounded', () => {
   const s = new QrBridgeSession({ nacl, limits: { maxEvents: 3 } });
   for (let i = 0; i < 3; i += 1) assert.ok(s.acceptSealed('192.168.5.1', seal(s.key, { kind: 'connected' })));

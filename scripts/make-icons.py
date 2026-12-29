@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Generates all Kaona Files icons (.png, .ico, .icns, iOS AppIcon, Android mipmaps, web badges)
-from the canonical normalized 512x512 Kaona Suite Orb master (`build/kaona-orb-master-512.png`),
+"""Generates all Kaolu Files icons (.png, .ico, .icns, iOS AppIcon, Android mipmaps, web badges)
+from the canonical normalized 512x512 Kaolu Suite Orb master (`build/kaona-orb-master-512.png`),
 conforming to `kaona-orb-icon-spec.md`:
   - Master canvas: 512x512 full-bleed RGBA (alpha = 255)
   - Optical center: (255.5, 255.5)
@@ -44,7 +44,7 @@ def make_circle_mask(size: int) -> Image.Image:
 
 def make_soft_ui_orb(size: int = 128) -> Image.Image:
     """Generates a soft transparent header orb (`public/orb-soft.png`) using the
-    exact canonical radial curve and Kaona Files signature gold `(153, 146, 64)`.
+    exact canonical radial curve and Kaolu Files signature gold `(153, 146, 64)`.
     """
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     px = img.load()
@@ -191,7 +191,7 @@ def main() -> None:
         ext_img.paste(sq_ext, (0, 0), make_squircle_mask(ext_sz))
         ext_img.save(ext_icons_dir / f"icon-{ext_sz}.png")
 
-    print("Generated all canonical Kaona Files icons (.png, .ico, .icns, iOS, Android, Chrome Extension, web).")
+    print("Generated all canonical Kaolu Files icons (.png, .ico, .icns, iOS, Android, Chrome Extension, web).")
 
 
 if __name__ == "__main__":

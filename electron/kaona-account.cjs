@@ -1,4 +1,4 @@
-// Kaona ID in Kaona Files: the app's own session, opened by
+// Kaolu Account in Kaolu Files: the app's own session, opened by
 // "Sign in with your browser" (electron/kaona-browser-signin.cjs).
 //
 // - The session token stays in this process. The window only ever gets the account's e-mail,
@@ -6,7 +6,7 @@
 // - On disk, the token is written only sealed by the system keystore (safeStorage: DPAPI,
 //   Keychain, libsecret). Without a real keystore (or Linux "basic_text"), the session is kept
 //   in memory only and asked again at the next launch: never a clear-text token on disk.
-// - Kaona Files never reads the session file or the database of another Kaona app.
+// - Kaolu Files never reads the session file or the database of another Kaolu app.
 // - Sign-out closes the session on the server (/v1/auth/logout), then deletes it here, and says
 //   when the server could not be reached.
 // - At launch a stored session is read from disk only; /v1/auth/me is asked once the app has
@@ -16,6 +16,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { accountName: ACCOUNT_NAME } = require("./brand.json");
 const { createBrowserSignIn } = require("./kaona-browser-signin.cjs");
 
 const SESSION_FILE = "kaona-files-session.json";
@@ -138,7 +139,7 @@ function createKaonaAccount({
 
   async function request(method, route, body, tokenOverride) {
     if (!base) {
-      const err = new Error("Kaona ID unavailable (HTTPS API required)");
+      const err = new Error(`${ACCOUNT_NAME} unavailable (HTTPS API required)`);
       err.status = 0;
       throw err;
     }

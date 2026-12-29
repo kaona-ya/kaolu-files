@@ -43,6 +43,10 @@ import { cleanupString } from '../i18n/cleanupStrings';
 import { viewerString } from '../i18n/viewerStrings';
 import type { TranslationKey } from '../i18n/translations';
 import { flipWith, getKaonaMotion, playKaonaSound } from '../utils/kaonaKit';
+import { mobileString } from '../i18n/mobileStrings';
+import { nativeTabBar } from '../utils/nativeTabBar';
+import { allSelected, pruneSelected, toggleAll, toggleSelected } from '../utils/librarySelection';
+import { tx } from '../i18n/phrases';
 
 interface WelcomeHubProps {
   recentDocs: RecentDocumentEntry[];
@@ -77,6 +81,12 @@ interface WelcomeHubProps {
   sourcesSlot?: React.ReactNode;
   /** The phone shows its tools in the Tools tab of the tab bar, so the home leaves them out. */
   hideQuickTools?: boolean;
+  /**
+   * Phone: multiple selection of library entries. null when not selecting; a set (possibly empty)
+   * while selecting. A long press on an entry starts it.
+   */
+  selectedIds?: Set<string> | null;
+  onSelectionChange?: React.Dispatch<React.SetStateAction<Set<string> | null>>;
   resumableSession?: {
     tabCount: number;
     savedAt: number;
@@ -126,6 +136,8 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
   onScanDocument,
   sourcesSlot,
   hideQuickTools = false,
+  selectedIds = null,
+  onSelectionChange,
   resumableSession,
   onResumeSession,
   onDismissSession,
@@ -153,6 +165,10 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
   const [globalQuery, setGlobalQuery] = useState<string>('');
   const [globalHits, setGlobalHits] = useState<LibraryGlobalSearchHit[]>([]);
   const [isSearchingLibrary, setIsSearchingLibrary] = useState<boolean>(false);
+  const selecting = Boolean(onSelectionChange) && selectedIds !== null;
+  // Long press: timer, start point, and the click that follows it (swallowed)
+  const pressRef = useRef<{ timer: number; x: number; y: number; id: string } | null>(null);
+  const swallowClickRef = useRef(false);
 
   const handleCycleSort = (nextSort: 'recent' | 'title' | 'pages') => {
     playKaonaSound('click');
@@ -306,6 +322,69 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
     });
     return list;
   }, [libraryEntries, pendingRemovals, activeCollection, librarySortBy, librarySortAsc]);
+
+  const visibleIds = React.useMemo(() => filteredLibrary.map((e) => e.id), [filteredLibrary]);
+
+  // An entry removed elsewhere leaves the selection
+  useEffect(() => {
+    if (!selecting || !selectedIds || !onSelectionChange) return;
+    const pruned = pruneSelected(selectedIds, libraryEntries.map((e) => e.id));
+    if (pruned !== selectedIds) onSelectionChange(pruned);
+  }, [libraryEntries, selecting, selectedIds, onSelectionChange]);
+
+  // Another collection: the selection ends
+  const selectionChangeRef = useRef(onSelectionChange);
+  selectionChangeRef.current = onSelectionChange;
+  useEffect(() => {
+    selectionChangeRef.current?.(null);
+  }, [activeCollection]);
+
+  const cancelPress = () => {
+    if (pressRef.current) window.clearTimeout(pressRef.current.timer);
+    pressRef.current = null;
+  };
+
+  /** Handlers of one library card: long press starts the selection, a tap then toggles the entry. */
+  const selectionHandlers = (entryId: string) => {
+    if (!onSelectionChange) return {};
+    return {
+      onPointerDown: (e: React.PointerEvent) => {
+        if (selecting || (e.pointerType === 'mouse' && e.button !== 0)) return;
+        cancelPress();
+        const timer = window.setTimeout(() => {
+          pressRef.current = null;
+          swallowClickRef.current = true;
+          window.setTimeout(() => (swallowClickRef.current = false), 700);
+          nativeTabBar.haptic('medium');
+          playKaonaSound('click');
+          onSelectionChange(new Set([entryId]));
+        }, 430);
+        pressRef.current = { timer, x: e.clientX, y: e.clientY, id: entryId };
+      },
+      onPointerMove: (e: React.PointerEvent) => {
+        const p = pressRef.current;
+        if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 9) cancelPress();
+      },
+      onPointerUp: cancelPress,
+      onPointerCancel: cancelPress,
+      onPointerLeave: cancelPress,
+      onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+      onClickCapture: (e: React.MouseEvent) => {
+        if (swallowClickRef.current) {
+          swallowClickRef.current = false;
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        if (selecting) {
+          e.preventDefault();
+          e.stopPropagation();
+          nativeTabBar.haptic('selection');
+          onSelectionChange((prev) => (prev ? toggleSelected(prev, entryId) : prev));
+        }
+      },
+    };
+  };
 
   // Each collection shows how many documents it holds; the number
   // moves one notch when a document joins or leaves it (counter sets the final text at once).
@@ -499,11 +578,37 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
           : 'w-full max-w-5xl mx-auto py-2 sm:py-5 px-3.5 sm:px-6 select-none space-y-3.5 sm:space-y-4'
       }
     >
+      {/* Phone selection: a glass bar over the top of the screen, as in Photos */}
+      {selecting && selectedIds && onSelectionChange && (
+        <div className="k-selbar" role="toolbar">
+          <button type="button" className="k-selbar__btn" onClick={() => onSelectionChange(null)}>
+            {mobileString(language, 'selCancel')}
+          </button>
+          <span className="k-selbar__count" aria-live="polite">
+            <span className="tabular-nums">{selectedIds.size}</span>
+            <span className="k-selbar__total tabular-nums"> / {visibleIds.length}</span>
+          </span>
+          <button
+            type="button"
+            className="k-selbar__btn k-selbar__btn--strong"
+            onClick={() => {
+              nativeTabBar.haptic('selection');
+              onSelectionChange(toggleAll(selectedIds, visibleIds));
+            }}
+          >
+            {mobileString(language, allSelected(selectedIds, visibleIds) ? 'selNone' : 'selAll')}
+          </button>
+        </div>
+      )}
+
       {/* Compact Intro Header (no duplicate app name badge or duplicate header pills) */}
       <div className={desktopShell ? 'pt-5' : undefined}>
-        <h1 className="text-lg sm:text-2xl font-bold tracking-tight text-white">
-          {t('welcome.title')}
-        </h1>
+        {/* Phone: the app name heads the page instead (Flow layout) */}
+        {!hideQuickTools && (
+          <h1 className="text-lg sm:text-2xl font-bold tracking-tight text-white">
+            {t('welcome.title')}
+          </h1>
+        )}
         <p className="text-xs text-[var(--k-muted)] mt-0.5 line-clamp-2 sm:line-clamp-none max-w-2xl">
           <span className="hidden sm:inline">{t('welcome.subtitle')}</span>
           <span className="sm:hidden">{t('welcome.subtitleMobile')}</span>
@@ -552,7 +657,7 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
               <button
                 type="button"
                 onClick={onDismissSession}
-                title="Ignorer la session sauvegardée"
+                title={tx`Ignorer la session sauvegardée`}
                 className="inline-flex items-center justify-center rounded-lg p-1.5 max-sm:h-11 max-sm:w-11 text-[var(--k-muted)] hover:bg-white/10 hover:text-white transition"
               >
                 <X className="h-3.5 w-3.5" />
@@ -610,36 +715,37 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
           </button>
         )}
 
-        <div className="grid grid-cols-3 sm:flex items-center gap-1.5">
+        {/* Icon and label on one line; the row wraps rather than squeezing a label (long languages) */}
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={onCreateBlankPdf}
-            className="k-btn py-2 sm:py-1.5 px-2 sm:px-2.5 text-[11.5px] justify-center max-sm:flex-col max-sm:gap-1"
+            className="k-btn py-2 sm:py-1.5 px-3 sm:px-2.5 text-[12.5px] sm:text-[11.5px] justify-center gap-1.5 max-sm:flex-[1_1_auto]"
             title={t('welcome.newBlankDesc')}
           >
             <FilePlus2 className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-            <span className="sm:truncate max-sm:text-center max-sm:leading-tight">{t('welcome.blankShort')}</span>
+            <span className="sm:truncate">{t('welcome.blankShort')}</span>
           </button>
 
           <button
             type="button"
             onClick={onMergeFiles}
-            className="k-btn py-2 sm:py-1.5 px-2 sm:px-2.5 text-[11.5px] justify-center max-sm:flex-col max-sm:gap-1"
+            className="k-btn py-2 sm:py-1.5 px-3 sm:px-2.5 text-[12.5px] sm:text-[11.5px] justify-center gap-1.5 max-sm:flex-[1_1_auto]"
             title={t('welcome.mergeDesc')}
           >
             <Files className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-            <span className="sm:truncate max-sm:text-center max-sm:leading-tight">{t('welcome.mergeShort')}</span>
+            <span className="sm:truncate">{t('welcome.mergeShort')}</span>
           </button>
 
           <button
             type="button"
             // On a phone that can scan natively, "Scan A4" opens the native scanner instead
             onClick={onScanDocument || onOpenSmartphoneScan}
-            className="k-btn py-2 sm:py-1.5 px-2 sm:px-2.5 text-[11.5px] justify-center max-sm:flex-col max-sm:gap-1"
+            className="k-btn py-2 sm:py-1.5 px-3 sm:px-2.5 text-[12.5px] sm:text-[11.5px] justify-center gap-1.5 max-sm:flex-[1_1_auto]"
             title={t('welcome.scanA4Desc')}
           >
             <ScanLine className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-            <span className="sm:truncate max-sm:text-center max-sm:leading-tight">Scan A4</span>
+            <span className="sm:truncate">Scan A4</span>
           </button>
         </div>
       </div>
@@ -661,19 +767,21 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
 
             {/* Global Full-Text Search Bar across ALL Indexed Books & PDFs */}
             <div className="relative w-full sm:w-72">
-              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="h-3.5 w-3.5 text-[var(--k-dim)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="text"
+                type="search"
+                enterKeyHint="search"
                 value={globalQuery}
                 onChange={(e) => setGlobalQuery(e.target.value)}
                 placeholder={t('lib.search')}
-                className="w-full rounded-lg border border-white/12 bg-black/45 pl-8 pr-7 py-1 text-xs text-white placeholder:text-slate-500 focus:border-[var(--k-accent)] focus:outline-none"
+                className="k-input-fit k-libsearch w-full rounded-xl border border-white/10 bg-white/[0.05] pl-8 pr-8 h-9 text-[14px] text-white placeholder:text-[var(--k-dim)] focus:border-white/25 focus:outline-none"
               />
               {globalQuery && (
                 <button
                   type="button"
                   onClick={() => setGlobalQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                  aria-label={mobileString(language, 'clearSearch')}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded-full flex items-center justify-center text-[var(--k-dim)] hover:text-white"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -684,11 +792,11 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
           {globalQuery.trim().length >= 2 ? (
             <div ref={searchHitsRef} className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
               {isSearchingLibrary && globalHits.length === 0 ? (
-                <div className="py-4 text-center text-xs text-slate-400" data-kaona-nohl>
+                <div className="py-4 text-center text-xs text-[var(--k-dim)]" data-kaona-nohl>
                   {t('lib.searching')}
                 </div>
               ) : globalHits.length === 0 ? (
-                <div className="py-4 text-center text-xs text-slate-400" data-kaona-nohl>
+                <div className="py-4 text-center text-xs text-[var(--k-dim)]" data-kaona-nohl>
                   {t('lib.noResults', { query: globalQuery })}
                 </div>
               ) : (
@@ -705,33 +813,32 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
                         onReopenLibraryEntry(matchedEntry, hit.pageIndex);
                       }}
                       data-kaona-survol="hover"
-                      className="w-full rounded-xl border border-white/10 bg-black/40 hover:border-[var(--k-accent)]/50 hover:bg-white/[0.05] p-2.5 flex items-center gap-2.5 text-start transition cursor-pointer"
+                      className="k-libhit w-full rounded-xl border border-white/[0.07] bg-white/[0.03] hover:bg-white/[0.06] active:bg-white/[0.08] px-2.5 py-2 flex items-center gap-2.5 text-start transition cursor-pointer"
                     >
                       {hit.coverDataUrl ? (
                         <img
                           src={hit.coverDataUrl}
-                          alt={hit.title}
-                          className="h-10 w-8 rounded object-cover border border-white/15 shrink-0 bg-white"
+                          alt=""
+                          className="h-10 w-[30px] rounded-[5px] object-cover shrink-0 bg-white/[0.06]"
                         />
                       ) : (
-                        <div className="h-10 w-8 rounded bg-white/8 border border-white/15 flex items-center justify-center text-[9px] font-mono font-bold text-[var(--k-accent)] shrink-0">
-                          {(hit.ext || 'PDF').toUpperCase()}
+                        <div className="h-10 w-[30px] rounded-[5px] bg-white/[0.05] flex items-center justify-center shrink-0">
+                          <span className="k-fmt k-fmt--sm">{hit.ext || 'pdf'}</span>
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold text-white truncate">
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-[13px] leading-[17px] font-medium text-white truncate">
                             {hit.title}
                           </span>
-                          <span data-kaona-nohl className="rounded-full bg-[var(--k-accent)]/20 text-[var(--k-accent)] px-1.5 py-0 text-[9.5px] font-mono font-semibold shrink-0">
-                            p.{hit.pageIndex + 1}
+                          <span data-kaona-nohl className="text-[11px] leading-[17px] text-[var(--k-dim)] tabular-nums shrink-0">
+                            p. {hit.pageIndex + 1}
                           </span>
                         </div>
-                        <p className="text-[10.5px] text-slate-400 line-clamp-1 mt-0.5">
+                        <p className="text-[12px] leading-[16px] text-[var(--k-muted)] line-clamp-2 mt-0.5 break-words">
                           {hit.snippet}
                         </p>
                       </div>
-                      <ArrowUpRight className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
                     </button>
                   );
                 })
@@ -846,10 +953,7 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
                       : 'flex flex-col gap-1.5'
                   }
                 >
-                  {filteredLibrary.slice(0, 12).map((entry) => {
-                    const isEbook = ['epub', 'fb2', 'cbz'].includes(
-                      (entry.ext || '').toLowerCase()
-                    );
+                  {(selecting ? filteredLibrary : filteredLibrary.slice(0, 12)).map((entry) => {
                     const hasProgress = entry.lastPageIndex > 0 && entry.pageCount > 1;
                     const progressPercent =
                       entry.pageCount > 1
@@ -858,21 +962,34 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
                             Math.round(((entry.lastPageIndex + 1) / entry.pageCount) * 100)
                           )
                         : 100;
+                    const isChosen = selecting && Boolean(selectedIds?.has(entry.id));
                     return (
                       <div
                         key={entry.id}
                         data-entry-id={entry.id}
-                        className="group relative rounded-xl border border-white/10 bg-black/35 hover:border-[var(--k-accent)]/55 transition overflow-hidden flex flex-col"
+                        {...selectionHandlers(entry.id)}
+                        aria-selected={selecting ? isChosen : undefined}
+                        className={`group relative rounded-xl border border-white/10 bg-black/35 hover:border-[var(--k-accent)]/55 transition overflow-hidden flex flex-col${
+                          onSelectionChange ? ' k-lib-card' : ''
+                        }${isChosen ? ' is-chosen' : ''}`}
                       >
+                        {selecting && (
+                          <span className="k-lib-check" aria-hidden="true">
+                            <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
+                              <path d="M3.5 8.4l2.9 2.9 6.1-6.6" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={() => onReopenLibraryEntry(entry, entry.lastPageIndex)}
-                          className="relative aspect-[3/4] w-full bg-gradient-to-br from-slate-800 to-slate-950 overflow-hidden flex items-center justify-center text-start cursor-pointer"
+                          className="relative aspect-[3/4] w-full bg-white/[0.04] overflow-hidden flex items-center justify-center text-start cursor-pointer"
                         >
                           {entry.coverDataUrl ? (
                             <img
                               src={entry.coverDataUrl}
                               alt={entry.title}
+                              draggable={false}
                               className="h-full w-full object-cover group-hover:scale-[1.03] transition duration-300"
                             />
                           ) : (
@@ -884,27 +1001,20 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
                             </div>
                           )}
 
-                          <span
-                            className={`absolute top-1.5 left-1.5 rounded px-1 py-0.2 text-[8.5px] font-mono font-bold uppercase shadow ${
-                              isEbook
-                                ? 'bg-indigo-500/90 text-white'
-                                : 'bg-black/75 text-[var(--k-accent)] border border-white/15'
-                            }`}
-                          >
-                            {entry.ext || 'PDF'}
-                          </span>
+                          {/* Format tag: small frosted label, the same for every format */}
+                          <span className="k-fmt absolute top-1.5 left-1.5">{entry.ext || 'pdf'}</span>
 
                           {hasProgress && (
                             <span className="absolute bottom-1.5 left-1.5 right-1.5 rounded-md bg-black/80 backdrop-blur-md border border-white/15 px-1.5 py-0.5 text-[9px] font-semibold text-white flex items-center justify-between">
                               <Play className="h-2.5 w-2.5 text-[var(--k-accent)] fill-current shrink-0" />
-                              <span className="font-mono text-slate-200 truncate">
+                              <span className="font-mono text-white/85 truncate">
                                 p.{entry.lastPageIndex + 1}/{entry.pageCount}
                               </span>
                             </span>
                           )}
                         </button>
 
-                        <div className="absolute top-1 right-1 flex items-center gap-0.5 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition">
+                        <div className={`absolute top-1 right-1 flex items-center gap-0.5 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition${selecting ? ' hidden' : ''}`}>
                           {onToggleLibraryFavorite && (
                             <button
                               type="button"
@@ -957,10 +1067,10 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
                           onClick={() => onReopenLibraryEntry(entry, entry.lastPageIndex)}
                           className="p-2 text-start cursor-pointer"
                         >
-                          <div className="text-[11px] font-semibold text-white truncate">
+                          <div className="text-[11px] leading-[14px] font-semibold text-white line-clamp-2 break-words">
                             {entry.title || entry.name}
                           </div>
-                          <div className="text-[9.5px] text-slate-400 flex items-center justify-between mt-0.5">
+                          <div className="text-[9.5px] text-[var(--k-dim)] tabular-nums flex items-center justify-between mt-0.5">
                             <span>{entry.pageCount} p.</span>
                             <span>{progressPercent}%</span>
                           </div>

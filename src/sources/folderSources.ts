@@ -5,10 +5,10 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
  *
  * `FileSource` is the shape every source implements; today the only implementation is the native
  * folder access plugin, with the same contract on both phones:
- *  - iOS: the app's own folder, plus folders picked in the system picker (iCloud Drive, Nextcloud
- *    or any File Provider, an SMB server connected in Files such as the Hetzner Storage Box);
+ *  - iOS: the app's own folder, plus folders picked in the system picker (cloud storage
+ *    or any File Provider, a network server connected in Files);
  *  - Android: the app's own folder, plus folder trees granted through the system folder picker
- *    (phone storage, SD card, Nextcloud, Google Drive or any DocumentsProvider).
+ *    (phone storage, SD card, cloud storage or any DocumentsProvider).
  * A WebDAV source can implement the same interface later.
  */
 

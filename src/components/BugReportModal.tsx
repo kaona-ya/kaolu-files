@@ -1,7 +1,9 @@
+import { APP_NAME } from '../config/brand.ts';
 import React, { useState } from 'react';
 import { Bug, CheckCircle2, AlertCircle, Send, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { SERVICES } from '../config/services';
+import { DialogOverlay } from './DialogOverlay';
 
 export type BugReportCategory = 'bug' | 'crash' | 'ui' | 'performance' | 'other';
 
@@ -101,7 +103,7 @@ export const BugReportModal: React.FC<BugReportModalProps> = ({
   };
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} unsaved={isSending} data-kept={sentSuccess || undefined}
       className="fixed inset-0 z-[130] flex items-center justify-center bg-black/90 sm:bg-black/75 backdrop-blur-md px-3 sm:px-4 animate-fade-in"
       style={{
         paddingTop: 'max(16px, calc(var(--k-safe-top, 0px) + 10px))',
@@ -141,7 +143,7 @@ export const BugReportModal: React.FC<BugReportModalProps> = ({
               </p>
             </div>
           </div>
-          <button
+          <button data-dialog-close
             type="button"
             onClick={onClose}
             className="k-btn k-btn--icon-ghost w-8 h-8 rounded-lg flex items-center justify-center"
@@ -262,7 +264,7 @@ export const BugReportModal: React.FC<BugReportModalProps> = ({
                 style={{ borderColor: 'var(--k-border)' }}
               >
                 <span className="text-[10px]" style={{ color: 'var(--k-fg-subtle)' }}>
-                  Kaona Files v{appVersion} · {language.toUpperCase()}
+                  {APP_NAME} v{appVersion} · {language.toUpperCase()}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -286,6 +288,6 @@ export const BugReportModal: React.FC<BugReportModalProps> = ({
           )}
         </form>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

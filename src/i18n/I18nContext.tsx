@@ -7,6 +7,7 @@ import {
   TranslationKey,
   translateKey,
 } from './translations';
+import { setPhraseLanguage } from './phrases';
 import { configureKaonaToasts } from '../utils/kaonaKit';
 
 const LANG_STORAGE_KEY = 'kaona:locale';
@@ -77,6 +78,9 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     () => resolveLanguageSelection(languagePreference, hints),
     [languagePreference, hints]
   );
+
+  // Avant le rendu des composants : tx`…` lit cette langue pendant leur affichage.
+  setPhraseLanguage(resolved.effectiveLanguage);
 
   const meta = useMemo(() => getLanguageMeta(resolved.effectiveLanguage), [resolved.effectiveLanguage]);
 

@@ -13,13 +13,14 @@
  */
 import forge from 'node-forge';
 import type { DigitalSignatureEntry, SignatureCheckStatus } from '../types/pdf';
+import { tx } from '../i18n/phrases.ts';
 
 export const SIGNATURE_STATUS_LABELS: Record<SignatureCheckStatus, string> = {
-  'integrity-ok': 'Intégrité vérifiée — émetteur non vérifié (aucun magasin de confiance)',
-  'revision-ok': 'Version signée intacte — le document a été complété après cette signature',
-  modified: 'Document modifié après signature',
-  unreadable: 'Signature illisible ou format non pris en charge',
-  'seal-unverified': 'Sceau Kaona détecté, non vérifié',
+  get 'integrity-ok'() { return tx`Intégrité vérifiée — émetteur non vérifié (aucun magasin de confiance)`; },
+  get 'revision-ok'() { return tx`Version signée intacte — le document a été complété après cette signature`; },
+  get modified() { return tx`Document modifié après signature`; },
+  get unreadable() { return tx`Signature illisible ou format non pris en charge`; },
+  get 'seal-unverified'() { return tx`Empreinte {appName} détectée, non vérifiée`; },
 };
 
 export interface DetachedSignatureCheck {
@@ -272,7 +273,7 @@ export async function verifyDetachedCmsSignature(
       if (messageDigest === null) throw new Unreadable('attribut messageDigest absent');
       if (messageDigest !== docDigestBin) {
         result.status = 'modified';
-        result.detail = `${SIGNATURE_STATUS_LABELS.modified} : le condensat ${digest.label} des octets signés ne correspond plus.`;
+        result.detail = tx`${SIGNATURE_STATUS_LABELS.modified} : le condensat ${digest.label} des octets signés ne correspond plus.`;
         return result;
       }
       // Les attributs signés sont signés sous forme de SET (balise universelle), pas sous la balise [0].
@@ -293,14 +294,14 @@ export async function verifyDetachedCmsSignature(
     }
     if (!rsaOk) {
       result.status = 'modified';
-      result.detail = `${SIGNATURE_STATUS_LABELS.modified} : la signature ne correspond pas aux données signées.`;
+      result.detail = tx`${SIGNATURE_STATUS_LABELS.modified} : la signature ne correspond pas aux données signées.`;
       return result;
     }
 
     result.status = 'integrity-ok';
     result.detail = result.certificateSelfSigned
-      ? `${SIGNATURE_STATUS_LABELS['integrity-ok']}. Certificat auto-signé : n’importe qui peut en créer un à n’importe quel nom.`
-      : `${SIGNATURE_STATUS_LABELS['integrity-ok']}. Les noms du certificat ne sont que déclarés.`;
+      ? tx`${SIGNATURE_STATUS_LABELS['integrity-ok']}. Certificat auto-signé : n’importe qui peut en créer un à n’importe quel nom.`
+      : tx`${SIGNATURE_STATUS_LABELS['integrity-ok']}. Les noms du certificat ne sont que déclarés.`;
     return result;
   } catch (err) {
     result.status = 'unreadable';
@@ -371,14 +372,14 @@ function findAllAscii(bytes: Uint8Array, pattern: string): number[] {
 }
 
 /**
- * Repère les signatures (/ByteRange + /Contents) et le marqueur texte du sceau Kaona, puis vérifie
+ * Repère les signatures (/ByteRange + /Contents) et le marqueur texte d'une page d'empreinte Kaolu, puis vérifie
  * réellement chaque signature. Aucune « autorité » n'est déduite du texte du document.
  */
 export async function scanAndVerifyPdfSignatures(bytes: Uint8Array): Promise<DigitalSignatureEntry[]> {
   const entries: DigitalSignatureEntry[] = [];
   const size = bytes.byteLength;
 
-  // Marqueur texte du sceau Kaona : la clé publique n'est pas conservée, il est donc invérifiable.
+  // Marqueur texte d'une page d'empreinte Kaolu : la clé publique n'est pas conservée, il est donc invérifiable.
   const sealHit = findAllAscii(bytes, 'KAONA_CRYPTO_SEAL_JSON:')[0];
   const sealMatch =
     sealHit !== undefined ? latin1At(bytes, sealHit, sealHit + 4096).match(/^KAONA_CRYPTO_SEAL_JSON:(\{[^\n\r>]+\})/) : null;
@@ -394,14 +395,14 @@ export async function scanAndVerifyPdfSignatures(bytes: Uint8Array): Promise<Dig
       id: 'sig_kaona_seal',
       kind: 'kaona-seal',
       status: 'seal-unverified',
-      statusDetail: `${SIGNATURE_STATUS_LABELS['seal-unverified']} : ce marqueur texte ne contient pas de clé publique permettant de le vérifier, n’importe qui peut l’écrire.`,
+      statusDetail: tx`${SIGNATURE_STATUS_LABELS['seal-unverified']} : ce marqueur texte ne contient pas de clé publique permettant de le vérifier, n’importe qui peut l’écrire.`,
       certificateSubject: '',
       certificateIssuer: '',
       declaredName: str('signer'),
       declaredReason: str('reason'),
       declaredLocation: str('location'),
       declaredDate: str('date'),
-      subFilter: 'Sceau Kaona (marqueur texte)',
+      subFilter: tx`Repère texte {appName}`,
       publicKeyFingerprint: str('pubThumbprint'),
     });
   }
@@ -483,7 +484,7 @@ export async function scanAndVerifyPdfSignatures(bytes: Uint8Array): Promise<Dig
     // green, but not "modified" either: that is routine for a document signed by several people.
     if (check.status === 'integrity-ok' && b1 + l1 !== size) {
       entry.status = 'revision-ok';
-      entry.statusDetail = `${SIGNATURE_STATUS_LABELS['revision-ok']} : ${size - (b1 + l1)} octet(s) ajoutés après la zone signée, non vérifiés.`;
+      entry.statusDetail = tx`${SIGNATURE_STATUS_LABELS['revision-ok']} : ${size - (b1 + l1)} octet(s) ajoutés après la zone signée, non vérifiés.`;
     }
   }
 

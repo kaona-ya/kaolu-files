@@ -1,15 +1,15 @@
 #!/bin/bash
-# Signs "Kaona Files.app" with the Developer ID under the hardened runtime, notarizes it
+# Signs "Kaolu Files.app" with the Developer ID under the hardened runtime, notarizes it
 # with Apple, staples the ticket, then writes the zip and the dmg (both notarized), and their
-# update signatures (.sig) when the Ed25519 key is on this Mac. Same flow as Kaona Wheel/Capture.
+# update signatures (.sig) when the Ed25519 key is on this Mac. Same flow as Kaolu Ring/Capture.
 #
 # Run it from the Mac's Terminal (the keychain refuses codesign over SSH):
-#   bash scripts/sign-notarize-macos.sh "release/mac-arm64/Kaona Files.app"
+#   bash scripts/sign-notarize-macos.sh "release/mac-arm64/Kaolu Files.app"
 # Notarization alone (works over SSH: no keychain needed, the dmg is then left unsigned but
 # notarized), on an app already signed with the hardened runtime:
-#   bash scripts/sign-notarize-macos.sh "release/mac-arm64/Kaona Files.app" --notarize-only
+#   bash scripts/sign-notarize-macos.sh "release/mac-arm64/Kaolu Files.app" --notarize-only
 # Signature alone (used by build-macos-app.sh; fails over SSH, see above):
-#   bash scripts/sign-notarize-macos.sh "release/mac-arm64/Kaona Files.app" --sign-only
+#   bash scripts/sign-notarize-macos.sh "release/mac-arm64/Kaolu Files.app" --sign-only
 #
 # Notarization uses the App Store Connect API key of the Mac:
 #   ~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8 and ~/.appstoreconnect/issuer-id.txt
@@ -19,7 +19,7 @@ set -euo pipefail
 APP="${1:-}"
 MODE="${2:-}"
 if [ -z "$APP" ] || [ ! -d "$APP" ]; then
-  echo "Usage: bash scripts/sign-notarize-macos.sh \"<chemin>/Kaona Files.app\" [--notarize-only | --sign-only]"
+  echo "Usage: bash scripts/sign-notarize-macos.sh \"<chemin>/Kaolu Files.app\" [--notarize-only | --sign-only]"
   exit 2
 fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,13 +29,13 @@ plutil -convert xml1 -o "$ENT" "$ROOT/build/entitlements.mac.plist"
 APP="$(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")"
 OUT="$ROOT/release"
 VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
-case "$(lipo -archs "$APP/Contents/MacOS/Kaona Files" 2>/dev/null || uname -m)" in
+case "$(lipo -archs "$APP/Contents/MacOS/Kaolu Files" 2>/dev/null || uname -m)" in
   *x86_64*arm64*|*arm64*x86_64*) ARCH="universal" ;;
   *arm64*) ARCH="aarch64" ;;
   *) ARCH="x86_64" ;;
 esac
-ZIP="$OUT/Kaona Files_${VERSION}_darwin-${ARCH}.zip"
-DMG="$OUT/Kaona Files_${VERSION}_darwin-${ARCH}.dmg"
+ZIP="$OUT/Kaolu Files_${VERSION}_darwin-${ARCH}.zip"
+DMG="$OUT/Kaolu Files_${VERSION}_darwin-${ARCH}.dmg"
 
 # Deepest paths first: a bundle is only signed once everything inside it is.
 deepest_first() { awk -F/ '{ print NF "\t" $0 }' | sort -rn | cut -f2-; }
@@ -96,9 +96,9 @@ if [ "${NO_DMG:-}" != "1" ]; then
   echo "4. Image disque (signée, notarisée, agrafée)…"
   rm -f "$DMG"
   STAGE_DMG="$(mktemp -d)"
-  ditto "$APP" "$STAGE_DMG/Kaona Files.app"
+  ditto "$APP" "$STAGE_DMG/Kaolu Files.app"
   ln -s /Applications "$STAGE_DMG/Applications"
-  hdiutil create -volname "Kaona Files" -srcfolder "$STAGE_DMG" -ov -format UDZO "$DMG" >/dev/null
+  hdiutil create -volname "Kaolu Files" -srcfolder "$STAGE_DMG" -ov -format UDZO "$DMG" >/dev/null
   rm -rf "$STAGE_DMG"
   # The dmg signature needs the keychain (Terminal). Over SSH (--notarize-only) it is skipped:
   # Apple notarizes an unsigned dmg whose app is signed, and the stapled ticket is what

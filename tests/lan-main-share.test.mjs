@@ -1,4 +1,4 @@
-// Electron glue of share links, with fake ipcMain, dialogs and clipboard: a pasted link is read
+// Electron glue of local network links, with fake ipcMain, dialogs and clipboard: a pasted link is read
 // strictly, and nothing touches the network before the person says yes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,10 +7,20 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
+import './helpers/loopback.mjs';
 
 const require = createRequire(import.meta.url);
-const { registerLan, shareOrigin } = require('../electron/lan-main.cjs');
+const { registerLan } = require('../electron/lan-main.cjs');
 const link = require('../electron/lan/share-link.cjs');
+const { LINK_ORIGIN, makeLocalLink, readLink } = require('../electron/lan-links.cjs');
+
+// nothing here may go online: any request made through fetch is recorded and refused
+const requests = [];
+globalThis.fetch = async (url) => {
+  requests.push(String(url));
+  throw new Error('no request allowed');
+};
+test.afterEach(() => assert.deepEqual(requests, []));
 
 function harness({ answers = [], opens = [] } = {}) {
   const handlers = new Map();
@@ -38,49 +48,55 @@ function harness({ answers = [], opens = [] } = {}) {
   };
   const ctl = registerLan(deps);
   const call = (ch, payload) => handlers.get(ch)({}, payload);
-  return { call, boxes, events, ctl, clipboard: () => clip, setClipboard: (t) => (clip = t) };
+  return { call, userData, boxes, events, ctl, clipboard: () => clip, setClipboard: (t) => (clip = t) };
 }
 
-test('share origin: https only, never credentials', () => {
-  assert.equal(shareOrigin('https://share.example.com/x'), 'https://share.example.com');
-  assert.equal(shareOrigin('http://share.example.com'), '');
-  assert.equal(shareOrigin('https://u:p@share.example.com'), '');
-  assert.equal(shareOrigin(''), '');
+const parts = (extra = {}) => ({ token: crypto.randomBytes(16), senderId: crypto.randomBytes(32), sha256: crypto.randomBytes(32), ...extra });
+
+test('a link leads nowhere outside the local network, and a former online link is told apart', () => {
+  assert.equal(new URL(LINK_ORIGIN).hostname.endsWith('.invalid'), true);
+  const here = link.buildShareLink({ origin: LINK_ORIGIN, ...parts() });
+  assert.equal(readLink(` ${here} `).link.token.length, 16);
+  const online = link.buildShareLink({ base: `https://share.example.com/d/w${'A'.repeat(43)}`, ...parts() });
+  assert.deepEqual(readLink(online), { error: 'online-link' });
+  assert.deepEqual(readLink(online.split('#')[0]), { error: 'online-link' });
+  for (const bad of ['', 'x', 'https://evil.example.net/d/x', `${here}&z=1`, here.split('#')[0], null]) assert.deepEqual(readLink(bad), { error: 'bad-link' }, String(bad));
 });
 
 test('receiving a link: refused when foreign, asked before any connection', async () => {
-  const before = process.env.KAONA_SHARE_URL;
-  process.env.KAONA_SHARE_URL = 'https://share.example.com';
   const h = harness({ answers: [0] });
   try {
     assert.deepEqual(await h.call('kaona:lan-link-receive', { url: 'https://evil.example.net/d/x' }), { ok: false, error: 'bad-link' });
-    assert.equal(h.boxes.length, 0, 'a foreign link asks nothing');
-    const url = link.buildShareLink({
-      base: `https://share.example.com/d/w${'A'.repeat(43)}`,
-      token: crypto.randomBytes(16),
-      senderId: crypto.randomBytes(32),
-      sha256: crypto.randomBytes(32),
-      addresses: [{ host: '192.0.2.10', port: 40000 }],
-    });
+    const online = link.buildShareLink({ base: `https://share.example.com/d/w${'A'.repeat(43)}`, ...parts() });
+    assert.deepEqual(await h.call('kaona:lan-link-receive', { url: online }), { ok: false, error: 'online-link' });
+    assert.equal(h.boxes.length, 0, 'these ask nothing');
+    const url = link.buildShareLink({ origin: LINK_ORIGIN, ...parts({ addresses: [{ host: '192.0.2.10', port: 40000 }] }) });
     assert.deepEqual(await h.call('kaona:lan-link-receive', { url }), { ok: false, error: 'canceled' });
     assert.equal(h.boxes.length, 1, 'one question, answered no: nothing else happened');
   } finally {
-    if (before === undefined) delete process.env.KAONA_SHARE_URL;
-    else process.env.KAONA_SHARE_URL = before;
     await h.ctl.shutdown();
   }
 });
 
-test('creating a link without the service configured says so', async () => {
-  const before = process.env.KAONA_SHARE_URL;
-  delete process.env.KAONA_SHARE_URL;
+test('a refused type or a missing file is never shared', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaona-lanlink-'));
+  const node = { id: crypto.randomBytes(32), openShare: async () => assert.fail('nothing may be shared') };
+  fs.writeFileSync(path.join(dir, 'tool.exe'), 'MZ');
+  assert.deepEqual(await makeLocalLink(path.join(dir, 'tool.exe'), { node }), { ok: false, error: 'type_refused' });
+  assert.deepEqual(await makeLocalLink(path.join(dir, 'absent.pdf'), { node }), { ok: false, error: 'not_found' });
+});
+
+test('what an earlier version kept on this computer is left as it is', async () => {
   const h = harness();
+  const dir = path.join(h.userData, 'kaona-lan');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of ['share-install.json', 'share-uploads.json']) fs.writeFileSync(path.join(dir, name), '{"kept":true}');
   try {
-    assert.deepEqual(await h.call('kaona:lan-share-create', {}), { ok: false, error: 'share_off' });
+    assert.equal((await h.call('kaona:lan-status')).ok, true);
   } finally {
-    if (before !== undefined) process.env.KAONA_SHARE_URL = before;
     await h.ctl.shutdown();
   }
+  for (const name of ['share-install.json', 'share-uploads.json']) assert.equal(fs.readFileSync(path.join(dir, name), 'utf8'), '{"kept":true}');
 });
 
 test('the pairing link copied by the app leaves the clipboard when the window ends', async () => {
@@ -92,26 +108,9 @@ test('the pairing link copied by the app leaves the clipboard when the window en
   }
 });
 
-function withShareUrl(value, fn) {
-  return async () => {
-    const before = process.env.KAONA_SHARE_URL;
-    process.env.KAONA_SHARE_URL = value;
-    try {
-      await fn();
-    } finally {
-      if (before === undefined) delete process.env.KAONA_SHARE_URL;
-      else process.env.KAONA_SHARE_URL = before;
-    }
-  };
-}
-
-const lanInterfaces = require('../electron/lan/interfaces.cjs');
-const hasLan = lanInterfaces.listListenAddresses().length > 0;
-
 test(
   'a link made on one app is fetched by another through the real handlers, with one question per step',
-  { skip: hasLan ? false : 'no private network interface on this machine' },
-  withShareUrl('https://share.example.com', async () => {
+  async () => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kaona-lanlink-'));
     const src = path.join(work, 'notes.txt');
     fs.writeFileSync(src, crypto.randomBytes(300 * 1024));
@@ -120,14 +119,16 @@ test(
     // B: yes to the link, yes to the file, then the folder
     const B = harness({ answers: [1, 1], opens: [dest] });
     try {
-      const made = await A.call('kaona:lan-share-create', { localOnly: true, withAddress: true });
+      const made = await A.call('kaona:lan-share-create', { withAddress: true });
       assert.equal(made.ok, true, JSON.stringify(made));
-      assert.equal(made.localOnly, true);
+      assert.ok(made.url.startsWith(`${LINK_ORIGIN}/d/`));
       const st = await A.call('kaona:lan-status');
       assert.equal(st.shares.length, 1);
+      assert.ok(st.listening.length > 0);
+      for (const at of st.listening) assert.match(at, /^127\.0\.0\.1:\d+$/);
 
       const got = await B.call('kaona:lan-link-receive', { url: made.url });
-      assert.deepEqual(got, { ok: true, via: 'lan', destDir: dest });
+      assert.deepEqual(got, { ok: true, destDir: dest });
       assert.equal(B.boxes.length, 2, 'the link question, then the file question: never twice');
       assert.match(B.boxes[1].message, /notes\.txt/);
       assert.deepEqual(fs.readFileSync(path.join(dest, 'notes.txt')), fs.readFileSync(src));
@@ -135,16 +136,19 @@ test(
       // the sender stops answering once the share is closed
       await A.call('kaona:lan-share-close', { key: st.shares[0].key });
       assert.equal((await A.call('kaona:lan-status')).shares.length, 0);
+
+      const C = harness({ answers: [1] });
+      assert.deepEqual(await C.call('kaona:lan-link-receive', { url: made.url }), { ok: false, error: 'not_found' }, 'a closed share is not looked for anywhere else');
+      await C.ctl.shutdown();
     } finally {
       await A.ctl.shutdown();
       await B.ctl.shutdown();
     }
-  })
+  }
 );
 
 test(
   'the pairing link copied by the app is removed from the clipboard when pairing is cancelled',
-  { skip: hasLan ? false : 'no private network interface on this machine' },
   async () => {
     const h = harness();
     try {
@@ -167,3 +171,10 @@ test(
     }
   }
 );
+
+test('a link that finds nothing says it may have been used or have expired', () => {
+  const texts = fs.readFileSync(new URL('../src/components/LanTransferModal.tsx', import.meta.url), 'utf8').match(/not_found: .*/g);
+  assert.equal(texts.length, 2);
+  assert.match(texts[0], /déjà servi ou a expiré/);
+  assert.match(texts[1], /already used or has expired/);
+});

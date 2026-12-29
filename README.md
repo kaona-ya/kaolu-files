@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="public/app-icon.png" alt="Kaona Files" width="112" height="112">
+  <img src="public/app-icon.png" alt="Kaolu Files" width="112" height="112">
 </p>
 
-<h1 align="center">Kaona Files</h1>
+<h1 align="center">Kaolu Files</h1>
 
 <p align="center">
   Lire, signer, annoter, convertir et alléger vos PDF, EPUB et fichiers Markdown, sans rien envoyer en ligne.
@@ -42,14 +42,14 @@
 
 ## Installer
 
-Les versions publiées sont sur **[kaona.lucasmoreau.fr/kaona-files](https://kaona.lucasmoreau.fr/kaona-files)**.
+Les versions publiées sont sur **[kaolu.lucasmoreau.fr/kaolu-files](https://kaolu.lucasmoreau.fr/kaolu-files)**.
 
 ### Compiler depuis le code
 
 1. Installez [Node.js](https://nodejs.org) 22 ou plus récent, puis récupérez le code :
    ```bash
-   git clone https://github.com/kaonaya-studio/kaona-files.git
-   cd kaona-files
+   git clone https://github.com/kaona-ya/kaolu-files.git
+   cd kaolu-files
    ```
 2. Installez les dépendances : `npm ci`
 3. Lancez l'appli de bureau : `npm run electron:dev`
@@ -70,9 +70,9 @@ Avant de commiter, un crochet facultatif lance gitleaks sur ce qui est indexé :
 
 ## Licence
 
-Kaona Files est publié sous la **Functional Source License 1.1, avec Apache 2.0 comme licence future** (`FSL-1.1-ALv2`, voir [LICENSE.md](LICENSE.md)). Vous pouvez lire, compiler, modifier et utiliser le code, chez vous comme au travail, mais pas pour un produit ou un service concurrent. Deux ans après sa publication, chaque version passe sous Apache 2.0.
+Kaolu Files est publié sous la **Functional Source License 1.1, avec Apache 2.0 comme licence future** (`FSL-1.1-ALv2`, voir [LICENSE.md](LICENSE.md)). Vous pouvez lire, compiler, modifier et utiliser le code, chez vous comme au travail, mais pas pour un produit ou un service concurrent. Deux ans après sa publication, chaque version passe sous Apache 2.0.
 Le code d'autrui inclus dans le dépôt garde sa licence : voir [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-Le nom et le logo « Kaona » ne sont pas couverts par cette licence.
+Les noms et logos « Kaolu » et « Kaona » ne sont pas couverts par cette licence.
 
 Signaler une faille : [SECURITY.md](SECURITY.md). Contribuer : [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -80,7 +80,7 @@ Signaler une faille : [SECURITY.md](SECURITY.md). Contribuer : [CONTRIBUTING.md]
 
 ## English
 
-**Kaona Files** reads, signs, annotates, converts and compresses PDF, EPUB and Markdown files, entirely on your device. It runs on Windows, macOS, Linux, iOS, Android and as a browser extension (Chrome, Brave, Firefox).
+**Kaolu Files** reads, signs, annotates, converts and compresses PDF, EPUB and Markdown files, entirely on your device. It runs on Windows, macOS, Linux, iOS, Android and as a browser extension (Chrome, Brave, Firefox).
 
 - Read PDF, EPUB and Markdown; sign by hand, by keyboard or with a certificate (PAdES).
 - Annotate, redact, and reorder, merge or split pages.
@@ -88,6 +88,6 @@ Signaler une faille : [SECURITY.md](SECURITY.md). Contribuer : [CONTRIBUTING.md]
 - Compress PDFs, photos and videos, and strip location and metadata.
 - Manage files on desktop: explorer, name search, duplicates, batch rename, disk usage.
 
-Downloads: [kaona.lucasmoreau.fr/kaona-files](https://kaona.lucasmoreau.fr/kaona-files). To build from source: `npm ci`, then `npm run electron:dev`.
+Downloads: [kaolu.lucasmoreau.fr/kaolu-files](https://kaolu.lucasmoreau.fr/kaolu-files). To build from source: `npm ci`, then `npm run electron:dev`.
 
-Licensed under the Functional Source License 1.1, Apache 2.0 Future License (`FSL-1.1-ALv2`). Third-party files keep their own licenses ([THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). The Kaona name and logo are not licensed.
+Licensed under the Functional Source License 1.1, Apache 2.0 Future License (`FSL-1.1-ALv2`). Third-party files keep their own licenses ([THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). The Kaolu and Kaona names and logos are not licensed.

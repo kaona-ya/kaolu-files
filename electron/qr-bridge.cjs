@@ -23,6 +23,7 @@
 
 const crypto = require('crypto');
 const { normalizeIp, sameSubnet } = require('./lan/interfaces.cjs');
+const { nativeString } = require('./native-strings.cjs');
 
 const QR_LIMITS = Object.freeze({
   pairWindowMs: 5 * 60 * 1000, // first sealed event must arrive within 5 min
@@ -171,7 +172,7 @@ class QrBridgeSession {
  *   onEvent: (ev) => void, onEnded: (reason) => void,
  * }
  */
-function createQrBridgeHandler({ session, listen, port, buildHtml, naclSource, onEvent, onEnded }) {
+function createQrBridgeHandler({ session, listen, port, buildHtml, naclSource, onEvent, onEnded, text = (key) => nativeString('en', key) }) {
   let endedNotified = false;
   const notifyEnded = () => {
     if (endedNotified || !session.endedReason) return;
@@ -187,7 +188,7 @@ function createQrBridgeHandler({ session, listen, port, buildHtml, naclSource, o
     res.end(body);
   };
   const json = (res, status, obj) => send(res, status, 'application/json', JSON.stringify(obj));
-  const notFound = (res) => send(res, 404, 'text/plain; charset=utf-8', 'Session Kaona Files invalide ou expirée.', { Connection: 'close' });
+  const notFound = (res) => send(res, 404, 'text/plain; charset=utf-8', text('sessionInvalid'), { Connection: 'close' });
 
   const hostAllowed = (req) => {
     const host = String(req.headers.host || '').toLowerCase();
@@ -201,10 +202,18 @@ function createQrBridgeHandler({ session, listen, port, buildHtml, naclSource, o
     if (session.checkExpiry()) {
       notifyEnded();
       req.resume();
-      send(res, 410, 'text/plain; charset=utf-8', 'Session Kaona Files expirée : rouvrez le pont sur le PC.', { Connection: 'close' });
+      send(res, 410, 'text/plain; charset=utf-8', text('sessionExpired'), { Connection: 'close' });
       return;
     }
     if (!subnetAllowed(ip) || !hostAllowed(req) || !session.admits(ip)) {
+      req.resume();
+      notFound(res);
+      return;
+    }
+    // only a request that knows the session's path takes a place in the request budgets
+    const urlPath = String(req.url || '').split('?')[0];
+    const base = session.basePath;
+    if (urlPath !== base && !urlPath.startsWith(`${base}/`)) {
       req.resume();
       notFound(res);
       return;
@@ -214,9 +223,6 @@ function createQrBridgeHandler({ session, listen, port, buildHtml, naclSource, o
       json(res, 429, { ok: false, error: 'Too many requests' });
       return;
     }
-
-    const urlPath = String(req.url || '').split('?')[0];
-    const base = session.basePath;
 
     if (req.method === 'GET' && urlPath === base) {
       send(res, 200, 'text/html; charset=utf-8', buildHtml(session.token), {

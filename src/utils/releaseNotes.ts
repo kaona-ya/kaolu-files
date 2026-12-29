@@ -45,7 +45,7 @@ function splitTopLevel(text: string, separators: RegExp): string[] {
 
 /**
  * Release notes as at most `max` short bullets. Accepts notes already written as lines or bullets
- * ("- …", "• …"), or a single sentence such as "Kaona Files 2.4.5 : a (x, y), b, c." which is cut
+ * ("- …", "• …"), or a single sentence such as "Kaolu Files 2.4.5 : a (x, y), b, c." which is cut
  * on its top-level commas / semicolons after the "<App> <version> :" prefix.
  */
 export function releaseNoteBullets(notes: string | undefined | null, max = 4): string[] {

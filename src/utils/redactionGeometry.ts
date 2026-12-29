@@ -14,9 +14,28 @@ export function workspaceHasRedactions(
   pages?: PageDescriptor[]
 ): boolean {
   const pageIds = pages ? new Set(pages.map((p) => p.id)) : null;
-  return flattenAnnotations(annotations).some(
-    (a) => a.type === 'redact' && !a.isTemporary && (!pageIds || pageIds.has(a.pageId))
+  return (
+    flattenAnnotations(annotations).some((a) => a.type === 'redact' && !a.isTemporary && (!pageIds || pageIds.has(a.pageId))) ||
+    Boolean(pages?.some((p) => p.replaces?.zones.length))
   );
+}
+
+/** Vrai si une zone caviardée touche cette annotation. */
+export function touchedByRedaction(a: PageAnnotation, annotations: PageAnnotation[]): boolean {
+  const meets = (from: number, size: number, start: number, length: number) =>
+    Math.max(from, from + size) >= Math.min(start, start + length) && Math.min(from, from + size) <= Math.max(start, start + length);
+  return annotations.some(
+    (z) =>
+      z.type === 'redact' && !z.isTemporary && z.pageId === a.pageId && z.id !== a.id &&
+      meets(a.x, a.width, z.x, z.width) && meets(a.y, a.height, z.y, z.height)
+  );
+}
+
+/** Part de la largeur qu'occupe la page dans son cadre décoratif. */
+export function decorScale(page: Pick<PageDescriptor, 'pageDecor'>): number {
+  const decor = page.pageDecor;
+  if (!decor || !(decor.contentScale < 0.998 || (decor.backdropStyle && decor.backdropStyle !== 'none'))) return 1;
+  return Math.max(0.7, Math.min(1, decor.contentScale || 1));
 }
 
 /** A text item in page-normalized coordinates (0..1, origin top-left). */

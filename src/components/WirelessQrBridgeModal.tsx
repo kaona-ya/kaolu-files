@@ -1,3 +1,4 @@
+import { APP_NAME, BRAND_NAME } from '../config/brand.ts';
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -17,6 +18,8 @@ import {
 import type { QrBridgeEventPayload, QrBridgeServerInfo } from '../types/pdf';
 import { useI18n } from '../i18n/I18nContext';
 import { KaonaSelect } from './KaonaSelect';
+import { DialogOverlay } from './DialogOverlay';
+import { tx } from '../i18n/phrases';
 
 interface WirelessQrBridgeModalProps {
   isOpen: boolean;
@@ -77,8 +80,8 @@ export const WirelessQrBridgeModal: React.FC<WirelessQrBridgeModalProps> = ({
         setServerInfo({
           ok: false,
           error: isFr
-            ? 'Le serveur Wi-Fi local nécessite l’application de bureau Kaona Files.'
-            : 'Local Wi-Fi server requires the Kaona Files desktop app.',
+            ? `Le serveur Wi-Fi local nécessite l’application de bureau ${APP_NAME}.`
+            : `Local Wi-Fi server requires the ${APP_NAME} desktop app.`,
         });
       }
     } catch (err) {
@@ -152,8 +155,8 @@ export const WirelessQrBridgeModal: React.FC<WirelessQrBridgeModalProps> = ({
         onReceiveScanPhoto(ev.dataUrl, ev.scanTarget || 'scan-modal');
         pushLog(
           isFr
-            ? 'Photo A4 smartphone transférée vers Kaona Files'
-            : 'Smartphone A4 photo transferred to Kaona Files'
+            ? `Photo A4 smartphone transférée vers ${APP_NAME}`
+            : `Smartphone A4 photo transferred to ${APP_NAME}`
         );
       } else if (ev.kind === 'remote-nav' && ev.direction) {
         setPhoneConnected(true);
@@ -201,7 +204,7 @@ export const WirelessQrBridgeModal: React.FC<WirelessQrBridgeModalProps> = ({
   };
 
   return (
-    <div
+    <DialogOverlay onDismiss={handleClose} unsaved={Boolean(pendingSig)}
       className="fixed inset-0 z-[125] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 animate-fade-in"
       onClick={handleClose}
     >
@@ -267,7 +270,7 @@ export const WirelessQrBridgeModal: React.FC<WirelessQrBridgeModalProps> = ({
             </div>
           </div>
 
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
             onClick={handleClose}
             className="k-btn k-btn--icon-ghost w-8 h-8 rounded-lg flex items-center justify-center"
@@ -359,7 +362,7 @@ export const WirelessQrBridgeModal: React.FC<WirelessQrBridgeModalProps> = ({
                   {qrDataUrl && !isLoading ? (
                     <img
                       src={qrDataUrl}
-                      alt="Kaona Smartphone QR Bridge"
+                      alt={`${BRAND_NAME} Smartphone QR Bridge`}
                       className="w-52 h-52 block"
                     />
                   ) : (
@@ -464,7 +467,7 @@ export const WirelessQrBridgeModal: React.FC<WirelessQrBridgeModalProps> = ({
                   <div className="text-[11px]" style={{ color: 'var(--k-fg-muted)' }}>
                     {isFr
                       ? 'Photographiez un justificatif ou contrat papier et envoyez-le directement dans l’atelier de redressement A4.'
-                      : 'Snap a paper document and beam it straight into Kaona Files’s 4-corner A4 scan studio.'}
+                      : `Snap a paper document and beam it straight into ${APP_NAME}’s 4-corner A4 scan studio.`}
                   </div>
                 </div>
               </div>
@@ -544,6 +547,6 @@ export const WirelessQrBridgeModal: React.FC<WirelessQrBridgeModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

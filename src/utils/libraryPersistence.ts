@@ -2,11 +2,13 @@ import type {
   LibraryCollectionId,
   LibraryGlobalSearchHit,
   LoadedSourceDoc,
+  PageAnnotation,
   PageDescriptor,
   ReadingComfortMode,
   VisualLibraryEntry,
 } from '../types/pdf';
-import { getPdfjsProxy, renderPageToCanvas } from './pdfEngine';
+import { clearPdfjsCache, getPdfjsProxy, inspectPdfBytes } from './pdfEngine';
+import { renderShownPage, shownTextContent } from './shownPages';
 
 const DB_NAME = 'kaona_visual_library_db';
 const DB_VERSION = 1;
@@ -85,14 +87,15 @@ export function computeLibraryEntryId(name: string, filePath?: string): string {
  */
 export async function generateCoverThumbnailDataUrl(
   sourceDoc: LoadedSourceDoc | undefined,
-  firstPage: PageDescriptor | undefined
+  firstPage: PageDescriptor | undefined,
+  annotations: PageAnnotation[]
 ): Promise<string | undefined> {
   if (!sourceDoc || !firstPage) return undefined;
   try {
     const cv = document.createElement('canvas');
     const baseW = Math.max(100, firstPage.width || 595);
     const scale = Math.max(0.28, Math.min(0.65, 240 / baseW));
-    await renderPageToCanvas(sourceDoc, firstPage, cv, scale, false);
+    await renderShownPage(sourceDoc, firstPage, annotations, cv, scale, false);
     return cv.toDataURL('image/jpeg', 0.8);
   } catch {
     return undefined;
@@ -104,7 +107,8 @@ export async function generateCoverThumbnailDataUrl(
  */
 export async function extractDocumentSearchIndex(
   sourceDocs: LoadedSourceDoc[],
-  pages: PageDescriptor[]
+  pages: PageDescriptor[],
+  annotations: PageAnnotation[]
 ): Promise<string[]> {
   const pageTexts: string[] = [];
   const maxPages = Math.min(pages.length, 400);
@@ -123,7 +127,7 @@ export async function extractDocumentSearchIndex(
         continue;
       }
       const pdfPage = await proxy.getPage(pNum);
-      const tc = await pdfPage.getTextContent();
+      const tc = await shownTextContent(pdfPage, p, annotations);
       const joined = (tc.items as Array<Record<string, unknown>>)
         .map((it) => (typeof it.str === 'string' ? it.str : ''))
         .join(' ')
@@ -174,14 +178,20 @@ export async function findVisualLibraryEntry(
   }
 }
 
+/** Entrées remplacées par une copie caviardée, et quand. */
+const replacedAt = new Map<string, number>();
+
 export async function upsertVisualLibraryEntry(options: {
   entry: VisualLibraryEntry;
+  /** Début de la lecture du document : une entrée remplacée depuis par une copie caviardée n'est pas refaite. */
+  readSince?: number;
   pageTexts?: string[];
   offlineBytes?: Uint8Array;
 }): Promise<void> {
   try {
     const db = await openLibraryDb();
-    const { entry, pageTexts, offlineBytes } = options;
+    const { entry, pageTexts, offlineBytes, readSince } = options;
+    if (readSince !== undefined && (replacedAt.get(entry.id) ?? -1) >= readSince) return;
     const canCacheBytes =
       offlineBytes && offlineBytes.byteLength > 0 && offlineBytes.byteLength <= 38 * 1024 * 1024;
 
@@ -234,6 +244,53 @@ export async function upsertVisualLibraryEntry(options: {
   } catch {
     // ignore IndexedDB quota errors gracefully
   }
+}
+
+/**
+ * Après l'écriture d'une copie caviardée : les entrées du document (contenu, texte, couverture)
+ * laissent la place au fichier écrit. Rend son identifiant, ou `null` si le document n'y était pas.
+ */
+export async function replaceLibraryEntryWithRedacted(
+  ids: string[],
+  file: { name: string; filePath?: string; bytes: Uint8Array }
+): Promise<string | null> {
+  const id = computeLibraryEntryId(file.name, file.filePath);
+  const all = [...new Set([...ids, id])];
+  const now = Date.now();
+  all.forEach((one) => replacedAt.set(one, now));
+  const old = (await Promise.all(all.map(findVisualLibraryEntry))).find(Boolean);
+  await removeVisualLibraryEntries(all);
+  if (!old) return null;
+
+  let shown: Pick<VisualLibraryEntry, 'title' | 'pageCount' | 'coverDataUrl'> = { title: '', pageCount: old.pageCount };
+  let pageTexts: string[] = [];
+  try {
+    const { sourceDoc, pages, metadata } = await inspectPdfBytes(file.bytes.slice(), file.name);
+    shown = { title: metadata.title, pageCount: pages.length, coverDataUrl: await generateCoverThumbnailDataUrl(sourceDoc, pages[0], []) };
+    pageTexts = await extractDocumentSearchIndex([sourceDoc], pages, []);
+    clearPdfjsCache(sourceDoc.id);
+  } catch {
+    // Fichier protégé par un mot de passe : gardé tel quel, sans texte ni couverture.
+  }
+  await upsertVisualLibraryEntry({
+    entry: {
+      ...shown,
+      id,
+      title: shown.title || file.name.replace(/\.[^.]+$/, ''),
+      name: file.name,
+      ext: 'pdf',
+      filePath: file.filePath,
+      lastPageIndex: Math.min(old.lastPageIndex, Math.max(0, shown.pageCount - 1)),
+      readingTheme: old.readingTheme,
+      sizeBytes: file.bytes.byteLength,
+      collection: old.collection,
+      isFavorite: old.isFavorite,
+      lastOpenedAt: now,
+    },
+    pageTexts,
+    offlineBytes: file.bytes,
+  });
+  return id;
 }
 
 export async function updateLibraryReadingProgress(
@@ -320,6 +377,56 @@ export async function removeVisualLibraryEntry(entryId: string): Promise<VisualL
       tx.objectStore(STORE_BYTES).delete(entryId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore
+  }
+  return loadAllVisualLibraryEntries();
+}
+
+/** Applies one patch to several entries in a single transaction, then reloads the list once. */
+export async function updateLibraryEntriesMetadata(
+  entryIds: string[],
+  patch: Partial<Pick<VisualLibraryEntry, 'collection' | 'isFavorite'>>
+): Promise<VisualLibraryEntry[]> {
+  if (entryIds.length === 0) return loadAllVisualLibraryEntries();
+  try {
+    const db = await openLibraryDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_META, 'readwrite');
+      const store = tx.objectStore(STORE_META);
+      for (const id of entryIds) {
+        const req = store.get(id);
+        req.onsuccess = () => {
+          const cur = req.result as VisualLibraryEntry | undefined;
+          if (cur) store.put({ ...cur, ...patch });
+        };
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch {
+    // ignore
+  }
+  return loadAllVisualLibraryEntries();
+}
+
+/** Removes several entries (metadata, text index, offline copy) in a single transaction. */
+export async function removeVisualLibraryEntries(entryIds: string[]): Promise<VisualLibraryEntry[]> {
+  if (entryIds.length === 0) return loadAllVisualLibraryEntries();
+  try {
+    const db = await openLibraryDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction([STORE_META, STORE_TEXT, STORE_BYTES], 'readwrite');
+      for (const id of entryIds) {
+        tx.objectStore(STORE_META).delete(id);
+        tx.objectStore(STORE_TEXT).delete(id);
+        tx.objectStore(STORE_BYTES).delete(id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     });
   } catch {
     // ignore

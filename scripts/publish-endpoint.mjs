@@ -1,11 +1,11 @@
 // Where scripts/publish-release.mjs writes the updates, and with which token. Pure functions,
-// without network access, tested by tests/publish-endpoint.test.mjs. Same module as Kaona Capture.
+// without network access, tested by tests/publish-endpoint.test.mjs. Same module as Kaolu Capture.
 //
 // Address:
 //   - KAONA_API_ADMIN_URL (https origin, no path), otherwise the file named by KAONA_API_ADMIN_URL_FILE:
 //     every PUT (files, .sig, manifest) goes there. Invalid or unreachable: the script stops, with no
 //     fallback to the public address.
-//   - Neither set: public address (KAONA_API_URL / KAONA_API, required, no default).
+//   - Neither set: public address (KAONA_API_URL / KAONA_API, required, no default, https origin).
 //   - Reads (/check, what an app will see) always use the public address.
 // Token (never printed), in this order: the app's own one (KAONA_UPDATES_TOKEN_<APP>, then the file
 // named by KAONA_UPDATES_TOKEN_<APP>_FILE), then a shared name with a warning (KAONA_UPDATES_TOKEN,
@@ -53,6 +53,22 @@ export function parseAdminUrl(raw) {
   return url.origin;
 }
 
+/** Validates the public address: an https origin, nothing else. Returns it without a trailing /. */
+export function parsePublicUrl(raw, name = "KAONA_API_URL") {
+  let url;
+  try {
+    url = new URL(String(raw).trim());
+  } catch {
+    throw new Error(`${name} invalide (attendu : https://api.example.com)`);
+  }
+  if (url.protocol !== "https:") throw new Error(`${name} doit être en https`);
+  if (url.username || url.password) throw new Error(`${name} ne doit pas contenir d'identifiants`);
+  if ((url.pathname && url.pathname !== "/") || url.search || url.hash) {
+    throw new Error(`${name} : l'origine seule, sans chemin (https://api.example.com)`);
+  }
+  return url.origin;
+}
+
 /**
  * Picks the publication address.
  * @param env process.env or equivalent
@@ -61,8 +77,9 @@ export function parseAdminUrl(raw) {
  *   base: where PUTs go; readBase: the public address, for reads.
  */
 export function resolvePublishTarget(env, { legacyVar = "KAONA_API_URL", readFile = defaultReadFile } = {}) {
-  const readBase = (env[legacyVar] || "").trim().replace(/\/+$/, "");
-  if (!readBase) throw new Error(`${legacyVar} : adresse publique du service absente`);
+  const configured = (env[legacyVar] || "").trim();
+  if (!configured) throw new Error(`${legacyVar} : adresse publique du service absente`);
+  const readBase = parsePublicUrl(configured, legacyVar);
   const adminFile = fileFrom(env, "KAONA_API_ADMIN_URL_FILE");
   const admin = (env.KAONA_API_ADMIN_URL || "").trim() || (adminFile ? (readFile(adminFile) || "").trim() : "");
   if (!admin) return { base: readBase, via: "public", readBase };

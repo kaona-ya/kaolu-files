@@ -11,7 +11,7 @@ const { createPairingThrottle, isUrlArgument, purgeZipTempDirs } = require('../e
 const read = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 
 test('une URL en argument n’est jamais lue comme un chemin', () => {
-  for (const url of ['kaona-pdf://a/..\\..\\x.pdf', 'KAONA-PDF:x.pdf', 'file:///c:/x.pdf', 'https://exemple.test/x.pdf']) {
+  for (const url of ['kaofiles://a/b.pdf', 'kaona-pdf://a/..\\..\\x.pdf', 'KAONA-PDF:x.pdf', 'file:///c:/x.pdf', 'https://exemple.test/x.pdf']) {
     assert.equal(isUrlArgument(url), true, url);
   }
   for (const file of ['C:\\Users\\a\\x.pdf', 'c:/x.pdf', '/home/a/notes:v2.pdf', 'x.pdf', '.\\x.pdf', '']) {

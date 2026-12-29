@@ -1,4 +1,7 @@
-// Kaona Files Extension Popup — 15 Languages + Auto OS/Browser Locale Resolution
+// Kaolu Files Extension Popup — 15 Languages + Auto OS/Browser Locale Resolution
+
+// Same name as electron/brand.json (checked by tests/app-name.test.mjs).
+const APP_NAME = 'Kaolu Files';
 
 const STORAGE_KEYS = {
   AUTO_INTERCEPT: 'kaona_ext_auto_intercept',
@@ -8,10 +11,10 @@ const STORAGE_KEYS = {
 const COPY = {
   en: {
     subtitle: 'Local PDF, EPUB & Sign Studio',
-    openCurrent: 'Open current tab in Kaona Files',
-    openStudio: 'Open Kaona Files Studio',
+    openCurrent: `Open current tab in ${APP_NAME}`,
+    openStudio: `Open ${APP_NAME} Studio`,
     autoTitle: 'Read PDFs in browser',
-    autoDesc: 'Automatically open web & local PDFs in Kaona Files instead of the default viewer',
+    autoDesc: `Automatically open web & local PDFs in ${APP_NAME} instead of the default viewer`,
     attTitle: 'Intercept forced PDF downloads',
     attDesc: 'Also open attachment-header PDFs directly in a tab',
     fileTip: 'Allow local file:// PDF access in extension settings →',
@@ -21,10 +24,10 @@ const COPY = {
   },
   fr: {
     subtitle: 'Studio PDF, EPUB & Signature local',
-    openCurrent: 'Ouvrir cet onglet dans Kaona Files',
-    openStudio: 'Ouvrir Kaona Files Studio',
+    openCurrent: `Ouvrir cet onglet dans ${APP_NAME}`,
+    openStudio: `Ouvrir ${APP_NAME} Studio`,
     autoTitle: 'Lire les PDF dans le navigateur',
-    autoDesc: 'Ouvre automatiquement les PDF web et locaux dans Kaona Files à la place d’Adobe',
+    autoDesc: `Ouvre automatiquement les PDF web et locaux dans ${APP_NAME} à la place du lecteur par défaut`,
     attTitle: 'Intercepter aussi les téléchargements PDF',
     attDesc: 'Ouvre dans un onglet les PDF forcés en pièce jointe',
     fileTip: 'Autoriser l’accès aux fichiers locaux (file://) →',
@@ -34,10 +37,10 @@ const COPY = {
   },
   es: {
     subtitle: 'Estudio local de PDF, EPUB y Firma',
-    openCurrent: 'Abrir esta pestaña en Kaona Files',
-    openStudio: 'Abrir Kaona Files Studio',
+    openCurrent: `Abrir esta pestaña en ${APP_NAME}`,
+    openStudio: `Abrir ${APP_NAME} Studio`,
     autoTitle: 'Leer PDF en el navegador',
-    autoDesc: 'Abre automáticamente los PDF web y locales en Kaona Files',
+    autoDesc: `Abre automáticamente los PDF web y locales en ${APP_NAME}`,
     attTitle: 'Interceptar descargas forzadas de PDF',
     attDesc: 'Abrir también los PDF adjuntos directamente en una pestaña',
     fileTip: 'Permitir acceso a archivos locales (file://) →',
@@ -47,10 +50,10 @@ const COPY = {
   },
   de: {
     subtitle: 'Lokales PDF-, EPUB- & Signatur-Studio',
-    openCurrent: 'Aktuellen Tab in Kaona Files öffnen',
-    openStudio: 'Kaona Files Studio öffnen',
+    openCurrent: `Aktuellen Tab in ${APP_NAME} öffnen`,
+    openStudio: `${APP_NAME} Studio öffnen`,
     autoTitle: 'PDFs direkt im Browser lesen',
-    autoDesc: 'Öffnet Web- und lokale PDFs automatisch in Kaona Files statt im Standard-Viewer',
+    autoDesc: `Öffnet Web- und lokale PDFs automatisch in ${APP_NAME} statt im Standard-Viewer`,
     attTitle: 'Erzwungene PDF-Downloads abfangen',
     attDesc: 'Auch PDF-Anhänge direkt in einem Tab öffnen',
     fileTip: 'Zugriff auf lokale Datei-URLs (file://) aktivieren →',
@@ -60,10 +63,10 @@ const COPY = {
   },
   it: {
     subtitle: 'Studio locale PDF, EPUB e Firma',
-    openCurrent: 'Apri questa scheda in Kaona Files',
-    openStudio: 'Apri Kaona Files Studio',
+    openCurrent: `Apri questa scheda in ${APP_NAME}`,
+    openStudio: `Apri ${APP_NAME} Studio`,
     autoTitle: 'Leggi i PDF nel browser',
-    autoDesc: 'Apre automaticamente i PDF web e locali in Kaona Files',
+    autoDesc: `Apre automaticamente i PDF web e locali in ${APP_NAME}`,
     attTitle: 'Intercetta download PDF forzati',
     attDesc: 'Apri anche i PDF allegati direttamente in una scheda',
     fileTip: 'Consenti accesso agli URL di file locali (file://) →',
@@ -73,10 +76,10 @@ const COPY = {
   },
   pt: {
     subtitle: 'Estúdio local de PDF, EPUB e Assinatura',
-    openCurrent: 'Abrir este separador no Kaona Files',
-    openStudio: 'Abrir Kaona Files Studio',
+    openCurrent: `Abrir este separador no ${APP_NAME}`,
+    openStudio: `Abrir ${APP_NAME} Studio`,
     autoTitle: 'Ler PDFs no navegador',
-    autoDesc: 'Abre automaticamente PDFs da web e locais no Kaona Files',
+    autoDesc: `Abre automaticamente PDFs da web e locais no ${APP_NAME}`,
     attTitle: 'Intercetar transferências forçadas de PDF',
     attDesc: 'Abrir também PDFs de anexo diretamente num separador',
     fileTip: 'Permitir acesso a URLs de ficheiros locais (file://) →',
@@ -86,10 +89,10 @@ const COPY = {
   },
   nl: {
     subtitle: 'Lokale PDF-, EPUB- & Ondertekenstudio',
-    openCurrent: 'Huidig tabblad openen in Kaona Files',
-    openStudio: 'Kaona Files Studio openen',
+    openCurrent: `Huidig tabblad openen in ${APP_NAME}`,
+    openStudio: `${APP_NAME} Studio openen`,
     autoTitle: 'PDF’s lezen in de browser',
-    autoDesc: 'Open web- en lokale PDF’s automatisch in Kaona Files',
+    autoDesc: `Open web- en lokale PDF’s automatisch in ${APP_NAME}`,
     attTitle: 'Geforceerde PDF-downloads onderscheppen',
     attDesc: 'Open bijlage-PDF’s ook direct in een tabblad',
     fileTip: 'Toegang tot lokale bestands-URL’s (file://) toestaan →',
@@ -99,10 +102,10 @@ const COPY = {
   },
   pl: {
     subtitle: 'Lokalne studio PDF, EPUB i podpisu',
-    openCurrent: 'Otwórz bieżącą kartę w Kaona Files',
-    openStudio: 'Otwórz Kaona Files Studio',
+    openCurrent: `Otwórz bieżącą kartę w ${APP_NAME}`,
+    openStudio: `Otwórz ${APP_NAME} Studio`,
     autoTitle: 'Czytaj pliki PDF w przeglądarce',
-    autoDesc: 'Automatycznie otwieraj pliki PDF z sieci i dysku w Kaona Files',
+    autoDesc: `Automatycznie otwieraj pliki PDF z sieci i dysku w ${APP_NAME}`,
     attTitle: 'Przechwytuj wymuszone pobieranie PDF',
     attDesc: 'Otwieraj również załączniki PDF bezpośrednio w karcie',
     fileTip: 'Zezwól na dostęp do lokalnych plików (file://) →',
@@ -112,10 +115,10 @@ const COPY = {
   },
   tr: {
     subtitle: 'Yerel PDF, EPUB ve İmza Stüdyosu',
-    openCurrent: 'Geçerli sekmeyi Kaona Files ile aç',
-    openStudio: 'Kaona Files Studio’yu aç',
+    openCurrent: `Geçerli sekmeyi ${APP_NAME} ile aç`,
+    openStudio: `${APP_NAME} Studio’yu aç`,
     autoTitle: 'PDF’leri tarayıcıda oku',
-    autoDesc: 'Web ve yerel PDF dosyalarını otomatik olarak Kaona Files içinde aç',
+    autoDesc: `Web ve yerel PDF dosyalarını otomatik olarak ${APP_NAME} içinde aç`,
     attTitle: 'Zorunlu PDF indirmelerini yakala',
     attDesc: 'Ek olarak gönderilen PDF’leri de doğrudan sekmede aç',
     fileTip: 'Yerel dosya (file://) erişimine izin ver →',
@@ -125,10 +128,10 @@ const COPY = {
   },
   ru: {
     subtitle: 'Локальная студия PDF, EPUB и подписи',
-    openCurrent: 'Открыть текущую вкладку в Kaona Files',
-    openStudio: 'Открыть Kaona Files Studio',
+    openCurrent: `Открыть текущую вкладку в ${APP_NAME}`,
+    openStudio: `Открыть ${APP_NAME} Studio`,
     autoTitle: 'Читать PDF прямо в браузере',
-    autoDesc: 'Автоматически открывать веб- и локальные PDF в Kaona Files',
+    autoDesc: `Автоматически открывать веб- и локальные PDF в ${APP_NAME}`,
     attTitle: 'Перехватывать принудительные загрузки PDF',
     attDesc: 'Открывать вложенные PDF прямо во вкладке',
     fileTip: 'Разрешить доступ к локальным файлам (file://) →',
@@ -138,10 +141,10 @@ const COPY = {
   },
   ar: {
     subtitle: 'استوديو PDF وEPUB والتوقيع المحلي',
-    openCurrent: 'فتح علامة التبويب الحالية في Kaona Files',
-    openStudio: 'فتح استوديو Kaona Files',
+    openCurrent: `فتح علامة التبويب الحالية في ${APP_NAME}`,
+    openStudio: `فتح استوديو ${APP_NAME}`,
     autoTitle: 'قراءة ملفات PDF داخل المتصفح',
-    autoDesc: 'فتح ملفات PDF تلقائياً في Kaona Files بدلاً من العارض الافتراضي',
+    autoDesc: `فتح ملفات PDF تلقائياً في ${APP_NAME} بدلاً من العارض الافتراضي`,
     attTitle: 'اعتراض تنزيلات PDF القسرية',
     attDesc: 'فتح مرفقات PDF مباشرة في علامة تبويب',
     fileTip: 'السماح بالوصول إلى الملفات المحلية (file://) ←',
@@ -151,10 +154,10 @@ const COPY = {
   },
   sv: {
     subtitle: 'Lokal PDF-, EPUB- och signeringsstudio',
-    openCurrent: 'Öppna aktuell flik i Kaona Files',
-    openStudio: 'Öppna Kaona Files Studio',
+    openCurrent: `Öppna aktuell flik i ${APP_NAME}`,
+    openStudio: `Öppna ${APP_NAME} Studio`,
     autoTitle: 'Läs PDF-filer i webbläsaren',
-    autoDesc: 'Öppna automatiskt webb- och lokala PDF-filer i Kaona Files',
+    autoDesc: `Öppna automatiskt webb- och lokala PDF-filer i ${APP_NAME}`,
     attTitle: 'Fånga påtvingade PDF-nedladdningar',
     attDesc: 'Öppna även bifogade PDF-filer direkt i en flik',
     fileTip: 'Tillåt åtkomst till lokala fil-URL:er (file://) →',
@@ -164,10 +167,10 @@ const COPY = {
   },
   ja: {
     subtitle: 'ローカル PDF・EPUB・署名スタジオ',
-    openCurrent: '現在のタブを Kaona Files で開く',
-    openStudio: 'Kaona Files Studio を開く',
+    openCurrent: `現在のタブを ${APP_NAME} で開く`,
+    openStudio: `${APP_NAME} Studio を開く`,
     autoTitle: 'ブラウザで PDF を直接開く',
-    autoDesc: 'Web およびローカルの PDF を自動的に Kaona Files で表示します',
+    autoDesc: `Web およびローカルの PDF を自動的に ${APP_NAME} で表示します`,
     attTitle: '強制ダウンロード PDF もタブで開く',
     attDesc: '添付形式の PDF もブラウザ内で直接プレビュー',
     fileTip: 'ローカルファイル (file://) へのアクセスを許可 →',
@@ -177,10 +180,10 @@ const COPY = {
   },
   ko: {
     subtitle: '로컬 PDF · EPUB · 전자서명 스튜디오',
-    openCurrent: '현재 탭을 Kaona Files로 열기',
-    openStudio: 'Kaona Files Studio 열기',
+    openCurrent: `현재 탭을 ${APP_NAME}로 열기`,
+    openStudio: `${APP_NAME} Studio 열기`,
     autoTitle: '브라우저에서 PDF 바로 읽기',
-    autoDesc: '웹 및 로컬 PDF를 기본 뷰어 대신 Kaona Files에서 자동으로 엽니다',
+    autoDesc: `웹 및 로컬 PDF를 기본 뷰어 대신 ${APP_NAME}에서 자동으로 엽니다`,
     attTitle: '강제 다운로드 PDF도 탭에서 열기',
     attDesc: '첨부 파일 헤더 PDF도 새 탭에서 바로 열기',
     fileTip: '로컬 파일(file://) URL 액세스 허용 →',
@@ -190,10 +193,10 @@ const COPY = {
   },
   zh: {
     subtitle: '本地 PDF、EPUB 与签名工作室',
-    openCurrent: '在 Kaona Files 中打开当前标签页',
-    openStudio: '打开 Kaona Files 工作室',
+    openCurrent: `在 ${APP_NAME} 中打开当前标签页`,
+    openStudio: `打开 ${APP_NAME} 工作室`,
     autoTitle: '在浏览器中直接阅读 PDF',
-    autoDesc: '自动使用 Kaona Files 打开网页与本地 PDF，替代默认阅读器',
+    autoDesc: `自动使用 ${APP_NAME} 打开网页与本地 PDF，替代默认阅读器`,
     attTitle: '拦截强制下载的 PDF',
     attDesc: '将附件形式的 PDF 也直接在标签页中打开',
     fileTip: '允许访问本地文件网址 (file://) →',
@@ -225,7 +228,7 @@ function applyTranslations() {
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
 
-  document.getElementById('lbl-subtitle').textContent = dict.subtitle;
+  document.querySelector('.brand').title = dict.subtitle;
   document.getElementById('lbl-open-current').textContent = dict.openCurrent;
   document.getElementById('lbl-open-studio').textContent = dict.openStudio;
   document.getElementById('lbl-auto-title').textContent = dict.autoTitle;
@@ -294,7 +297,7 @@ async function initPopup() {
     chrome.runtime.sendMessage({ type: 'KAONA_SYNC_PREFS' });
   });
 
-  // Check active tab to offer 1-click "Open current tab in Kaona Files" if viewing a PDF or HTTP/file URL.
+  // Check active tab to offer 1-click "Open current tab in Kaolu Files" if viewing a PDF or HTTP/file URL.
   // No "tabs" permission; the host permissions are what expose activeTab.url here.
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -355,8 +358,10 @@ async function initPopup() {
 
   // Check if local file:// scheme access is enabled; if not, display helpful 1-click shortcut
   try {
+    // Firefox extensions cannot read local files: nothing to switch on there
+    const isFirefox = typeof chrome.runtime.getBrowserInfo === 'function';
     chrome.extension.isAllowedFileSchemeAccess((isAllowed) => {
-      if (!isAllowed) {
+      if (!isAllowed && !isFirefox) {
         btnFileTip.classList.remove('hidden');
         btnFileTip.addEventListener('click', () => {
           chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });

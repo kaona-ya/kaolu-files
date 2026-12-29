@@ -1,3 +1,4 @@
+import { APP_NAME } from '../config/brand.ts';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import type {
   AutofillProfile,
@@ -9,6 +10,7 @@ import type {
   PresentationDeckState,
 } from '../types/pdf';
 import { inspectPdfBytes } from './pdfEngine';
+import { tx } from '../i18n/phrases.ts';
 
 export type TemplateCategory =
   | 'all'
@@ -62,9 +64,8 @@ export const TEMPLATE_CATALOG: TemplateCatalogEntry[] = [
   {
     id: 'quote-pro',
     category: 'commercial',
-    title: 'Devis Commercial Pro',
-    subtitle:
-      'Tableau chiffré avec calcul auto HT / TVA / TTC, acompte, validité et cartouche « Bon pour accord » interactif.',
+    get title() { return tx`Devis`; },
+    get subtitle() { return tx`Tableau chiffré avec calcul auto HT / TVA / TTC, acompte, validité et cartouche « Bon pour accord » interactif.`; },
     formatBadge: 'A4',
     pageCountLabel: '1 page',
     hasInteractiveFields: true,
@@ -72,9 +73,8 @@ export const TEMPLATE_CATALOG: TemplateCatalogEntry[] = [
   {
     id: 'invoice-pro',
     category: 'commercial',
-    title: 'Facture Conforme',
-    subtitle:
-      'Numérotation structurée, échéance, détail HT/TVA/TTC et mentions légales obligatoires (pénalités & indemnité 40 €).',
+    get title() { return tx`Facture`; },
+    get subtitle() { return tx`Numérotation structurée, échéance, détail HT/TVA/TTC et mentions légales obligatoires (pénalités & indemnité 40 €).`; },
     formatBadge: 'A4',
     pageCountLabel: '1 page',
     hasInteractiveFields: false,
@@ -82,9 +82,8 @@ export const TEMPLATE_CATALOG: TemplateCatalogEntry[] = [
   {
     id: 'keynote-deck-16x9',
     category: 'presentation',
-    title: 'Deck Présentation Minimaliste 16:9',
-    subtitle:
-      '5 slides grand écran décorées (Aura Violet, grain argentique & cartes en verre dépoli) prêtes pour F5, .pptx ou .webm.',
+    get title() { return tx`Présentation simple 16:9`; },
+    get subtitle() { return tx`5 slides grand écran avec grain argentique et cartes en verre dépoli, prêtes pour F5, .pptx ou .webm.`; },
     formatBadge: '16:9',
     pageCountLabel: '5 slides',
     hasInteractiveFields: false,
@@ -93,9 +92,8 @@ export const TEMPLATE_CATALOG: TemplateCatalogEntry[] = [
   {
     id: 'nda-bilateral',
     category: 'legal',
-    title: 'Accord de Confidentialité (NDA)',
-    subtitle:
-      'NDA bilatéral complet pré-rempli avec vos coordonnées, clauses de protection, durée et double bloc signature.',
+    get title() { return tx`Accord de Confidentialité (NDA)`; },
+    get subtitle() { return tx`NDA bilatéral complet pré-rempli avec vos coordonnées, clauses de protection, durée et double bloc signature.`; },
     formatBadge: 'A4',
     pageCountLabel: '2 pages',
     hasInteractiveFields: true,
@@ -103,9 +101,8 @@ export const TEMPLATE_CATALOG: TemplateCatalogEntry[] = [
   {
     id: 'freelance-contract',
     category: 'legal',
-    title: 'Contrat de Prestation de Services',
-    subtitle:
-      'Périmètre de mission, livrables, calendrier, rémunération, propriété intellectuelle et signatures croisées.',
+    get title() { return tx`Contrat de Prestation de Services`; },
+    get subtitle() { return tx`Périmètre de mission, livrables, calendrier, rémunération, propriété intellectuelle et signatures croisées.`; },
     formatBadge: 'A4',
     pageCountLabel: '2 pages',
     hasInteractiveFields: true,
@@ -113,9 +110,8 @@ export const TEMPLATE_CATALOG: TemplateCatalogEntry[] = [
   {
     id: 'executive-cover',
     category: 'presentation',
-    title: 'Page de Garde Éditoriale / Dossier',
-    subtitle:
-      'Couverture sobre façon studio/cabinet avec filet d’accentuation, cartouche auteur auto-rempli et cadre Ivoire Galerie.',
+    get title() { return tx`Page de garde`; },
+    get subtitle() { return tx`Couverture sobre avec filet de couleur, vos coordonnées et un cadre ivoire.`; },
     formatBadge: 'A4',
     pageCountLabel: '1 page',
     hasInteractiveFields: false,
@@ -123,9 +119,8 @@ export const TEMPLATE_CATALOG: TemplateCatalogEntry[] = [
   {
     id: 'meeting-minutes',
     category: 'admin',
-    title: 'Compte-Rendu de Réunion & Actions',
-    subtitle:
-      'Participants, synthèse des décisions et tableau de suivi des actions avec cases à cocher AcroForm.',
+    get title() { return tx`Compte-Rendu de Réunion & Actions`; },
+    get subtitle() { return tx`Participants, décisions et tableau des actions avec cases à cocher.`; },
     formatBadge: 'A4',
     pageCountLabel: '1 page',
     hasInteractiveFields: true,
@@ -133,9 +128,8 @@ export const TEMPLATE_CATALOG: TemplateCatalogEntry[] = [
   {
     id: 'sworn-statement',
     category: 'admin',
-    title: 'Attestation sur l’Honneur / Courrier',
-    subtitle:
-      'Mise en page officielle pré-remplie (« Je soussigné(e)… Fait à … le … ») prête à signer en 1 clic.',
+    get title() { return tx`Attestation sur l’Honneur / Courrier`; },
+    get subtitle() { return tx`Mise en page remplie avec vos coordonnées (« Je soussigné(e)… Fait à … le … »), prête à signer.`; },
     formatBadge: 'A4',
     pageCountLabel: '1 page',
     hasInteractiveFields: true,
@@ -226,7 +220,7 @@ export function getDefaultTemplateVariables(
     documentSubtitle:
       templateId === 'keynote-deck-16x9'
         ? 'Architecture, indicateurs de performance et prochaines étapes'
-        : 'Document confidentiel préparé avec Kaona Files Studio',
+        : `Document confidentiel préparé avec ${APP_NAME} Studio`,
     counterpartyName: 'Camille Exemple',
     counterpartyCompany: 'Société Exemple SAS',
     counterpartyAddress: '1 rue de l’Exemple, 75000 Paris',
@@ -299,7 +293,7 @@ export async function generateTemplateWorkspace(
 
     const deckTitle = vars.documentTitle.trim() || 'Présentation Stratégique';
     pdfDoc.setTitle(safeWinAnsi(deckTitle));
-    pdfDoc.setCreator('Kaona Files Template Studio');
+    pdfDoc.setCreator(`${APP_NAME} Template Studio`);
     const bytes = await pdfDoc.save();
     const inspected = await inspectPdfBytes(bytes, `${deckTitle}.pdf`);
 

@@ -1,13 +1,13 @@
-// Addresses of the online services, read from the environment (KAONA_API, KAONA_SITE,
-// KAONA_BUG_RELAY, KAONA_UPDATE_HOSTS, KAONA_SHARE_URL) or from electron/services.local.json, which the build writes
-// from the local environment file (scripts/write-services-config.mjs). Nothing has a default:
-// a missing value switches the matching feature off.
+// Addresses of the online services (KAONA_API, KAONA_SITE, KAONA_BUG_RELAY), read from
+// electron/services.local.json, which the build writes from the local environment file
+// (scripts/write-services-config.mjs). Outside the installed app, the environment comes first.
+// Nothing has a default: a missing value switches the matching feature off.
 
 const fs = require("node:fs");
 const path = require("node:path");
 
 const LOCAL_FILE = path.join(__dirname, "services.local.json");
-const KEYS = ["KAONA_API", "KAONA_SITE", "KAONA_BUG_RELAY", "KAONA_UPDATE_HOSTS", "KAONA_SHARE_URL"];
+const KEYS = ["KAONA_API", "KAONA_SITE", "KAONA_BUG_RELAY"];
 
 function readLocalFile(file) {
   try {
@@ -33,17 +33,10 @@ function cleanUrl(value) {
   }
 }
 
-/** Host suffixes (comma separated), lowercase, letters digits dots and dashes only. */
-function cleanHosts(value) {
-  return String(value || "")
-    .split(",")
-    .map((h) => h.trim().toLowerCase())
-    .filter((h) => /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(h) && h.includes("."));
-}
-
-function loadServices({ env = process.env, file = LOCAL_FILE } = {}) {
+function loadServices({ env = process.env, file = LOCAL_FILE, packaged = false } = {}) {
   const local = readLocalFile(file);
-  const pick = (key) => (env[key] !== undefined && env[key] !== "" ? env[key] : local[key]);
+  const overrides = packaged ? {} : env;
+  const pick = (key) => (overrides[key] !== undefined && overrides[key] !== "" ? overrides[key] : local[key]);
   const site = cleanUrl(pick("KAONA_SITE"));
   return {
     api: cleanUrl(pick("KAONA_API")),
@@ -52,10 +45,7 @@ function loadServices({ env = process.env, file = LOCAL_FILE } = {}) {
     approvePage: site ? `${site.replace(/^https?:\/\//i, "")}/id/approve` : "",
     downloadsUrl: site ? `${site}/downloads#kaona-files` : "",
     bugRelay: cleanUrl(pick("KAONA_BUG_RELAY")),
-    updateHosts: cleanHosts(pick("KAONA_UPDATE_HOSTS")),
-    // the share service (share links); its origin only
-    shareUrl: cleanUrl(pick("KAONA_SHARE_URL")),
   };
 }
 
-module.exports = { loadServices, cleanUrl, cleanHosts, KEYS, LOCAL_FILE };
+module.exports = { loadServices, cleanUrl, KEYS, LOCAL_FILE };

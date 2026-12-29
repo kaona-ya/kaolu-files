@@ -1,3 +1,4 @@
+import { APP_NAME } from '../config/brand.ts';
 import { PDFDocument, rgb } from 'pdf-lib';
 import type {
   DocumentMetadata,
@@ -244,7 +245,7 @@ function getMimeFromFileName(name: string): string | null {
 }
 
 /**
- * Imports an Apple Keynote (.key) or PowerPoint (.pptx) archive into Kaona Files's
+ * Imports an Apple Keynote (.key) or PowerPoint (.pptx) archive into Kaolu Files's
  * interactive workspace + PresentationDeckState.
  */
 export async function importKeynoteOrPptxFile(
@@ -368,7 +369,7 @@ async function importKeynoteZip(
 
   const pdfDoc = await PDFDocument.create();
   pdfDoc.setTitle(fileName.replace(/\.key$/i, ''));
-  pdfDoc.setCreator('Kaona Files Presentation Studio');
+  pdfDoc.setCreator(`${APP_NAME} Presentation Studio`);
 
   const slideW = 960;
   const slideH = 540;

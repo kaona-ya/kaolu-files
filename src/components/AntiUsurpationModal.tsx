@@ -14,6 +14,8 @@ import {
 import type { LoadedSourceDoc, PageAnnotation, PageDescriptor } from '../types/pdf';
 import { redactionSafeWorkspace } from '../utils/redactionSafeWorkspace';
 import { formatBytes } from '../utils/pdfEngine';
+import { useI18n } from '../i18n/I18nContext';
+import { refusalText } from '../utils/failureText';
 import {
   ANTI_USURPATION_COLORS,
   ANTI_USURPATION_PRESETS,
@@ -22,6 +24,8 @@ import {
   type AntiUsurpationConfig,
   type DossierInputPiece,
 } from '../utils/antiUsurpationEngine';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 interface AntiUsurpationModalProps {
   isOpen: boolean;
@@ -33,7 +37,8 @@ interface AntiUsurpationModalProps {
   docTitle: string;
   defaultApplicantName?: string;
   onOpenGeneratedPdfInWorkspace: (bytes: Uint8Array, title: string) => void;
-  onSavePdfToDisk: (bytes: Uint8Array, fileName: string) => Promise<void>;
+  /** False when nothing was written: no success to announce. */
+  onSavePdfToDisk: (bytes: Uint8Array, fileName: string) => Promise<boolean>;
   onNotify: (msg: string) => void;
 }
 
@@ -49,6 +54,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
   onSavePdfToDisk,
   onNotify,
 }) => {
+  const { language } = useI18n();
   const hasActiveDoc = pages.length > 0 && sourceDocs.length > 0;
   const [mode, setMode] = useState<'active-workspace' | 'multi-pieces'>(
     hasActiveDoc ? 'active-workspace' : 'multi-pieces'
@@ -121,16 +127,16 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
 
   const handleGenerate = async (action: 'open-tab' | 'save-disk') => {
     if (mode === 'active-workspace' && !hasActiveDoc) {
-      onNotify('Ouvrez d’abord un PDF ou passez en mode « Assembler plusieurs pièces ».');
+      onNotify(tx`Ouvrez d’abord un PDF ou passez en mode « Assembler plusieurs pièces ».`);
       return;
     }
     if (mode === 'multi-pieces' && pieces.length === 0) {
-      onNotify('Ajoutez au moins une pièce justificative (PDF, JPG ou PNG).');
+      onNotify(tx`Ajoutez au moins une pièce justificative (PDF, JPG ou PNG).`);
       return;
     }
 
     setIsProcessing(true);
-    setProgressMsg('Démarrage de la protection anti-usurpation…');
+    setProgressMsg(tx`Démarrage de la protection anti-usurpation…`);
     try {
       const view = await redactionSafeWorkspace({ sourceDocs, pages, annotations });
       const res = await buildAntiUsurpationDossierPdf({
@@ -154,26 +160,24 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
       if (action === 'open-tab') {
         onOpenGeneratedPdfInWorkspace(res.pdfBytes, `${config.dossierTitle || 'Document'} (Protégé)`);
         onNotify(
-          `Filigrane anti-usurpation appliqué (${res.pageCount} p. • ${formatBytes(
+          tx`Filigrane anti-usurpation appliqué (${res.pageCount} p. • ${formatBytes(
             res.pdfBytes.byteLength
           )})`
         );
         onClose();
       } else {
-        await onSavePdfToDisk(res.pdfBytes, outName);
+        if (!(await onSavePdfToDisk(res.pdfBytes, outName))) return;
         onNotify(
-          `PDF protégé enregistré (${formatBytes(res.pdfBytes.byteLength)}${
-            res.targetReached === false
-              ? ` • Meilleur résultat, au-dessus de ${config.targetMaxSizeMb} Mo`
+          tx`PDF protégé enregistré (${formatBytes(res.pdfBytes.byteLength)}${res.targetReached === false
+              ? tx` • Meilleur résultat, au-dessus de ${config.targetMaxSizeMb} Mo`
               : res.wasSizeCompressed
-                ? ` • Garanti ≤ ${config.targetMaxSizeMb} Mo`
-                : ''
-          })`
+                ? tx` • Moins de ${config.targetMaxSizeMb} Mo`
+                : ''})`
         );
       }
     } catch (err) {
       console.error('Anti-usurpation error:', err);
-      onNotify('Erreur lors de la génération du document protégé.');
+      onNotify(refusalText(err, language) ?? tx`Erreur lors de la génération du document protégé.`);
     } finally {
       setIsProcessing(false);
       setProgressMsg('');
@@ -181,7 +185,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
   };
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} unsaved={isProcessing}
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
     >
@@ -197,14 +201,14 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-white">
-                Filigrane Officiel Anti-Usurpation &amp; Dossier Justificatifs
+                {tx`Filigrane anti-usurpation & Dossier Justificatifs`}
               </h2>
               <p className="text-[11.5px] text-[var(--k-muted)]">
-                100 % hors-ligne, sans cloud • Trame quinconce anti-rognage &amp; taille garantie ≤ 2 Mo / 5 Mo
+                {tx`Fonctionne hors ligne • Trame en quinconce qui résiste au rognage, fichier de moins de 2 Mo / 5 Mo`}
               </p>
             </div>
           </div>
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
             onClick={onClose}
             className="k-btn k-btn k-btn--icon--ghost p-1.5"
@@ -226,7 +230,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
                 onClick={() => setMode('active-workspace')}
               >
 <FileCheck2 className="h-3.5 w-3.5" />
-<span className="k-lab"><span>PDF ouvert ({pages.length} p.)</span></span>
+<span className="k-lab"><span>{tx`PDF ouvert (`}{pages.length}{' '}{tx`p.)`}</span></span>
 </button>
               <button role="radio" aria-checked={mode === 'multi-pieces'}
                 type="button"
@@ -236,14 +240,14 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
                 }}
               >
 <FolderPlus className="h-3.5 w-3.5" />
-<span className="k-lab"><span>Assembler un dossier (CNI, Paies…)</span></span>
+<span className="k-lab"><span>{tx`Assembler un dossier (CNI, Paies…)`}</span></span>
 </button>
             </div>
 
             {/* Context Presets */}
             <div className="space-y-1.5">
               <label className="block text-[10.5px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-                Usage du justificatif
+                {tx`Usage du justificatif`}
               </label>
               <div className="k-seg k-seg--sm" role="radiogroup">
 <span className="k-seg__th" />
@@ -269,7 +273,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2 space-y-1">
                 <label className="block text-[10.5px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-                  Destinataire exclusif autorisé *
+                  {tx`Destinataire exclusif autorisé *`}
                 </label>
                 <input
                   type="text"
@@ -284,9 +288,9 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
               </div>
               <div className="space-y-1">
                 <label className="block text-[10.5px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-                  Date d’envoi
+                  {tx`Date d’envoi`}
                 </label>
-                <input
+                <input aria-label={tx`Date d’envoi`}
                   type="text"
                   value={config.dateStr}
                   onChange={(e) =>
@@ -300,9 +304,9 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
             {/* Secondary legal purpose */}
             <div className="space-y-1">
               <label className="block text-[10.5px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-                Sous-mention légale répétée
+                {tx`Sous-mention légale répétée`}
               </label>
-              <input
+              <input aria-label={tx`Sous-mention légale répétée`}
                 type="text"
                 value={config.purpose}
                 onChange={(e) =>
@@ -318,10 +322,10 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="font-semibold text-white">
-                      Pièces du dossier ({pieces.length})
+                      {tx`Pièces du dossier (`}{pieces.length})
                     </div>
                     <div className="text-[10.5px] text-[var(--k-dim)]">
-                      Ajoutez CNI, passeport, avis d’impôt, 3 fiches de paie, RIB (PDF ou photos JPG/PNG)
+                      {tx`Ajoutez CNI, passeport, avis d’impôt, 3 fiches de paie, RIB (PDF ou photos JPG/PNG)`}
                     </div>
                   </div>
                   <input
@@ -341,7 +345,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
                     className="k-btn k-btn--soft py-1.5 px-3 text-xs shrink-0"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    <span>Ajouter des pièces</span>
+                    <span>{tx`Ajouter des pièces`}</span>
                   </button>
                 </div>
 
@@ -355,7 +359,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
                         <span className="font-mono text-[10.5px] text-[var(--k-accent)] w-5">
                           {idx + 1}.
                         </span>
-                        <input
+                        <input aria-label={tx`Nom de la pièce`}
                           type="text"
                           value={p.pieceLabel}
                           onChange={(e) => {
@@ -392,7 +396,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
                     onChange={(e) =>
                       setConfig((prev) => ({ ...prev, dossierTitle: e.target.value }))
                     }
-                    placeholder="Titre de la page de garde (ex: Dossier Location)"
+                    placeholder={tx`Titre de la page de garde (ex: Dossier Location)`}
                     className="k-input py-1 px-2.5 text-xs"
                   />
                   <label className="flex items-center gap-2 cursor-pointer text-[11px] text-white/85">
@@ -407,7 +411,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
                       }
                       className="h-3.5 w-3.5 accent-[var(--k-accent)]"
                     />
-                    <span>Générer une page de garde avec sommaire</span>
+                    <span>{tx`Générer une page de garde avec sommaire`}</span>
                   </label>
                 </div>
               </div>
@@ -417,19 +421,19 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
             <div className="k-glass-card p-3 space-y-2 border border-white/10">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-white">
-                  Taille maximale garantie (Portails CAF / Impôts / Banques)
+                  {tx`Taille maximale (Portails CAF / Impôts / Banques)`}
                 </span>
                 <span className="text-[10.5px] font-mono text-[var(--k-accent)]">
-                  {config.targetMaxSizeMb ? `Cible ≤ ${config.targetMaxSizeMb} Mo` : 'Sans limite'}
+                  {config.targetMaxSizeMb ? tx`Cible ≤ ${config.targetMaxSizeMb} Mo` : tx`Sans limite`}
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {[
-                  { val: null, label: 'Aucune limite' },
-                  { val: 1, label: '≤ 1 Mo (Strict)' },
-                  { val: 2, label: '≤ 2 Mo (Standard Admin)' },
+                  { val: null, label: tx`Aucune limite` },
+                  { val: 1, label: tx`≤ 1 Mo (Strict)` },
+                  { val: 2, label: tx`≤ 2 Mo (la plupart des sites)` },
                   { val: 4, label: '≤ 4 Mo' },
-                  { val: 5, label: '≤ 5 Mo (Dossier complet)' },
+                  { val: 5, label: tx`≤ 5 Mo (Dossier complet)` },
                   { val: 10, label: '≤ 10 Mo' },
                 ].map((opt) => (
                   <button
@@ -455,13 +459,13 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
           <div className="lg:col-span-5 space-y-4">
             <div className="space-y-1.5">
               <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-                Aperçu temps réel de la trame anti-rognage
+                {tx`Aperçu temps réel de la trame anti-rognage`}
               </span>
               <div className="rounded-xl overflow-hidden border border-white/15 bg-black/40 shadow-inner">
                 {previewUrl && (
                   <img
                     src={previewUrl}
-                    alt="Aperçu filigrane anti-usurpation"
+                    alt={tx`Aperçu filigrane anti-usurpation`}
                     className="w-full h-auto block"
                   />
                 )}
@@ -471,7 +475,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
             {/* Color, Density & Opacity */}
             <div className="k-glass-card p-3.5 space-y-3 border border-white/10">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-[var(--k-muted)]">Teinte d’encre :</span>
+                <span className="text-[11px] text-[var(--k-muted)]">{tx`Teinte d’encre :`}</span>
                 <div className="flex items-center gap-1.5">
                   {ANTI_USURPATION_COLORS.map((c) => (
                     <button
@@ -497,13 +501,13 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-[var(--k-muted)]">Maillage :</span>
+                <span className="text-[11px] text-[var(--k-muted)]">{tx`Maillage :`}</span>
                 <div className="flex rounded-lg bg-black/35 p-0.5 border border-white/8">
                   {(
                     [
-                      { id: 'balanced', label: 'Aéré' },
-                      { id: 'dense', label: 'Serré' },
-                      { id: 'maximum', label: 'Haute Sécurité' },
+                      { id: 'balanced', label: tx`Aéré` },
+                      { id: 'dense', label: tx`Serré` },
+                      { id: 'maximum', label: tx`Dense` },
                     ] as const
                   ).map((d) => (
                     <button
@@ -526,12 +530,12 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
 
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px]">
-                  <span className="text-[var(--k-muted)]">Intensité (lisible mais indélébile)</span>
+                  <span className="text-[var(--k-muted)]">{tx`Intensité`}</span>
                   <span className="font-mono text-white">
                     {Math.round(config.opacity * 100)}%
                   </span>
                 </div>
-                <input
+                <input aria-label={tx`Intensité`}
                   type="range"
                   min={12}
                   max={38}
@@ -549,7 +553,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
               <div className="space-y-1.5 pt-1 border-t border-white/8">
                 <label className="flex items-center justify-between cursor-pointer">
                   <span className="text-[11px] text-white/85">
-                    Micro-lignes guillochées anti-gommage IA
+                    {tx`Fines lignes guillochées`}
                   </span>
                   <input
                     type="checkbox"
@@ -565,7 +569,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
                 </label>
                 <label className="flex items-center justify-between cursor-pointer">
                   <span className="text-[11px] text-white/85">
-                    Bandeau juridique de pied de page
+                    {tx`Bandeau juridique de pied de page`}
                   </span>
                   <input
                     type="checkbox"
@@ -595,7 +599,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
             ) : (
               <>
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
-                <span>Traitement 100 % local sur votre appareil — Zéro transfert réseau</span>
+                <span>{tx`Traitement 100 % local sur votre appareil — Zéro transfert réseau`}</span>
               </>
             )}
           </div>
@@ -608,7 +612,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
               className="k-btn k-btn--soft py-2 px-3.5 text-xs font-medium"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span>Ouvrir dans un nouvel onglet</span>
+              <span>{tx`Ouvrir dans un nouvel onglet`}</span>
             </button>
 
             <button
@@ -618,11 +622,11 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
               className="k-btn k-btn--primary py-2 px-4 text-xs font-semibold"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Exporter le PDF protégé</span>
+              <span>{tx`Exporter le PDF protégé`}</span>
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

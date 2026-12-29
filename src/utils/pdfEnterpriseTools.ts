@@ -1,12 +1,18 @@
+import { APP_NAME } from '../config/brand.ts';
 import {
+  PDFArray,
   PDFCheckBox,
+  PDFDict,
   PDFDocument,
   PDFDropdown,
+  PDFName,
   PDFOptionList,
   PDFRadioGroup,
+  PDFRef,
   PDFTextField,
   StandardFonts,
   rgb,
+  type PDFField,
 } from 'pdf-lib';
 import QRCode from 'qrcode';
 import type {
@@ -15,13 +21,24 @@ import type {
   DocumentSignatureVerification,
   LegalHeaderFooterConfig,
   LoadedSourceDoc,
+  PageAnnotation,
   PageDescriptor,
   PdfBookmarkItem,
   PdfFormFieldItem,
   SearchMatchItem,
 } from '../types/pdf';
+import { FormValueError } from './formValueError';
 import { getPdfjsProxy } from './pdfEngine';
+import { shownTextContent } from './shownPages';
 import { scanAndVerifyPdfSignatures } from './pdfSignatureVerify';
+import { loadWritablePdf } from './pdfProtection';
+import { embedTextFonts } from './pdfText';
+import { SEAL_STRINGS, sealTexts } from '../i18n/sealStrings';
+import type { AppLanguageCode } from '../i18n/translations';
+import { LINE_HEIGHT, fitText } from './fitText';
+import { CANVAS_FONT, deviceHasAll, drawAnyScript, fontHasAll, plainLine } from './anyScriptText';
+import { mentionString } from '../i18n/mentionStrings';
+import type { FileFingerprint } from './fileFingerprint';
 
 // ─── Helper: Convert Uint8Array to Hex String ───
 function bytesToHex(bytes: Uint8Array): string {
@@ -64,7 +81,7 @@ export async function verifyPdfDigitalSignaturesAndForms(
   let signatures: DigitalSignatureEntry[] = [];
   const formFields: PdfFormFieldItem[] = [];
 
-  // 1A. Signatures (/ByteRange + /Contents) et marqueur texte du sceau Kaona
+  // 1A. Signatures (/ByteRange + /Contents) et marqueur texte du sceau Kaolu
   try {
     signatures = await scanAndVerifyPdfSignatures(bytes);
   } catch (err) {
@@ -73,9 +90,12 @@ export async function verifyPdfDigitalSignaturesAndForms(
 
   // 1B. Inspect AcroForm interactive fields via pdf-lib
   try {
-    const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    const pdfDoc = await loadWritablePdf(bytes);
+    listLooseFields(pdfDoc);
     const form = pdfDoc.getForm();
-    const rawFields = form.getFields();
+    // Un champ recopié page par page y figure plusieurs fois : un seul par nom.
+    const allFields = form.getFields();
+    const rawFields = [...new Map(allFields.map((f) => [f.getName(), f])).values()];
 
     for (const f of rawFields) {
       const name = f.getName();
@@ -122,12 +142,13 @@ export async function verifyPdfDigitalSignaturesAndForms(
           sourceDocId,
         });
       } else if (f instanceof PDFRadioGroup) {
+        const copies = allFields.filter((c): c is PDFRadioGroup => c instanceof PDFRadioGroup && c.getName() === name);
         formFields.push({
           name,
           label: cleanLabel || name,
           type: 'radio',
-          value: f.getSelected() || '',
-          options: f.getOptions(),
+          value: copies.map((c) => c.getSelected()).find(Boolean) || '',
+          options: [...new Set(copies.flatMap((c) => c.getOptions()))],
           sourceDocId,
         });
       }
@@ -138,7 +159,7 @@ export async function verifyPdfDigitalSignaturesAndForms(
 
   return {
     verification: {
-      isSigned: signatures.length > 0,
+      isSigned: signatures.some((sig) => sig.kind === 'pdf-signature'),
       sha256Hex,
       fileSizeBytes: bytes.byteLength,
       signatures,
@@ -151,225 +172,302 @@ export async function verifyPdfDigitalSignaturesAndForms(
 }
 
 // ─── 2. Apply Filled AcroForm Values to Source PDF Bytes ───
+const isChoice = (field: unknown): field is PDFDropdown | PDFOptionList =>
+  field instanceof PDFDropdown || field instanceof PDFOptionList;
+
+/** L'option demandée, telle qu'elle est écrite dans le document (espaces de fin comprises). */
+function matchingOption(options: string[], value: string): string {
+  return options.find((o) => o === value) ?? options.find((o) => o.trim() === value.trim()) ?? value;
+}
+
+/**
+ * Inscrit au formulaire du document les champs posés sur ses pages qui n'y figurent pas : c'est le
+ * cas des pages recopiées dans un nouveau PDF.
+ */
+function listLooseFields(doc: PDFDocument): void {
+  const widgets: PDFRef[] = [];
+  for (const page of doc.getPages()) {
+    const annots = page.node.lookup(PDFName.of('Annots'));
+    if (!(annots instanceof PDFArray)) continue;
+    annots.asArray().forEach((value, i) => {
+      const dict = doc.context.lookup(value);
+      if (!(dict instanceof PDFDict) || dict.get(PDFName.of('Subtype')) !== PDFName.of('Widget')) return;
+      const ref = value instanceof PDFRef ? value : doc.context.register(dict);
+      annots.set(i, ref);
+      widgets.push(ref);
+    });
+  }
+  if (widgets.length === 0) return;
+  const acroForm = doc.catalog.getOrCreateAcroForm();
+  const listed = new Set(acroForm.getAllFields().map(([field]) => field.dict));
+  const added: PDFDict[] = [];
+  for (const widget of widgets) {
+    const chain = [widget];
+    const dictOf = (ref: PDFRef) => doc.context.lookup(ref, PDFDict);
+    for (;;) {
+      const parent = dictOf(chain[0]).get(PDFName.of('Parent'));
+      if (!(parent instanceof PDFRef) || chain.includes(parent) || !(doc.context.lookup(parent) instanceof PDFDict)) break;
+      chain.unshift(parent);
+    }
+    const root = dictOf(chain[0]);
+    if (chain.some((ref) => listed.has(dictOf(ref))) || !root.has(PDFName.of('T'))) continue;
+    // Chaque parent doit aussi mener à ses enfants : la recopie a pu ne garder que l'autre sens.
+    chain.slice(1).forEach((child, i) => {
+      const parent = dictOf(chain[i]);
+      const kids = parent.lookup(PDFName.of('Kids'));
+      if (!(kids instanceof PDFArray)) parent.set(PDFName.of('Kids'), doc.context.obj([child]));
+      else if (!kids.asArray().includes(child)) kids.push(child);
+    });
+    if (added.includes(root)) continue;
+    added.push(root);
+    acroForm.addField(chain[0]);
+  }
+  for (const root of added) {
+    // /Opt suit l'ordre des boutons : il ne garde que les libellés de ceux qui sont encore là.
+    const kids = root.lookup(PDFName.of('Kids'));
+    const labels = root.lookup(PDFName.of('Opt'));
+    if (root.get(PDFName.of('FT')) !== PDFName.of('Btn') || !(kids instanceof PDFArray) || !(labels instanceof PDFArray)) continue;
+    if (labels.size() <= kids.size()) continue;
+    const states = kids.asArray().map((kid) => {
+      const drawings = doc.context.lookup(kid, PDFDict).lookupMaybe(PDFName.of('AP'), PDFDict)?.lookup(PDFName.of('N'));
+      const on = drawings instanceof PDFDict ? drawings.keys().find((key) => key !== PDFName.of('Off')) : undefined;
+      return Number(on?.decodeText() || NaN);
+    });
+    if (states.every((i) => Number.isInteger(i) && i < labels.size())) {
+      root.set(PDFName.of('Opt'), doc.context.obj(states.map((i) => labels.get(i))));
+    }
+  }
+}
+
 export async function applyFilledFormFieldsToSourceDoc(
   sourceBytes: Uint8Array,
-  fields: PdfFormFieldItem[],
-  flattenAfterFill: boolean
+  fields: Array<Pick<PdfFormFieldItem, 'name' | 'value'>>,
+  flattenAfterFill: boolean,
+  /** Vrai : une valeur impossible à écrire est une erreur, pas un oubli. */
+  strict = false
 ): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.load(sourceBytes, { ignoreEncryption: true });
+  const pdfDoc = await loadWritablePdf(sourceBytes);
+  listLooseFields(pdfDoc);
   const form = pdfDoc.getForm();
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  // Tout ce qui sera redessiné : la saisie, mais aussi les options et les champs sans apparence.
+  const drawn = fields.map((f) => (typeof f.value === 'string' ? f.value : ''));
+  for (const field of form.getFields()) {
+    try {
+      if (isChoice(field)) drawn.push(...field.getOptions(), ...field.getSelected());
+      else if (field instanceof PDFTextField && field.needsAppearancesUpdate()) drawn.push(field.getText() || '');
+    } catch {
+      // Texte enrichi : ce champ n'est pas redessiné.
+    }
+  }
+  const fonts = await embedTextFonts(pdfDoc, drawn.join('\n'));
+  const writable = new Set(fonts.regular.getCharacterSet());
+  const textFor = (value: string) =>
+    Array.from(value).every((ch) => ch === '\n' || writable.has(ch.codePointAt(0)!)) ? value : fonts.fit(value);
 
+  const fieldsByName = new Map<string, PDFField[]>();
+  for (const field of form.getFields()) {
+    fieldsByName.set(field.getName(), [...(fieldsByName.get(field.getName()) ?? []), field]);
+  }
   for (const item of fields) {
     try {
-      const field = form.getField(item.name);
-      if (field instanceof PDFTextField && typeof item.value === 'string') {
-        field.setText(sanitizeWinAnsi(item.value));
-        field.updateAppearances(font);
-      } else if (field instanceof PDFCheckBox && typeof item.value === 'boolean') {
-        if (item.value) field.check();
-        else field.uncheck();
-      } else if (field instanceof PDFDropdown && typeof item.value === 'string') {
-        if (item.value) field.select(item.value);
-      } else if (field instanceof PDFRadioGroup && typeof item.value === 'string') {
-        if (item.value) field.select(item.value);
+      // Un champ présent sur plusieurs pages peut y être recopié : chaque copie reçoit la valeur.
+      const copies = fieldsByName.get(item.name) ?? [form.getField(item.name)];
+      for (const field of copies) {
+        if (field instanceof PDFTextField && typeof item.value === 'string') {
+          field.setText(textFor(item.value));
+          field.updateAppearances(fonts.regular);
+        } else if (field instanceof PDFCheckBox && typeof item.value === 'boolean') {
+          if (item.value) field.check();
+          else field.uncheck();
+        } else if (
+          (field instanceof PDFDropdown || field instanceof PDFOptionList || field instanceof PDFRadioGroup) &&
+          typeof item.value === 'string'
+        ) {
+          const options = field.getOptions();
+          const option = matchingOption(options, item.value);
+          // Des boutons répartis sur plusieurs pages : l'option choisie est peut-être sur une autre.
+          const elsewhere =
+            field instanceof PDFRadioGroup &&
+            !options.includes(option) &&
+            copies.some((f) => f instanceof PDFRadioGroup && f.getOptions().includes(option));
+          if (item.value && !elsewhere) field.select(option);
+          else if (field.getSelected()?.length) field.clear();
+          if (isChoice(field)) field.updateAppearances(fonts.regular);
+        }
       }
-    } catch {
-      // ignore individual field error
+    } catch (err) {
+      if (strict) throw new FormValueError(item.name, err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // Fait ici plutôt qu'à l'enregistrement : pdf-lib n'y connaît que l'alphabet latin, et un seul
+  // champ impossible à dessiner arrêterait tout. Un champ saisi, lui, doit pouvoir l'être.
+  const typedNames = new Set(fields.map((f) => f.name));
+  for (const field of form.getFields()) {
+    try {
+      if (field.needsAppearancesUpdate()) field.defaultUpdateAppearances(fonts.regular);
+    } catch (err) {
+      if (strict && typedNames.has(field.getName())) {
+        throw new FormValueError(field.getName(), err instanceof Error ? err.message : String(err));
+      }
+      // Sa valeur reste dans le champ, le lecteur PDF la dessinera.
     }
   }
 
   if (flattenAfterFill) {
     try {
-      form.flatten();
+      form.flatten({ updateFieldAppearances: false });
     } catch {
       // ignore flatten warning
     }
   }
 
-  return await pdfDoc.save();
+  return await pdfDoc.save({ updateFieldAppearances: false });
 }
 
-// ─── 3. Render Visual Cryptographic Seal Cartouche (Style eIDAS / FranceConnect+ / Yousign) ───
+/** Un nom de fichier sur une ligne : le milieu d'un nom long est remplacé par des points. */
+function lineName(name: string, max = 48): string {
+  const letters = Array.from(plainLine(name));
+  return letters.length <= max ? letters.join('') : `${letters.slice(0, max - 17).join('')}…${letters.slice(-16).join('')}`;
+}
+
+// ─── 3. Cartouche d'empreinte (texte et QR code) ───
 export async function renderCryptoSealCartoucheDataUrl(
   config: CryptoSealConfig,
-  sha256Hex: string,
-  auditUuid: string
+  file: FileFingerprint | null,
+  auditUuid: string,
+  language: AppLanguageCode
 ): Promise<string> {
   const canvas = document.createElement('canvas');
-  canvas.width = 760;
-  canvas.height = 250;
+  const [boxWidth, boxHeight] = [760, 250];
+  // Deux points par unité : le QR code reste net une fois réduit au bas d'une page.
+  canvas.width = boxWidth * 2;
+  canvas.height = boxHeight * 2;
   const ctx = canvas.getContext('2d')!;
+  ctx.scale(2, 2);
+  const { lang, texts } = sealTexts(language, deviceHasAll);
+  const rtl = lang === 'ar';
+  ctx.direction = rtl ? 'rtl' : 'ltr';
+  ctx.textAlign = rtl ? 'right' : 'left';
 
-  const dateStr = new Date().toLocaleString('fr-FR', {
-    dateStyle: 'short',
-    timeStyle: 'medium',
-  });
-
-  // Outer card background with subtle dark-emerald / royal blue official gradient
-  const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+  const grad = ctx.createLinearGradient(0, 0, boxWidth, boxHeight);
   grad.addColorStop(0, '#f8fafc');
   grad.addColorStop(1, '#eef2ff');
   ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.roundRect(4, 4, canvas.width - 8, canvas.height - 8, 16);
+  ctx.roundRect(4, 4, boxWidth - 8, boxHeight - 8, 16);
   ctx.fill();
-
-  // Official border
   ctx.lineWidth = 3;
   ctx.strokeStyle = '#1d4ed8';
   ctx.stroke();
 
-  // Top Header Banner (Tricolor / European eIDAS inspired bar)
   ctx.fillStyle = '#1e3a8a';
   ctx.beginPath();
-  ctx.roundRect(4, 4, canvas.width - 8, 46, [14, 14, 0, 0]);
+  ctx.roundRect(4, 4, boxWidth - 8, 46, [14, 14, 0, 0]);
   ctx.fill();
 
-  // Tricolor accent pill on the left of the header
-  ctx.fillStyle = '#2563eb';
-  ctx.fillRect(18, 15, 6, 24);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(24, 15, 6, 24);
-  ctx.fillStyle = '#dc2626';
-  ctx.fillRect(30, 15, 6, 24);
-
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 16px Inter, system-ui, sans-serif';
-  ctx.fillText('SCELLÉ CRYPTOGRAPHIQUE & PREUVE D’INTÉGRITÉ SHA-256', 48, 33);
-
-  // Generate QR Code encoding the cryptographic proof
   const qrPayload = JSON.stringify({
-    v: 'KAONA-EIDAS-SEAL-1',
+    v: 'KAONA-FINGERPRINT-1',
     id: auditUuid,
-    signer: config.signerFullName,
+    name: config.signerFullName,
     org: config.signerOrganization,
-    sha256: sha256Hex.slice(0, 32),
+    ...(file ? { sha256: file.sha256.toLowerCase() } : {}),
     date: new Date().toISOString(),
   });
   const qrDataUrl = await QRCode.toDataURL(qrPayload, {
-    width: 165,
+    width: 330,
     margin: 1,
+    errorCorrectionLevel: 'L',
     color: { dark: '#0f172a', light: '#ffffff' },
   });
-
   const qrImg = await new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
     img.onerror = reject;
     img.src = qrDataUrl;
   });
+  // Le QR code est du côté où finissent les lignes, chaque texte est écrit en entier dans la place restante.
+  ctx.drawImage(qrImg, rtl ? 20 : boxWidth - 185, 62, 165, 165);
+  const textWidth = boxWidth - 185 - 22 - 14;
+  const detail = (text: string, y: number, size: number, { weight = '', inset = 22, width = textWidth, height = 24 } = {}) => {
+    const font = (at: number) => `${weight}${at}px ${CANVAS_FONT}`;
+    const fitted = fitText(text, { width, height }, size, (part, at) => {
+      ctx.font = font(at);
+      return ctx.measureText(part).width;
+    });
+    ctx.font = font(fitted.size);
+    const step = fitted.size * LINE_HEIGHT;
+    fitted.lines.forEach((part, i) => ctx.fillText(part, rtl ? boxWidth - inset : inset, y + (i - (fitted.lines.length - 1) / 2) * step));
+  };
+  ctx.fillStyle = '#ffffff';
+  detail(texts.title, 33, 16, { weight: 'bold ', width: boxWidth - 44 });
 
-  ctx.drawImage(qrImg, canvas.width - 185, 62, 165, 165);
-
-  // Text details on the left
+  const row = (label: string, value: string, y: number, size: number, weight?: string) =>
+    detail(`${label}${lang === 'fr' ? ' :' : ':'} ${value || '—'}`, y, size, { weight });
   ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 18px Inter, system-ui, sans-serif';
-  ctx.fillText(
-    `Signé par : ${config.signerFullName || 'Signataire Certifié'}${
-      config.signerOrganization ? ` (${config.signerOrganization})` : ''
-    }`,
-    22,
-    82
-  );
+  row(texts.name, [config.signerFullName, config.signerOrganization && `(${config.signerOrganization})`].filter(Boolean).join(' '), 82, 18, 'bold ');
 
   ctx.fillStyle = '#334155';
-  ctx.font = '14px Inter, system-ui, sans-serif';
-  ctx.fillText(
-    `Motif : ${config.reason || 'Lu et approuvé — Signature électronique certifiée'}`,
-    22,
-    108
-  );
-  ctx.fillText(
-    `Date & Lieu : ${dateStr} • ${config.location || 'France'}`,
-    22,
-    132
-  );
-  ctx.fillText(`ID Certificat d’Audit : ${auditUuid}`, 22, 156);
+  row(texts.reason, config.reason && !deviceHasAll(plainLine(config.reason)) ? mentionString('en', 'approved') : config.reason, 108, 14);
+  const dateStr = new Date().toLocaleString(lang, { dateStyle: 'short', timeStyle: 'medium' });
+  row(texts.date, [dateStr, config.location].filter(Boolean).join(' • '), 132, 14);
+  detail(texts.reference.replace('{id}', auditUuid), 156, 14);
 
-  // SHA-256 Box
   ctx.fillStyle = '#e2e8f0';
   ctx.beginPath();
-  ctx.roundRect(20, 174, canvas.width - 220, 54, 8);
+  ctx.roundRect(rtl ? 200 : 20, 174, boxWidth - 220, 54, 8);
   ctx.fill();
-
   ctx.fillStyle = '#1e40af';
-  ctx.font = 'bold 11px monospace';
-  ctx.fillText('EMPREINTE CRYPTOGRAPHIQUE SHA-256 (ECDSA P-256) :', 30, 193);
-  ctx.fillStyle = '#0f172a';
-  ctx.font = '11.5px monospace';
-  ctx.fillText(sha256Hex.slice(0, 44).toUpperCase(), 30, 213);
+  const line = { weight: 'bold ', inset: 30, width: boxWidth - 240, height: 16 };
+  detail(file ? texts.fingerprint.replace('{file}', () => lineName(file.name)) : texts.noFingerprint, 190, 12, line);
+  detail(texts.noValue, 222, 10, { ...line, weight: '', height: 14 });
+  if (file) {
+    ctx.fillStyle = '#0f172a';
+    ctx.font = '12px monospace';
+    ctx.direction = 'ltr';
+    ctx.fillText(file.sha256.toUpperCase(), rtl ? boxWidth - 30 : 30, 207, boxWidth - 240);
+  }
 
   return canvas.toDataURL('image/png');
 }
 
-// ─── 4. Cryptographically Seal PDF (WebCrypto ECDSA P-256 + Audit Certificate Page) ───
+// ─── 4. Empreinte SHA-256 du fichier de l'onglet : page récapitulative et cartouche ───
 export async function sealPdfWithCryptographicProof(
   pdfBytes: Uint8Array,
-  config: CryptoSealConfig,
+  given: CryptoSealConfig,
   docTitle: string,
-  signaturesPlacedCount: number
-): Promise<{
-  sealedBytes: Uint8Array;
-  sha256Hex: string;
-  auditUuid: string;
-  publicKeyThumbprint: string;
-}> {
-  // 1. Compute SHA-256 of the document prior to audit page
-  const contentSha256 = await computeSha256Hex(pdfBytes);
+  itemsPlacedCount: number,
+  language: AppLanguageCode,
+  /** Le fichier que la personne peut comparer ; `null` s'il n'y en a pas un seul : aucune empreinte n'est donnée. */
+  file: FileFingerprint | null
+): Promise<{ sealedBytes: Uint8Array; auditUuid: string }> {
   const auditUuid = `KAONA-${Date.now().toString(36).toUpperCase()}-${Math.random()
     .toString(36)
     .slice(2, 8)
     .toUpperCase()}`;
 
-  // 2. Generate WebCrypto ECDSA P-256 keypair & sign the SHA-256 hash
-  let signatureHex = '';
-  let publicKeyThumbprint = '';
-  try {
-    const keyPair = await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify']
-    );
-    const copy = new Uint8Array(pdfBytes.byteLength);
-    copy.set(pdfBytes);
-    const sigBuf = await crypto.subtle.sign(
-      { name: 'ECDSA', hash: { name: 'SHA-256' } },
-      keyPair.privateKey,
-      copy.buffer
-    );
-    signatureHex = bytesToHex(new Uint8Array(sigBuf));
-
-    const spkiBuf = await crypto.subtle.exportKey('spki', keyPair.publicKey);
-    const pubHash = await crypto.subtle.digest('SHA-256', spkiBuf);
-    publicKeyThumbprint = bytesToHex(new Uint8Array(pubHash)).slice(0, 32).toUpperCase();
-  } catch {
-    signatureHex = contentSha256;
-    publicKeyThumbprint = contentSha256.slice(0, 32).toUpperCase();
-  }
-
-  const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
-  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const pdfDoc = await loadWritablePdf(pdfBytes);
+  const { regular: fontRegular, bold: fontBold } = await embedTextFonts(
+    pdfDoc,
+    [docTitle, file?.name ?? '', given.signerFullName, given.signerEmail, given.signerOrganization, given.reason, given.location, ...Object.values(SEAL_STRINGS[language])]
+      .map((text) => plainLine(text || ''))
+      .join(' ')
+  );
   const fontMono = await pdfDoc.embedFont(StandardFonts.CourierBold);
+  // Un motif dont aucune police n'a les lettres est remplacé par la mention anglaise complète.
+  const config: CryptoSealConfig =
+    given.reason && !fontHasAll(fontRegular, plainLine(given.reason)) && !deviceHasAll(plainLine(given.reason))
+      ? { ...given, reason: mentionString('en', 'approved') }
+      : given;
 
   const originalPageCount = pdfDoc.getPageCount();
-  const nowIso = new Date().toISOString();
-  const nowFr = new Date().toLocaleString('fr-FR', {
-    dateStyle: 'full',
-    timeStyle: 'medium',
-  });
+  const now = new Date();
 
-  // 3. Optionally place visual seal badge on the last page
+  // Cartouche en bas de la dernière page
   if (config.placeVisualSealBadgeOnLastPage && originalPageCount > 0) {
     const lastPage = pdfDoc.getPage(originalPageCount - 1);
     const { width } = lastPage.getSize();
-    const badgeDataUrl = await renderCryptoSealCartoucheDataUrl(
-      config,
-      contentSha256,
-      auditUuid
-    );
-    const badgePng = await pdfDoc.embedPng(badgeDataUrl);
+    const badgePng = await pdfDoc.embedPng(await renderCryptoSealCartoucheDataUrl(config, file, auditUuid, language));
     const badgeW = Math.min(250, width * 0.42);
     const badgeH = badgeW * (250 / 760);
     lastPage.drawImage(badgePng, {
@@ -380,228 +478,97 @@ export async function sealPdfWithCryptographicProof(
     });
   }
 
-  // 4. Append Full Official Audit Trail & Proof Certificate Page at the end of the PDF
+  // Page récapitulative à la fin du document
   if (config.appendAuditCertificatePage) {
+    const { lang, texts } = sealTexts(language, (text) => fontHasAll(fontRegular, text) || deviceHasAll(text));
     const pageW = 595.28;
     const pageH = 841.89;
-    const certPage = pdfDoc.addPage([pageW, pageH]);
+    const page = pdfDoc.addPage([pageW, pageH]);
+    const inner = pageW - 54 * 2;
+    const rtl = lang === 'ar';
 
-    // Header Banner
-    certPage.drawRectangle({
-      x: 0,
-      y: pageH - 95,
-      width: pageW,
-      height: 95,
-      color: rgb(0.08, 0.16, 0.36),
-    });
+    const write = async (text: string, place: Omit<Parameters<typeof drawAnyScript>[4], 'color'>, color = rgb(0.08, 0.1, 0.15), font = fontRegular) => {
+      // En arabe, la page est en miroir : libellés à droite, valeurs à leur gauche.
+      const at = { ...place, x: rtl ? pageW - place.x - place.width : place.x, rtl, color };
+      if (await drawAnyScript(pdfDoc, page, font, text, at)) return;
+      const known = new Set(font.getCharacterSet());
+      const shown = Array.from(plainLine(text), (ch) => (known.has(ch.codePointAt(0)!) ? ch : '?')).join('');
+      await drawAnyScript(pdfDoc, page, font, shown, at);
+    };
 
-    // Tricolor bar
-    certPage.drawRectangle({ x: 42, y: pageH - 68, width: 5, height: 38, color: rgb(0.15, 0.39, 0.92) });
-    certPage.drawRectangle({ x: 47, y: pageH - 68, width: 5, height: 38, color: rgb(1, 1, 1) });
-    certPage.drawRectangle({ x: 52, y: pageH - 68, width: 5, height: 38, color: rgb(0.86, 0.15, 0.15) });
+    page.drawRectangle({ x: 0, y: pageH - 95, width: pageW, height: 95, color: rgb(0.08, 0.16, 0.36) });
+    await write(texts.title, { x: 54, y: pageH - 46, width: inner, height: 20, size: 15 }, rgb(1, 1, 1), fontBold);
+    await write(texts.reference.replace('{id}', auditUuid), { x: 54, y: pageH - 67, width: inner, height: 14, size: 9.5 }, rgb(0.78, 0.85, 0.98));
+    // Ce que la page est, et n'est pas, avant toute autre information
+    const statement = file ? texts.statement.replace('{file}', () => plainLine(file.name)) : texts.noFile;
+    await write(statement, { x: 54, y: pageH - 138, width: inner, height: 70, size: 10.5 }, undefined, fontBold);
 
-    certPage.drawText(sanitizeWinAnsi('CERTIFICAT DE PREUVE & SCELLEMENT CRYPTOGRAPHIQUE'), {
-      x: 68,
-      y: pageH - 46,
-      size: 14,
-      font: fontBold,
-      color: rgb(1, 1, 1),
-    });
-    certPage.drawText(
-      sanitizeWinAnsi(
-        `Dossier d'Audit SHA-256 / ECDSA P-256 • ID : ${auditUuid}`
-      ),
-      {
-        x: 68,
-        y: pageH - 65,
-        size: 9.5,
-        font: fontRegular,
-        color: rgb(0.78, 0.85, 0.98),
-      }
-    );
-
-    let y = pageH - 135;
-
-    const drawSectionBox = (title: string, boxHeight: number) => {
-      certPage.drawRectangle({
+    let y = pageH - 186;
+    const section = async (title: string, height: number, rows: Array<[string, string]>) => {
+      page.drawRectangle({
         x: 40,
-        y: y - boxHeight,
+        y: y - height,
         width: pageW - 80,
-        height: boxHeight,
+        height,
         color: rgb(0.97, 0.98, 1),
         borderColor: rgb(0.82, 0.87, 0.95),
         borderWidth: 1,
       });
-      certPage.drawText(sanitizeWinAnsi(title), {
-        x: 54,
-        y: y - 22,
-        size: 10.5,
-        font: fontBold,
-        color: rgb(0.12, 0.25, 0.68),
-      });
+      await write(title, { x: 54, y: y - 22, width: inner, height: 16, size: 10.5 }, rgb(0.12, 0.25, 0.68), fontBold);
+      for (const [i, [label, value]] of rows.entries()) {
+        const rowY = y - 44 - i * 16;
+        await write(label, { x: 54, y: rowY, width: 152, height: 15, size: 9.5 }, rgb(0.25, 0.3, 0.4), fontBold);
+        await write(value || '—', { x: 215, y: rowY, width: pageW - 54 - 215, height: 15, size: 9.5 });
+      }
+      y -= height + 20;
     };
 
-    // Section 1: Document Info
-    drawSectionBox('1. IDENTIFICATION DU DOCUMENT SCELLÉ', 110);
-    const docLines = [
-      [`Titre du document :`, docTitle || 'Document Signé Kaona Files'],
-      [`Nombre de pages certifiées :`, `${originalPageCount} page(s) (+ 1 page de certificat d'audit)`],
-      [`Signatures & éléments apposés :`, `${Math.max(1, signaturesPlacedCount)} signature(s) / cachet(s)`],
-      [`Horodatage certifié :`, `${nowFr} (${nowIso})`],
-    ];
-    docLines.forEach(([k, v], i) => {
-      const rowY = y - 44 - i * 16;
-      certPage.drawText(sanitizeWinAnsi(k), {
-        x: 54,
-        y: rowY,
-        size: 9.5,
-        font: fontBold,
-        color: rgb(0.25, 0.3, 0.4),
-      });
-      certPage.drawText(sanitizeWinAnsi(v), {
-        x: 215,
-        y: rowY,
-        size: 9.5,
-        font: fontRegular,
-        color: rgb(0.08, 0.1, 0.15),
-      });
-    });
+    await section(texts.document, 126, [
+      [texts.file, file?.name ?? ''],
+      [texts.docTitle, docTitle],
+      [texts.pages, String(originalPageCount)],
+      [texts.items, String(itemsPlacedCount)],
+      // En arabe, la date locale et la date ISO se mêleraient sur une même ligne
+      [texts.date, lang === 'ar' ? now.toISOString() : `${now.toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'medium' })} (${now.toISOString()})`],
+    ]);
+    await section(texts.details, 110, [
+      [texts.name, [config.signerFullName, config.signerEmail && `<${config.signerEmail}>`].filter(Boolean).join(' ')],
+      [texts.organisation, config.signerOrganization],
+      [texts.reason, config.reason],
+      [texts.place, config.location],
+    ]);
+    if (file) {
+      const hash = file.sha256.toUpperCase();
+      const hashY = y - 44;
+      await section(texts.fingerprint.replace('{file}', () => lineName(file.name)), 60, []);
+      const hashX = rtl ? pageW - 54 - fontMono.widthOfTextAtSize(hash, 9) : 54;
+      page.drawText(hash, { x: hashX, y: hashY, size: 9, font: fontMono, color: rgb(0.05, 0.25, 0.55) });
+    }
 
-    y -= 130;
-
-    // Section 2: Signer Identity
-    drawSectionBox('2. IDENTITÉ DU SIGNATAIRE & CONTEXTE JURIDIQUE', 110);
-    const signerLines = [
-      [`Signataire :`, `${config.signerFullName || 'Non renseigné'}${config.signerEmail ? ` <${config.signerEmail}>` : ''}`],
-      [`Organisation / Qualité :`, config.signerOrganization || 'Signataire particulier / professionnel'],
-      [`Motif d'approbation :`, config.reason || 'Lu et approuvé — Signature électronique'],
-      [`Lieu de signature :`, config.location || 'France'],
-    ];
-    signerLines.forEach(([k, v], i) => {
-      const rowY = y - 44 - i * 16;
-      certPage.drawText(sanitizeWinAnsi(k), {
-        x: 54,
-        y: rowY,
-        size: 9.5,
-        font: fontBold,
-        color: rgb(0.25, 0.3, 0.4),
-      });
-      certPage.drawText(sanitizeWinAnsi(v), {
-        x: 215,
-        y: rowY,
-        size: 9.5,
-        font: fontRegular,
-        color: rgb(0.08, 0.1, 0.15),
-      });
-    });
-
-    y -= 130;
-
-    // Section 3: Cryptographic Hashes
-    drawSectionBox('3. EMPREINTE CRYPTOGRAPHIQUE SHA-256 & SIGNATURE ECDSA P-256', 145);
-    certPage.drawText('Empreinte SHA-256 du document (64 caracteres hexadecimaux) :', {
-      x: 54,
-      y: y - 44,
-      size: 9,
-      font: fontBold,
-      color: rgb(0.25, 0.3, 0.4),
-    });
-    certPage.drawText(contentSha256.toUpperCase(), {
-      x: 54,
-      y: y - 60,
-      size: 9,
-      font: fontMono,
-      color: rgb(0.05, 0.25, 0.55),
-    });
-
-    certPage.drawText('Empreinte de Cle Publique (Thumbprint SHA-256) :', {
-      x: 54,
-      y: y - 82,
-      size: 9,
-      font: fontBold,
-      color: rgb(0.25, 0.3, 0.4),
-    });
-    certPage.drawText(publicKeyThumbprint, {
-      x: 54,
-      y: y - 96,
-      size: 9,
-      font: fontMono,
-      color: rgb(0.1, 0.15, 0.25),
-    });
-
-    certPage.drawText('Signature numerique ECDSA P-256 :', {
-      x: 54,
-      y: y - 116,
-      size: 9,
-      font: fontBold,
-      color: rgb(0.25, 0.3, 0.4),
-    });
-    certPage.drawText(signatureHex.slice(0, 64).toUpperCase(), {
-      x: 54,
-      y: y - 130,
-      size: 8.5,
-      font: fontMono,
-      color: rgb(0.1, 0.15, 0.25),
-    });
-
-    y -= 168;
-
-    // Bottom visual cartouche with QR code
-    const cartoucheDataUrl = await renderCryptoSealCartoucheDataUrl(
-      config,
-      contentSha256,
-      auditUuid
-    );
-    const cartouchePng = await pdfDoc.embedPng(cartoucheDataUrl);
-    certPage.drawImage(cartouchePng, {
-      x: 40,
-      y: y - 165,
-      width: pageW - 80,
-      height: 165,
-    });
-
-    certPage.drawText(
-      sanitizeWinAnsi(
-        'Ce certificat atteste que le document a ete scelle cryptographiquement. Toute modification ulterieure invalidera l’empreinte SHA-256.'
-      ),
-      {
-        x: 40,
-        y: 32,
-        size: 8,
-        font: fontRegular,
-        color: rgb(0.45, 0.5, 0.58),
-      }
-    );
+    const cartouchePng = await pdfDoc.embedPng(await renderCryptoSealCartoucheDataUrl(config, file, auditUuid, language));
+    page.drawImage(cartouchePng, { x: 40, y: y - 169, width: pageW - 80, height: (pageW - 80) * (250 / 760) });
   }
 
-  // 5. Embed verifiable Kaona Cryptographic Seal marker in PDF Producer/Subject so Kaona Verifier detects it automatically
+  // Référence de l'empreinte dans les propriétés du fichier : un texte, sans valeur de preuve
   const sealMarker = `KAONA_CRYPTO_SEAL_JSON:${JSON.stringify({
     id: auditUuid,
-    signer: config.signerFullName || 'Signataire Certifié',
-    org: config.signerOrganization || '',
-    reason: config.reason || 'Signature électronique certifiée',
-    location: config.location || 'France',
-    date: new Date().toLocaleString('fr-FR'),
-    pubThumbprint: publicKeyThumbprint,
+    signer: config.signerFullName,
+    org: config.signerOrganization,
+    reason: config.reason,
+    location: config.location,
+    date: now.toLocaleString('fr-FR'),
   })}`;
-
-  pdfDoc.setProducer(`Kaona Files Cryptographic Engine (${sealMarker})`);
+  pdfDoc.setProducer(`${APP_NAME} (${sealMarker})`);
 
   const sealedBytes = await pdfDoc.save();
-  const finalSha256 = await computeSha256Hex(sealedBytes);
-
-  return {
-    sealedBytes,
-    sha256Hex: finalSha256,
-    auditUuid,
-    publicKeyThumbprint,
-  };
+  return { sealedBytes, auditUuid };
 }
 
 // ─── 5. Extract Bookmarks / Table of Contents (Native Outlines + Smart Heading Detection) ───
 export async function extractBookmarksAndTocFromWorkspace(
   sourceDocs: LoadedSourceDoc[],
-  pages: PageDescriptor[]
+  pages: PageDescriptor[],
+  annotations: PageAnnotation[]
 ): Promise<PdfBookmarkItem[]> {
   const bookmarks: PdfBookmarkItem[] = [];
 
@@ -613,7 +580,7 @@ export async function extractBookmarksAndTocFromWorkspace(
     try {
       const pdfjsDoc = await getPdfjsProxy(srcDoc);
       const page = await pdfjsDoc.getPage(pageDesc.sourcePageIndex + 1);
-      const textContent = await page.getTextContent();
+      const textContent = await shownTextContent(page, pageDesc, annotations);
       const rawItems = textContent.items as Array<{
         str?: string;
         transform?: number[];
@@ -677,6 +644,7 @@ export async function extractBookmarksAndTocFromWorkspace(
 export async function searchFullTextInWorkspace(
   sourceDocs: LoadedSourceDoc[],
   pages: PageDescriptor[],
+  annotations: PageAnnotation[],
   query: string,
   mode: 'text' | 'rgpd-email' | 'rgpd-phone' | 'rgpd-iban' | 'rgpd-nir' = 'text'
 ): Promise<SearchMatchItem[]> {
@@ -706,7 +674,7 @@ export async function searchFullTextInWorkspace(
       const pageW = viewport.width || pageDesc.width || 595;
       const pageH = viewport.height || pageDesc.height || 842;
 
-      const textContent = await page.getTextContent();
+      const textContent = await shownTextContent(page, pageDesc, annotations);
       const rawItems = textContent.items as Array<{
         str?: string;
         transform?: number[];
@@ -776,7 +744,7 @@ export async function applyLegalHeaderFooterAndBatesToPdfBytes(
 ): Promise<Uint8Array> {
   if (!config.enabled && !config.batesEnabled) return pdfBytes;
 
-  const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const pdfDoc = await loadWritablePdf(pdfBytes);
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const totalPages = pdfDoc.getPageCount();

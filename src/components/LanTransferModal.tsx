@@ -1,3 +1,4 @@
+import { APP_NAME, BRAND_NAME } from '../config/brand.ts';
 import React, { useCallback, useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -20,6 +21,8 @@ import {
 } from 'lucide-react';
 import type { LanEventPayload, LanPeerInfo, LanStatus } from '../types/pdf';
 import { useI18n } from '../i18n/I18nContext';
+import { DialogOverlay } from './DialogOverlay';
+import { tx } from '../i18n/phrases';
 
 // kaona-lan/1 (desktop, phase 1). This panel only starts actions: pairing confirmations,
 // consent sheets and destination folders are native dialogs owned by the main process.
@@ -50,15 +53,14 @@ const ERRORS_FR: Record<string, string> = {
   destination: 'Le destinataire n’a pas pu utiliser ce dossier.',
   'no-space': 'Pas assez d’espace libre chez le destinataire.',
   protected: 'Dossier système protégé : choisissez un autre dossier.',
-  share_off: 'Le service de partage n’est pas configuré sur cet appareil.',
-  'bad-link': 'Ce n’est pas un lien de partage Kaona valide.',
+  'bad-link': `Ce n’est pas un lien de partage ${BRAND_NAME} valide.`,
   type_refused: 'Ce type de fichier ne peut pas être partagé (programme, script, page web…).',
   'type-refused': 'Ce type de fichier ne peut pas être reçu (programme, script, page web…). Rien n’a été gardé.',
   'link-hash-mismatch': 'Le fichier reçu n’est pas celui du lien. Rien n’a été gardé.',
-  link_hash_mismatch: 'Le fichier reçu n’est pas celui du lien. Rien n’a été gardé.',
-  not_found: 'Fichier introuvable : l’appareil n’est pas sur ce réseau et le lien n’a pas (ou plus) de copie sur Internet.',
-  quota: 'Le service de partage a atteint sa limite du jour. Réessayez plus tard, ou partagez en réseau local seulement.',
-  unavailable: 'Le service de partage ne répond pas.',
+  not_found: `Fichier introuvable : le lien a déjà servi ou a expiré, ou l’appareil qui l’a créé n’est pas sur ce réseau avec ${APP_NAME} ouvert.`,
+  interrupted: 'La réception s’est arrêtée avant la fin. Rien n’a été gardé.',
+  'online-link': 'Les liens par Internet n’existent plus. Demandez un nouveau lien, à ouvrir sur le même réseau.',
+  unavailable: 'Ce fichier n’a pas pu être partagé.',
 };
 const ERRORS_EN: Record<string, string> = {
   'no-lan': 'No local Wi-Fi or Ethernet network found.',
@@ -75,15 +77,14 @@ const ERRORS_EN: Record<string, string> = {
   destination: 'The recipient could not use that folder.',
   'no-space': 'Not enough free space on the recipient.',
   protected: 'Protected system folder: pick another one.',
-  share_off: 'The share service is not set up on this device.',
-  'bad-link': 'This is not a valid Kaona share link.',
+  'bad-link': `This is not a valid ${BRAND_NAME} share link.`,
   type_refused: 'This type of file cannot be shared (program, script, web page…).',
   'type-refused': 'This type of file cannot be received (program, script, web page…). Nothing was kept.',
   'link-hash-mismatch': 'The file received is not the one of the link. Nothing was kept.',
-  link_hash_mismatch: 'The file received is not the one of the link. Nothing was kept.',
-  not_found: 'File not found: the device is not on this network and the link has no (or no longer an) Internet copy.',
-  quota: 'The share service reached its limit for today. Try later, or share on the local network only.',
-  unavailable: 'The share service does not answer.',
+  not_found: `File not found: the link was already used or has expired, or the device that made it is not on this network with ${APP_NAME} open.`,
+  interrupted: 'The transfer stopped before the end. Nothing was kept.',
+  'online-link': 'Internet links no longer exist. Ask for a new link and open it on the same network.',
+  unavailable: 'This file could not be shared.',
 };
 
 function formatBytes(n: number) {
@@ -114,10 +115,9 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
   const [copied, setCopied] = useState(false);
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
   const [now, setNow] = useState(Date.now());
-  const [localOnly, setLocalOnly] = useState(false);
   const [single, setSingle] = useState(false);
   const [withAddress, setWithAddress] = useState(false);
-  const [madeLink, setMadeLink] = useState<{ url: string; localOnly: boolean; r2Error?: string | null } | null>(null);
+  const [madeLink, setMadeLink] = useState<{ url: string } | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
   const [receiveUrl, setReceiveUrl] = useState('');
 
@@ -248,11 +248,11 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
     run(async () => {
       if (!api) return;
       setMadeLink(null);
-      const r = await api.createShareLink({ localOnly, single, withAddress });
+      const r = await api.createShareLink({ single, withAddress });
       setProgress(null);
       if (!r.ok || !r.url) {
         if (r.error !== 'canceled') setMessage({ tone: 'error', text: errorText(r.error) });
-      } else setMadeLink({ url: r.url, localOnly: Boolean(r.localOnly), r2Error: r.r2Error });
+      } else setMadeLink({ url: r.url });
       await refresh();
     });
 
@@ -265,7 +265,7 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
         setReceiveUrl('');
         setMessage({
           tone: 'ok',
-          text: r.via === 'lan' ? (isFr ? 'Fichier reçu en direct, sur ce réseau.' : 'File received directly, on this network.') : isFr ? 'Fichier téléchargé depuis le service de partage.' : 'File downloaded from the share service.',
+          text: isFr ? 'Fichier reçu.' : 'File received.',
           openDir: r.destDir,
         });
       } else if (r.error !== 'canceled') setMessage({ tone: 'error', text: errorText(r.error) });
@@ -279,7 +279,7 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
   const timeLeft = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}` : mmss(s));
 
   return (
-    <div className="fixed inset-0 z-[125] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 animate-fade-in" onClick={onClose}>
+    <DialogOverlay onDismiss={onClose} unsaved={busy} className="fixed inset-0 z-[125] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 animate-fade-in" onClick={onClose}>
       <div
         className="w-full max-w-3xl max-h-[92vh] overflow-y-auto rounded-2xl border shadow-2xl"
         style={{ background: 'var(--k-bg-raised)', borderColor: 'var(--k-border-strong)', color: 'var(--k-fg)' }}
@@ -294,12 +294,12 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
               <h2 className="text-sm font-semibold tracking-tight">{isFr ? 'Envoi entre appareils' : 'Send between devices'}</h2>
               <p className="text-[11px]" style={{ color: 'var(--k-fg-muted)' }}>
                 {isFr
-                  ? 'Entre appareils appairés : chiffré (TLS 1.3), chaque appareil vérifié par sa clé, rien ne passe par Internet, chaque réception vous est demandée. Un lien de partage, lui, passe aussi par le service de partage, sauf en « réseau local seulement ».'
-                  : 'Between paired devices: encrypted (TLS 1.3), each device checked by its key, nothing goes through the Internet, every incoming transfer asks you first. A share link also goes through the share service, unless “local network only”.'}
+                  ? 'Entre appareils appairés : chiffré (TLS 1.3), chaque appareil vérifié par sa clé, rien ne passe par Internet, chaque réception vous est demandée. Un lien, lui, ne demande pas d’appairage.'
+                  : 'Between paired devices: encrypted (TLS 1.3), each device checked by its key, nothing goes through the Internet, every incoming transfer asks you first. A link needs no pairing.'}
               </p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="k-btn k-btn--icon-ghost w-8 h-8 rounded-lg flex items-center justify-center">
+          <button data-dialog-close aria-label={tx`Fermer`} type="button" onClick={onClose} className="k-btn k-btn--icon-ghost w-8 h-8 rounded-lg flex items-center justify-center">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -307,7 +307,7 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
         {!api ? (
           <div className="p-5 text-xs flex items-center gap-2" style={{ color: '#fca5a5' }}>
             <AlertCircle className="w-4 h-4" />
-            {isFr ? 'Disponible dans l’application de bureau Kaona Files.' : 'Available in the Kaona Files desktop app.'}
+            {isFr ? `Disponible dans l’application de bureau ${APP_NAME}.` : `Available in the ${APP_NAME} desktop app.`}
           </div>
         ) : (
           <div className="p-5 space-y-4">
@@ -357,22 +357,18 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
             </section>
 
             {/* share links */}
-            {status?.shareOn && (
+            {status?.device && (
               <section className="rounded-xl p-3 border space-y-2.5" style={{ background: 'var(--k-surface)', borderColor: 'var(--k-border)' }}>
                 <div className="text-xs font-medium flex items-center gap-1.5">
                   <Share2 className="w-3.5 h-3.5" style={{ color: 'var(--k-accent)' }} />
-                  {isFr ? 'Partager par lien' : 'Share by link'}
+                  {isFr ? 'Lien sur le réseau local' : 'Local network link'}
                 </div>
                 <p className="text-[11px]" style={{ color: 'var(--k-fg-muted)' }}>
                   {isFr
-                    ? 'Le lien marche partout. Une appli Kaona sur le même réseau récupère le fichier en direct, sinon il vient du service de partage. Qui a le lien a le fichier, y compris dans l’historique d’une messagerie. Tant que le partage est ouvert, cet appareil répond sur le réseau local.'
-                    : 'The link works anywhere. A Kaona app on the same network fetches the file directly, otherwise it comes from the share service. Whoever has the link has the file, messaging history included. While the share is open, this device answers on the local network.'}
+                    ? `Le lien marche sur ce réseau, dans ${APP_NAME}, tant que cette appli reste ouverte. Rien ne passe par Internet. Qui a le lien a le fichier.`
+                    : `The link works on this network, in ${APP_NAME}, while this app stays open. Nothing goes through the Internet. Whoever has the link has the file.`}
                 </p>
                 <div className="flex gap-3 flex-wrap items-center text-[11px]">
-                  <label className="flex items-center gap-1.5">
-                    <input type="checkbox" checked={localOnly || single} disabled={single} onChange={(e) => setLocalOnly(e.target.checked)} />
-                    {isFr ? 'Réseau local seulement (rien sur Internet)' : 'Local network only (nothing on the Internet)'}
-                  </label>
                   <label className="flex items-center gap-1.5">
                     <input type="checkbox" checked={single} onChange={(e) => setSingle(e.target.checked)} />
                     {isFr ? 'Usage unique' : 'Single use'}
@@ -389,7 +385,7 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
                 {madeLink && (
                   <div className="space-y-1">
                     <div className="flex gap-1.5">
-                      <input readOnly value={madeLink.url} className="k-input flex-1 rounded-lg px-2 py-1.5 text-[11px] font-mono" spellCheck={false} />
+                      <input aria-label={tx`Adresse du lien`} readOnly value={madeLink.url} className="k-input flex-1 min-w-0 rounded-lg px-2 py-1.5 text-[11px] font-mono" spellCheck={false} />
                       <button
                         type="button"
                         onClick={() => {
@@ -403,21 +399,6 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
                         {isFr ? 'Copier' : 'Copy'}
                       </button>
                     </div>
-                    {madeLink.localOnly && (
-                      <div className="text-[11px]" style={{ color: 'var(--k-fg-muted)' }}>
-                        {madeLink.r2Error === 'too_large'
-                          ? isFr
-                            ? 'Trop gros pour le service de partage : ce lien ne marche que sur ce réseau, tant que cette appli reste ouverte.'
-                            : 'Too large for the share service: this link only works on this network, while this app stays open.'
-                          : madeLink.r2Error
-                          ? isFr
-                            ? 'Le service de partage n’a pas pris le fichier : ce lien ne marche que sur ce réseau, tant que cette appli reste ouverte.'
-                            : 'The share service did not take the file: this link only works on this network, while this app stays open.'
-                          : isFr
-                          ? 'Ce lien ne marche que sur ce réseau, tant que cette appli reste ouverte.'
-                          : 'This link only works on this network, while this app stays open.'}
-                      </div>
-                    )}
                   </div>
                 )}
                 {shares.length > 0 && (
@@ -448,8 +429,8 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
                   <input
                     value={receiveUrl}
                     onChange={(e) => setReceiveUrl(e.target.value)}
-                    placeholder={isFr ? 'J’ai un lien de partage (https://…)' : 'I have a share link (https://…)'}
-                    className="k-input flex-1 rounded-lg px-2 py-1.5 text-[11px]"
+                    placeholder={isFr ? 'J’ai un lien de réseau local' : 'I have a local network link'}
+                    className="k-input flex-1 min-w-0 rounded-lg px-2 py-1.5 text-[11px]"
                     spellCheck={false}
                   />
                   <button type="button" disabled={busy || !receiveUrl.trim()} onClick={receiveFromLink} className="k-btn py-1.5 px-2.5 rounded-lg text-[11px] flex items-center gap-1">
@@ -482,8 +463,8 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
                       <div className="flex-1 min-w-[220px] space-y-1.5 text-[11px]" style={{ color: 'var(--k-fg-muted)' }}>
                         <p>
                           {isFr
-                            ? 'Sur un autre PC : copiez ce lien et collez-le dans Kaona Files, rubrique « J’ai un lien d’appairage ». L’app mobile Kaona scannera ce QR.'
-                            : 'On another PC: copy this link and paste it in Kaona Files under “I have a pairing link”. The Kaona mobile app will scan this QR.'}
+                            ? `Sur un autre PC : copiez ce lien et collez-le dans ${APP_NAME}, rubrique « J’ai un lien d’appairage ». L’app mobile ${BRAND_NAME} scannera ce QR.`
+                            : `On another PC: copy this link and paste it in ${APP_NAME} under “I have a pairing link”. The ${BRAND_NAME} mobile app will scan this QR.`}
                         </p>
                         <p>
                           {isFr ? 'Valable une seule fois, ' : 'Single use, '}
@@ -535,7 +516,7 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
                     value={pasteUri}
                     onChange={(e) => setPasteUri(e.target.value)}
                     placeholder={isFr ? 'J’ai un lien d’appairage (kaona-lan://…)' : 'I have a pairing link (kaona-lan://…)'}
-                    className="k-input flex-1 rounded-lg px-2 py-1.5 text-[11px]"
+                    className="k-input flex-1 min-w-0 rounded-lg px-2 py-1.5 text-[11px]"
                     spellCheck={false}
                   />
                   <button type="button" disabled={busy || !pasteUri.trim()} onClick={pairFromLink} className="k-btn py-1.5 px-2.5 rounded-lg text-[11px]">
@@ -547,7 +528,7 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
                     value={codeAddress}
                     onChange={(e) => setCodeAddress(e.target.value)}
                     placeholder={isFr ? 'Se connecter par code à 192.168.x.x:port' : 'Connect by code to 192.168.x.x:port'}
-                    className="k-input flex-1 rounded-lg px-2 py-1.5 text-[11px]"
+                    className="k-input flex-1 min-w-0 rounded-lg px-2 py-1.5 text-[11px]"
                     spellCheck={false}
                   />
                   <button type="button" disabled={busy || !codeAddress.trim()} onClick={pairByCode} className="k-btn py-1.5 px-2.5 rounded-lg text-[11px]">
@@ -585,7 +566,7 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
                   <div key={p.id} className="rounded-lg border p-2 flex items-center gap-2 flex-wrap" style={{ borderColor: 'var(--k-border)' }}>
                     <div className="flex-1 min-w-[160px]">
                       {renaming?.id === p.id ? (
-                        <input
+                        <input data-kept aria-label={tx`Nom de l’appareil`}
                           autoFocus
                           value={renaming.value}
                           maxLength={60}
@@ -667,6 +648,6 @@ export const LanTransferModal: React.FC<LanTransferModalProps> = ({ isOpen, onCl
           </div>
         )}
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

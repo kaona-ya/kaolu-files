@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ShortcutKeys } from './ShortcutKeys';
 import { Search, CornerDownLeft } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { DialogOverlay } from './DialogOverlay';
+import { fold } from '../utils/libraryModel';
+import { shortcutLabel } from '../utils/shortcutLabel';
 
 export interface CommandPaletteAction {
   id: string;
@@ -44,12 +47,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   const filtered = useMemo(() => {
     const available = actions.filter((a) => !a.disabled);
-    const q = query.trim().toLowerCase();
+    const q = fold(query.trim());
     if (!q) return available;
     const terms = q.split(/\s+/);
     return available.filter((item) => {
-      const hay = `${item.title} ${item.subtitle || ''} ${item.category} ${item.keywords || ''}`.toLowerCase();
-      return terms.every((term) => hay.includes(term));
+      const hay = `${item.title} ${item.subtitle || ''} ${item.category} ${item.keywords || ''}`;
+      const text = fold(hay);
+      return terms.every((term) => text.includes(term));
     });
   }, [actions, query]);
 
@@ -97,7 +101,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   };
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose}
       onClick={onClose}
       className="fixed inset-0 z-[125] flex items-start justify-center bg-black/90 sm:bg-black/70 backdrop-blur-md px-3 sm:px-4"
       style={{
@@ -199,9 +203,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             <span>{t('palette.hintRun')}</span>
             <span>{t('palette.hintClose')}</span>
           </div>
-          <span className="font-mono text-[10px]">Ctrl+K</span>
+          <span className="font-mono text-[10px]">{shortcutLabel('Ctrl+K')}</span>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

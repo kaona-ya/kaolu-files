@@ -1,4 +1,4 @@
-// Kaona ID in Kaona Files: the browser sign-in flow (same module as Kaona Wheel,
+// Kao Account in Kao Files: the browser sign-in flow (same module as Kao Wheel,
 // with app "kaona-files"), the session sealed by the system keystore, the sign-out that closes it
 // on the server, and the admin flag. No network, no browser, no real timer: all are test doubles.
 import test from 'node:test';
@@ -60,7 +60,7 @@ function harness(options = {}) {
       log.opened.push(url);
       if (options.open) await options.open();
     },
-    deviceName: () => 'Kaona Files (test)',
+    deviceName: () => 'Kao Files (test)',
     approvePage: PAGE,
     onSession: (res) => {
       log.sessions.push(res);
@@ -77,14 +77,14 @@ function harness(options = {}) {
 
 test('flux navigateur : app kaona-files, code affiché, pollToken jamais hors du processus', async () => {
   assert.equal(APP_ID, 'kaona-files');
-  assert.equal(approvalUrl(CODE, 'en'), 'https://www.example.com/id/approve#code=ABCD-EFGH');
-  assert.equal(approvalUrl(CODE, 'fr'), 'https://www.example.com/id/approve?lang=fr#code=ABCD-EFGH');
+  assert.equal(approvalUrl(CODE, 'en'), 'https://www.example.com/id/approve');
+  assert.equal(approvalUrl(CODE, 'fr'), 'https://www.example.com/id/approve?lang=fr');
 
   const h = harness();
   assert.deepEqual(await h.flow.start('en'), { ok: true });
   assert.deepEqual(h.log.requests[0], {
     route: '/v1/auth/device-code',
-    body: { device: 'Kaona Files (test)', app: 'kaona-files' },
+    body: { device: 'Kao Files (test)', app: 'kaona-files' },
   });
   assert.deepEqual(h.log.opened, [approvalUrl(CODE, 'en')]);
   assert.ok(!h.log.opened[0].includes(POLL), 'poll token never in the URL');
@@ -183,7 +183,7 @@ function makeAccount(dir, api, { safe = fakeSafe(), timers = fakeTimers(), signI
     approvePage: PAGE,
     fetchImpl: api.fetchImpl,
     openExternal: async () => {},
-    deviceName: () => 'Kaona Files (test)',
+    deviceName: () => 'Kao Files (test)',
     onChange: (s) => changes.push(s),
     platform,
     signInTimers,

@@ -12,9 +12,11 @@ import './shell.css';
 import './utils/kaonaKit';
 import { installSmartScrollbars } from './core/smartScrollbars';
 import { installUiPolish } from './core/uiPolish';
+import { setAndroidBars } from './utils/androidBars';
 
 installSmartScrollbars(document);
 installUiPolish(document);
+setAndroidBars();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

@@ -1,9 +1,10 @@
 {
   "name": "kaona-pdf",
+  "desktopName": "kaolu-files.desktop",
   "private": true,
-  "version": "2.5.1",
+  "version": "2.11.1",
   "license": "FSL-1.1-ALv2",
-  "description": "Kaona Files — PDF, eBook (EPUB), Slides & Markdown Studio: Read, OCR, Sign (PAdES), Anti-Usurpation, Split View & Accounting (Windows, macOS, Ubuntu, iOS, Android & Chrome Extension)",
+  "description": "Kaolu Files — PDF, eBook (EPUB), Slides & Markdown Studio: Read, OCR, Sign (PAdES), Anti-Usurpation, Split View & Accounting (Windows, macOS, Ubuntu, iOS, Android & Chrome Extension)",
   "author": {
     "name": "Lucas Moreau (Kaonaya)"
   },
@@ -31,7 +32,7 @@
   },
   "build": {
     "appId": "fr.lucasmoreau.kaona.pdf",
-    "productName": "Kaona Files",
+    "productName": "Kaolu Files",
     "copyright": "Copyright © 2026 Lucas Moreau (Kaonaya)",
     "directories": {
       "output": "release",
@@ -52,8 +53,10 @@
     ],
     "protocols": [
       {
-        "name": "Kaona Files Protocol",
+        "name": "Kaolu Files Protocol",
         "schemes": [
+          "kaolufiles",
+          "kaofiles",
           "kaona-pdf"
         ]
       }
@@ -107,7 +110,7 @@
     "appx": {
       "identityName": "Kaonaya.KaonaFiles",
       "applicationId": "KaonaFiles",
-      "displayName": "Kaona Files",
+      "displayName": "Kaolu Files",
       "publisher": "CN=Kaonaya",
       "publisherDisplayName": "Kaonaya",
       "backgroundColor": "#958b3c",
@@ -121,7 +124,7 @@
       "addAutoLaunchExtension": false,
       "minVersion": "10.0.17763.0",
       "maxVersionTested": "10.0.19041.0",
-      "artifactName": "Kaona Files_${version}_x64.msix"
+      "artifactName": "Kaolu Files_${version}_x64.msix"
     },
     "win": {
       "icon": "build/icon.ico",
@@ -140,8 +143,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Kaona Files",
-      "artifactName": "Kaona Files_${version}_x64-setup.${ext}",
+      "shortcutName": "Kaolu Files",
+      "artifactName": "Kaolu Files_${version}_x64-setup.${ext}",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico"
@@ -155,10 +158,10 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "notarize": false,
-      "artifactName": "Kaona Files_${version}_darwin-${arch}.${ext}",
+      "artifactName": "Kaolu Files_${version}_darwin-${arch}.${ext}",
       "extendInfo": {
         "NSHumanReadableCopyright": "Copyright © 2026 Lucas Moreau (Kaonaya)",
-        "NSMicrophoneUsageDescription": "Kaona Files can record your narration when you export a presentation video."
+        "NSMicrophoneUsageDescription": "Kaolu Files can record your narration when you export a presentation video."
       },
       "target": [
         {
@@ -178,6 +181,7 @@
       ]
     },
     "deb": {
+      "packageName": "kaolu-files",
       "depends": [
         "libgtk-3-0",
         "libnotify4",
@@ -188,20 +192,28 @@
         "libatspi2.0-0",
         "libuuid1",
         "libsecret-1-0",
-        "libasound2 | libasound2t64",
+        "libasound2t64 | libasound2",
         "libgbm1"
+      ],
+      "fpm": [
+        "--replaces=kaona-pdf",
+        "--conflicts=kaona-pdf",
+        "--provides=kaona-pdf",
+        "--replaces=kao-files",
+        "--conflicts=kao-files",
+        "--provides=kao-files"
       ]
     },
     "linux": {
       "icon": "build/icon.png",
-      "artifactName": "Kaona Files_${version}_linux-${arch}.${ext}",
+      "artifactName": "Kaolu Files_${version}_linux-${arch}.${ext}",
       "maintainer": "Kaonaya",
       "vendor": "Kaonaya",
       "category": "Office",
       "synopsis": "PDF, EPUB, Slides & Markdown Studio",
       "desktop": {
         "entry": {
-          "StartupWMClass": "kaona-pdf",
+          "StartupWMClass": "kaolu-files",
           "MimeType": "application/pdf;application/epub+zip;application/vnd.comicbook+zip;application/x-fictionbook+xml;text/markdown;"
         }
       },
@@ -220,7 +232,9 @@
             "arm64"
           ]
         }
-      ]
+      ],
+      "executableName": "kaolu-files",
+      "syncDesktopName": true
     }
   },
   "dependencies": {
@@ -232,7 +246,7 @@
     "@types/qrcode": "^1.5.6",
     "jszip": "^3.10.1",
     "lucide-react": "^0.468.0",
-    "node-forge": "^1.4.3",
+    "node-forge": "^1.4.5",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.8.69",
     "qrcode": "^1.5.4",
@@ -257,7 +271,7 @@
     "resedit": "1.7.2",
     "tailwindcss": "^4.0.0",
     "typescript": "~5.6.2",
-    "vite": "^6.0.3",
+    "vite": "^6.4.6",
     "wait-on": "^8.0.1"
   }
 }

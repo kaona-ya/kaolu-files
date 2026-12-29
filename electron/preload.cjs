@@ -21,10 +21,11 @@ contextBridge.exposeInMainWorld('kaonaDesktop', {
     ipcRenderer.on('kaona:window-state', listener);
     return () => ipcRenderer.removeListener('kaona:window-state', listener);
   },
-  savePdf: (buffer, defaultName, filters) =>
-    ipcRenderer.invoke('kaona:save-pdf', { buffer, defaultName, filters }),
-  saveFileDirect: (filePath, buffer) =>
-    ipcRenderer.invoke('kaona:save-file-direct', { filePath, buffer }),
+  savePdf: (buffer, defaultName, filters, redacted, originPath, keepPath) =>
+    ipcRenderer.invoke('kaona:save-pdf', { buffer, defaultName, filters, redacted, originPath, keepPath }),
+  saveFileDirect: (filePath, buffer, redacted) =>
+    ipcRenderer.invoke('kaona:save-file-direct', { filePath, buffer, redacted }),
+  printPdf: (payload) => ipcRenderer.invoke('kaona:print-pdf', payload),
   printPages: (payload) => ipcRenderer.invoke('kaona:print-pages', payload),
   loadVault: () => ipcRenderer.invoke('kaona:load-vault'),
   saveVault: (items) => ipcRenderer.invoke('kaona:save-vault', items),
@@ -37,20 +38,22 @@ contextBridge.exposeInMainWorld('kaonaDesktop', {
   getBackgroundPrefs: () => ipcRenderer.invoke('kaona:background-get'),
   setBackgroundPrefs: (patch) => ipcRenderer.invoke('kaona:background-set', patch),
   setUiLocale: (locale) => ipcRenderer.invoke('kaona:set-ui-locale', String(locale || '')),
-  // Tray "Quit": the window checks unsaved documents, then quits or shows itself to ask
+  // Closing or quitting from outside the page: it checks unsaved documents, then leaves or shows itself to ask
+  setUnsaved: (unsaved) => ipcRenderer.invoke('kaona:unsaved', Boolean(unsaved)),
   quitApp: () => ipcRenderer.invoke('kaona:app-quit'),
   showWindow: () => ipcRenderer.invoke('kaona:win-show'),
-  onRequestQuit: (cb) => {
-    const listener = () => cb();
-    ipcRenderer.on('kaona:request-quit', listener);
-    return () => ipcRenderer.removeListener('kaona:request-quit', listener);
+  holdMenuShortcuts: (held) => ipcRenderer.invoke('kaona:hold-menu-shortcuts', Boolean(held)),
+  onRequestClose: (cb) => {
+    const listener = (_event, quit) => cb(quit === true);
+    ipcRenderer.on('kaona:request-close', listener);
+    return () => ipcRenderer.removeListener('kaona:request-close', listener);
   },
   onOpenSettings: (cb) => {
     const listener = () => cb();
     ipcRenderer.on('kaona:open-settings', listener);
     return () => ipcRenderer.removeListener('kaona:open-settings', listener);
   },
-  // Kaona ID: state only, never a token
+  // Kaolu Account: state only, never a token
   account: {
     getState: () => ipcRenderer.invoke('kaona:account-state'),
     refresh: () => ipcRenderer.invoke('kaona:account-refresh'),
@@ -105,7 +108,6 @@ contextBridge.exposeInMainWorld('kaonaDesktop', {
     copyPairLink: () => ipcRenderer.invoke('kaona:lan-pair-copy'),
     createShareLink: (opts) =>
       ipcRenderer.invoke('kaona:lan-share-create', {
-        localOnly: Boolean(opts && opts.localOnly),
         single: Boolean(opts && opts.single),
         withAddress: Boolean(opts && opts.withAddress),
       }),
@@ -126,7 +128,7 @@ contextBridge.exposeInMainWorld('kaonaDesktop', {
       'kaona:install-trusted-cert',
       payload && typeof payload === 'object' && 'cerBytes' in payload
         ? payload
-        : { cerBytes: payload, commonName: legacyCommonName || 'Kaona PAdES' }
+        : { cerBytes: payload, commonName: legacyCommonName }
     ),
   library: {
     roots: () => ipcRenderer.invoke('kaona:library-roots'),

@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'fr.lucasmoreau.kaona.files',
-  appName: 'Kaona Files',
+  appName: 'Kaolu Files',
   webDir: 'dist',
   backgroundColor: '#0b0c10',
   ios: {

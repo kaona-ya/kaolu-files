@@ -146,7 +146,7 @@ test('a TEMP that is not a temp folder is never offered', async () => {
 test('isSafeTempDir: name, drive root, and folders it must not hold', () => {
   const root = path.parse(os.tmpdir()).root;
   const home = path.join(root, 'Users', 'kaona');
-  const keepOut = [home, path.join(home, 'Documents'), path.join(home, 'AppData', 'Roaming', 'Kaona Files')];
+  const keepOut = [home, path.join(home, 'Documents'), path.join(home, 'AppData', 'Roaming', 'Kaolu Files')];
   const ok = (p) => isSafeTempDir(p, keepOut);
   assert.equal(ok(path.join(home, 'AppData', 'Local', 'Temp')), true);
   assert.equal(ok(path.join(home, 'AppData', 'Local', 'Temp', '2')), true, 'numbered session folder');

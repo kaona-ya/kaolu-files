@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Loader2, Lock, Unlock, X } from 'lucide-react';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 export interface PendingEncryptedPdfRequest {
   fileName: string;
@@ -48,7 +50,7 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
       const res = await onUnlockSubmit(password);
       if (!res.ok) {
         setErrorMsg(
-          res.error || 'Mot de passe incorrect. Veuillez vérifier votre saisie et réessayer.'
+          res.error || tx`Mot de passe incorrect. Veuillez vérifier votre saisie et réessayer.`
         );
         inputRef.current?.focus();
         inputRef.current?.select();
@@ -59,7 +61,7 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
   };
 
   return (
-    <div
+    <DialogOverlay onDismiss={() => { if (!isUnlocking) onClose(); }} data-kept
       onClick={() => {
         if (!isUnlocking) onClose();
       }}
@@ -77,7 +79,7 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-white">
-                Document PDF protégé par mot de passe
+                {tx`Document PDF protégé par mot de passe`}
               </h3>
               <p
                 className="text-xs text-[var(--k-accent)] font-mono truncate mt-0.5"
@@ -87,7 +89,7 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
               </p>
             </div>
           </div>
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
             disabled={isUnlocking}
             onClick={onClose}
@@ -98,12 +100,12 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
         </div>
 
         <p className="text-xs text-[var(--k-muted)] leading-relaxed">
-          Saisissez le mot de passe d’ouverture de ce fichier. Le déchiffrement s’effectue <strong>100 % en local</strong> sur votre appareil en conservant le texte sélectionnable.
+          {tx`Saisissez le mot de passe d’ouverture de ce fichier. Il est déchiffré sur cet appareil, et son texte reste sélectionnable.`}
         </p>
 
         <div className="space-y-1.5">
           <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-            Mot de passe du document
+            {tx`Mot de passe du document`}
           </label>
           <div className="relative flex items-center">
             <KeyRound className="h-3.5 w-3.5 text-[var(--k-accent)] absolute left-3 pointer-events-none" />
@@ -116,8 +118,8 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
                 setPassword(e.target.value);
                 if (errorMsg) setErrorMsg(null);
               }}
-              placeholder="Entrez le mot de passe…"
-              className="k-input w-full pl-9 pr-9 py-2 text-xs"
+              placeholder={tx`Entrez le mot de passe…`}
+              className="k-input k-input--icon w-full pr-9 py-2 text-xs"
               autoFocus
             />
             <button
@@ -125,7 +127,7 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
               tabIndex={-1}
               onClick={() => setShowPassword((v) => !v)}
               className="absolute right-2.5 text-white/45 hover:text-white transition"
-              title={showPassword ? 'Masquer' : 'Afficher le mot de passe'}
+              title={showPassword ? tx`Masquer` : tx`Afficher le mot de passe`}
             >
               {showPassword ? (
                 <EyeOff className="h-3.5 w-3.5" />
@@ -149,7 +151,7 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
             onClick={onClose}
             className="k-btn k-btn--ghost py-1.5 px-3.5 text-xs"
           >
-            Annuler
+            {tx`Annuler`}
           </button>
           <button
             type="submit"
@@ -159,17 +161,17 @@ export const PasswordPromptModal: React.FC<PasswordPromptModalProps> = ({
             {isUnlocking ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>Déverrouillage…</span>
+                <span>{tx`Déverrouillage…`}</span>
               </>
             ) : (
               <>
                 <Unlock className="h-3.5 w-3.5" />
-                <span>Déverrouiller et ouvrir</span>
+                <span>{tx`Déverrouiller et ouvrir`}</span>
               </>
             )}
           </button>
         </div>
       </form>
-    </div>
+    </DialogOverlay>
   );
 };

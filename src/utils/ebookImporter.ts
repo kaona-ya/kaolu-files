@@ -1,3 +1,4 @@
+import { BRAND_NAME } from '../config/brand.ts';
 import { PDFDocument } from 'pdf-lib';
 import type {
   DocumentMetadata,
@@ -10,6 +11,7 @@ import type {
 import { inspectPdfBytes } from './pdfEngine';
 import { convertMarkdownOrTextToPdfBytes } from './pdfProTools';
 import { openSafeZipFile } from './safeUnzip';
+import { tx } from '../i18n/phrases.ts';
 
 export interface ImportedEbookResult {
   sourceDoc: LoadedSourceDoc;
@@ -198,13 +200,13 @@ async function importCbzComicArchive(file: File): Promise<ImportedEbookResult> {
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
 
   if (imageEntries.length === 0) {
-    throw new Error('Aucune planche image trouvée dans cette archive .cbz');
+    throw new Error(tx`Aucune image trouvée dans cette archive .cbz`);
   }
 
   const outPdf = await PDFDocument.create();
   const cleanTitle = file.name.replace(/\.cbz$/i, '');
   outPdf.setTitle(cleanTitle);
-  outPdf.setCreator('Kaona Book & Comic Reader');
+  outPdf.setCreator(`${BRAND_NAME} Book & Comic Reader`);
 
   for (const entryName of imageEntries) {
     const raw = await zip.readBytes(entryName);
@@ -331,13 +333,13 @@ async function importEpubBook(
   if (!opfPath) {
     const fallbackOpf = zip.list().find((k) => /\.opf$/i.test(k));
     if (!fallbackOpf) {
-      throw new Error('Fichier package .opf introuvable dans cet EPUB');
+      throw new Error(tx`Cet EPUB est incomplet (fichier .opf introuvable)`);
     }
     opfPath = fallbackOpf;
   }
 
   if (!zip.has(opfPath)) {
-    throw new Error('Impossible de lire le manifeste OPF de cet EPUB');
+    throw new Error(tx`La liste du contenu de cet EPUB est illisible`);
   }
   const opfXml = parser.parseFromString(await zip.readText(opfPath), 'application/xml');
 
@@ -499,7 +501,7 @@ async function assembleBookPdfWithChaptersAndCover(params: {
   const finalPdf = await PDFDocument.create();
   finalPdf.setTitle(bookTitle);
   if (author) finalPdf.setAuthor(author);
-  finalPdf.setCreator('Kaona eBook & PDF Studio');
+  finalPdf.setCreator(`${BRAND_NAME} eBook & PDF Studio`);
 
   const bookmarks: PdfBookmarkItem[] = [];
   let pageCursor = 0;

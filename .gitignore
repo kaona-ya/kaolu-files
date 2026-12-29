@@ -40,3 +40,6 @@ vendor/ffmpeg/
 
 # Service addresses written from the local environment file at build time
 electron/services.local.json
+
+# Signing team of the local machine
+ios/Kaona.local.xcconfig

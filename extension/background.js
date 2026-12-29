@@ -1,13 +1,22 @@
-// Kaona Files — Manifest V3 Background Service Worker (Chrome / Brave / Edge / Vivaldi / Arc)
+// Kaolu Files — Manifest V3 Background Service Worker (Chrome / Brave / Edge / Vivaldi / Arc)
 // Uses Chromium 128+ native C++ declarativeNetRequest `responseHeaders` redirects so dynamic
 // authenticated PDF streams without `.pdf` in the URL (e.g. Bandcamp print_labels, Stripe, ERPs)
 // are intercepted in 0ms BEFORE Brave/Chrome's built-in MimeHandlerView PDFium viewer starts,
 // even when the MV3 Service Worker is asleep.
 
+// Same name as electron/brand.json (checked by tests/app-name.test.mjs).
+const APP_NAME = 'Kaolu Files';
+
 const STORAGE_KEYS = {
   AUTO_INTERCEPT: 'kaona_ext_auto_intercept',
   INTERCEPT_ATTACHMENTS: 'kaona_ext_intercept_attachments',
 };
+
+// `runtime.getBrowserInfo` only exists in Firefox
+const IS_FIREFOX = typeof chrome.runtime.getBrowserInfo === 'function';
+// The relay answers in one message, base64 included; Chromium refuses messages over 64 MiB
+const RELAY_MAX_BYTES = 47 * 1024 * 1024;
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
 
 // Session rule ID ranges used for temporary rules (cleaned on every service-worker start)
 const STRICT_COOKIE_RULE_ID_MIN = 9500;
@@ -26,6 +35,77 @@ function isFromKaonaViewerPage(sender) {
   if (!sender || sender.id !== chrome.runtime.id) return false;
   const viewerBase = chrome.runtime.getURL('index.html');
   return typeof sender.url === 'string' && sender.url.startsWith(viewerBase);
+}
+
+// Destination of a 3xx answer to `asked`, from its headers; null unless it is stated exactly once
+function redirectTarget(details, asked) {
+  const locations = (details.responseHeaders || []).filter((h) => h.name.toLowerCase() === 'location');
+  if (locations.length !== 1 || !locations[0].value) return null;
+  try {
+    return new URL(locations[0].value, asked).href;
+  } catch {
+    return null;
+  }
+}
+
+// Requests one address without following its redirect. `fetch` does not say where a redirect
+// leads: the destination comes from the request events of the service worker itself (tab -1).
+// Chromium reports it as a redirect event, Firefox only as the headers of the 3xx answer.
+async function fetchOneAddress(url, init) {
+  const asked = new URL(url);
+  asked.hash = '';
+  let redirectUrl = null;
+  let unsafe = false;
+  let arrived;
+  const seen = new Promise((resolve) => (arrived = resolve));
+  const soon = () => Promise.race([seen, new Promise((resolve) => setTimeout(resolve, 1000))]);
+  const ours = (details) => details.tabId === -1 && details.url === asked.href;
+  const listeners = [];
+  const listen = (event, listener, ...extra) => {
+    if (!event) return;
+    event.addListener(listener, { urls: ['http://*/*', 'https://*/*'] }, ...extra);
+    listeners.push([event, listener]);
+  };
+  if (IS_FIREFOX) {
+    const own = chrome.runtime.getURL('');
+    listen(
+      chrome.webRequest.onHeadersReceived,
+      (details) => {
+        if (!ours(details) || !details.originUrl?.startsWith(own)) return;
+        if (!REDIRECT_STATUSES.includes(details.statusCode)) return;
+        redirectUrl = redirectTarget(details, asked.href);
+        arrived();
+      },
+      ['responseHeaders']
+    );
+  } else {
+    listen(chrome.webRequest.onBeforeRedirect, (details) => {
+      if (!ours(details)) return;
+      redirectUrl = details.redirectUrl;
+      arrived();
+    });
+    // Chromium fails the request itself when the redirect leaves the web
+    listen(chrome.webRequest.onErrorOccurred, (details) => {
+      if (!ours(details)) return;
+      unsafe = details.error === 'net::ERR_UNSAFE_REDIRECT';
+      arrived();
+    });
+  }
+  try {
+    let res;
+    try {
+      res = await fetch(url, { ...init, redirect: 'manual' });
+    } catch (err) {
+      if (!IS_FIREFOX) await soon();
+      if (unsafe) return { redirected: true, redirectUrl: null };
+      throw err;
+    }
+    if (res.type !== 'opaqueredirect') return { res };
+    await soon();
+    return { redirected: true, redirectUrl };
+  } finally {
+    for (const [event, listener] of listeners) event.removeListener(listener);
+  }
 }
 
 // Remove temporary session rules left behind if a previous service worker was killed mid-request
@@ -217,15 +297,18 @@ function syncDeclarativeRedirectRules() {
           action: ACTION_ALLOW,
         });
 
-        // 2. Local file:// PDFs, EPUBs & Markdown (when file scheme access is enabled)
-        rulesSpec.push({
-          condition: {
-            regexFilter: '^file://.*\\.(pdf|epub|fb2|cbz|md|markdown)([?#].*)?$',
-            isUrlFilterCaseSensitive: false,
-            resourceTypes: ['main_frame'],
-          },
-          action: ACTION_REDIRECT,
-        });
+        // 2. Local file:// PDFs, EPUBs & Markdown (when file scheme access is enabled).
+        // Firefox extensions cannot read local files: those stay in the browser.
+        if (!IS_FIREFOX) {
+          rulesSpec.push({
+            condition: {
+              regexFilter: '^file://.*\\.(pdf|epub|fb2|cbz|md|markdown)([?#].*)?$',
+              isUrlFilterCaseSensitive: false,
+              resourceTypes: ['main_frame'],
+            },
+            action: ACTION_REDIRECT,
+          });
+        }
 
         if (supportsHeaderRules) {
           // 3. Respect explicit download attachments when interceptAttachments is OFF
@@ -351,7 +434,7 @@ function syncDeclarativeRedirectRules() {
         await chrome.action.setBadgeText({ text: 'OFF' });
       }
     } catch (err) {
-      console.error('[Kaona Files] Failed to sync DNR rules:', err);
+      console.error(`[${APP_NAME}] Failed to sync DNR rules:`, err);
     } finally {
       syncInFlight = null;
     }
@@ -382,10 +465,10 @@ chrome.webRequest.onBeforeRequest.addListener(
 );
 
 // Catch local file:// navigations even when "Allow access to file URLs" has not been toggled yet
-// so Kaona Files opens and presents the 1-click button to enable file:// access.
+// so Kaolu Files opens and presents the 1-click button to enable file:// access.
 chrome.webNavigation.onBeforeNavigate.addListener(
   (details) => {
-    if (details.frameId !== 0) return;
+    if (IS_FIREFOX || details.frameId !== 0) return;
     if (!/\.(pdf|epub|fb2|cbz|md|markdown)([?#].*)?$/i.test(details.url)) return;
 
     chrome.extension.isAllowedFileSchemeAccess(async (isAllowed) => {
@@ -407,17 +490,17 @@ function setupContextMenus() {
     chrome.contextMenus.removeAll(() => {
       chrome.contextMenus.create({
         id: 'kaona-open-link',
-        title: chrome.i18n.getMessage('ctxOpenLink') || 'Open link in Kaona Files',
+        title: chrome.i18n.getMessage('ctxOpenLink') || `Open link in ${APP_NAME}`,
         contexts: ['link'],
       });
       chrome.contextMenus.create({
         id: 'kaona-open-page',
-        title: chrome.i18n.getMessage('ctxOpenPage') || 'Open in Kaona Files',
+        title: chrome.i18n.getMessage('ctxOpenPage') || `Open in ${APP_NAME}`,
         contexts: ['page'],
       });
       chrome.contextMenus.create({
         id: 'kaona-open-studio',
-        title: chrome.i18n.getMessage('ctxOpenStudio') || 'Open Kaona Files Studio',
+        title: chrome.i18n.getMessage('ctxOpenStudio') || `Open ${APP_NAME} Studio`,
         contexts: ['action'],
       });
     });
@@ -515,15 +598,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       const postEntry = recentPostByTab.get(tabId);
       if (postEntry && postEntry.url === targetUrl && Date.now() - postEntry.time < 15000) {
-        // Verify whether the endpoint also serves the PDF via GET before redirecting
+        // Verify whether the endpoint also serves the PDF via GET before redirecting.
+        // A redirect is never followed: the document only exists as the answer to the form.
         try {
-          const probe = await fetch(targetUrl, {
+          const { res: probe, redirected } = await fetchOneAddress(targetUrl, {
             method: 'GET',
             credentials: 'include',
             cache: 'no-store',
           });
-          const probeCt = (probe.headers.get('content-type') || '').toLowerCase();
-          if (!probe.ok || !probeCt.includes('pdf')) {
+          const probeCt = (probe?.headers.get('content-type') || '').toLowerCase();
+          if (redirected || !probe.ok || !probeCt.includes('pdf')) {
             sendResponse({ ok: false, reason: 'post-only' });
             return;
           }
@@ -630,20 +714,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
 
         try {
-          const res = await fetch(targetUrl, {
+          const { res, redirected, redirectUrl } = await fetchOneAddress(targetUrl, {
             method: 'GET',
             credentials: 'include',
             cache: 'no-store',
-            redirect: 'follow',
             headers: {
               Accept: 'application/pdf,application/octet-stream,*/*;q=0.9',
             },
           });
+          if (redirected) {
+            // The viewer decides whether to go on, and asks for the next address itself
+            sendResponse({ ok: false, redirected, redirectUrl });
+            return;
+          }
           if (!res.ok) {
             sendResponse({ ok: false, status: res.status });
             return;
           }
           const buf = await res.arrayBuffer();
+          if (!IS_FIREFOX && buf.byteLength > RELAY_MAX_BYTES) {
+            sendResponse({ ok: false, tooLarge: true });
+            return;
+          }
           sendResponse({
             ok: true,
             base64: arrayBufferToBase64(buf),

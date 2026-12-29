@@ -1,4 +1,4 @@
-name: Build Kaona Files (iOS .ipa, macOS .dmg, Ubuntu .AppImage/.deb)
+name: Build Kaolu Files (iOS .ipa, macOS .dmg, Ubuntu .AppImage/.deb)
 
 on:
   workflow_dispatch:
@@ -43,7 +43,7 @@ jobs:
             build
           mkdir -p release/Payload
           cp -R ios/build/Build/Products/Release-iphoneos/App.app release/Payload/
-          cd release && zip -qry Kaona-PDF-iOS-AltStore.ipa Payload && rm -rf Payload
+          cd release && zip -qry Kaolu-Files-iOS-AltStore.ipa Payload && rm -rf Payload
 
       # dist/ still holds the mobile build of `npm run mobile:sync` (Capacitor needs 'unsafe-inline'):
       # the desktop app is packed from its own production build, as `npm run dist:mac` does.
@@ -63,7 +63,7 @@ jobs:
       - name: Upload iOS .ipa & macOS .dmg artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Kaona-PDF-iOS-and-macOS
+          name: Kaolu-Files-iOS-and-macOS
           path: |
             release/*.ipa
             release/*.dmg
@@ -101,7 +101,7 @@ jobs:
       - name: Upload Ubuntu Linux & Browser Extension artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Kaona-PDF-Ubuntu-Linux
+          name: Kaolu-Files-Ubuntu-Linux
           path: |
             release/*.AppImage
             release/*.deb
@@ -138,5 +138,5 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist-release/* --clobber
           else
-            gh release create "$TAG" dist-release/* --draft --title "Kaona Files $TAG" --generate-notes
+            gh release create "$TAG" dist-release/* --draft --title "Kaolu Files $TAG" --generate-notes
           fi

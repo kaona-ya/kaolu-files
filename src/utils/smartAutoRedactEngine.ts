@@ -1,3 +1,4 @@
+import { APP_NAME } from '../config/brand.ts';
 import { PDFDocument } from 'pdf-lib';
 import type {
   DocumentMetadata,
@@ -11,21 +12,23 @@ import type {
 import {
   clearPdfjsCache,
   exportWorkspaceToPdfBytes,
+  getPdfjsProxy,
   inspectPdfBytes,
-  renderPageToCanvas,
 } from './pdfEngine';
-import { extractEditablePdfTextLinesForPage } from './pdfPrecisionTools';
+import { assertExportPassword, withExportPassword } from './exportPassword';
+import { renderShownPage, shownTextContent } from './shownPages';
+import { letterCover, shownItemRect, type LetterOf, type PdfTextItem } from './letterPlaces';
+import { asTyped, rightToLeft, spacedOut, type LineReading } from './lineReadings';
+import { shownAnnotationTexts, type AnnotationText } from './pageAnnotationTexts';
+import { groupTextLines, type GroupedTextLine } from './pdfPrecisionTools';
 import { sanitizeAndRepairPdfBytes } from './pdfProTools';
+import type { NormalizedRect } from './redactedPages';
+import { withRedactedMark } from './redactedMark';
+import { loadWritablePdf } from './pdfProtection';
+import { asSearched, findSensitive, findSpacedOut, findSplit, isSameWord, showsIban, type LineSetting, type RoomLeft, type SensitiveKind } from './sensitivePatterns';
+import { tx } from '../i18n/phrases.ts';
 
-export type AutoRedactCategory =
-  | 'email'
-  | 'phone'
-  | 'banking'
-  | 'legal_id'
-  | 'amount'
-  | 'person_entity'
-  | 'address_ip'
-  | 'custom';
+export type AutoRedactCategory = SensitiveKind;
 
 export type RedactVisualStyle =
   | 'solid-black'
@@ -47,6 +50,14 @@ export interface AutoRedactCandidate {
   width: number;
   height: number;
   selected: boolean;
+  /** Les deux moitiés d'une donnée coupée entre deux lignes : cochées et décochées ensemble. */
+  splitId?: string;
+}
+
+export interface AutoRedactScan {
+  candidates: AutoRedactCandidate[];
+  /** Numéros des pages dont le texte ne se lit pas (scan, image) : rien n'y a été cherché. */
+  unreadablePages: number[];
 }
 
 export const AUTO_REDACT_CATEGORIES: Array<{
@@ -57,94 +68,113 @@ export const AUTO_REDACT_CATEGORIES: Array<{
 }> = [
   {
     id: 'email',
-    label: 'E-mails',
-    desc: 'Adresses électroniques personnelles & pro',
+    get label() { return tx`E-mails`; },
+    get desc() { return tx`Adresses électroniques personnelles & pro`; },
     defaultEnabled: true,
   },
   {
     id: 'phone',
-    label: 'Téléphones',
-    desc: 'Numéros mobiles/fixes FR & internationaux',
+    get label() { return tx`Téléphones`; },
+    get desc() { return tx`Numéros mobiles/fixes FR & internationaux`; },
     defaultEnabled: true,
   },
   {
     id: 'banking',
-    label: 'IBAN / Cartes / BIC',
-    desc: 'Coordonnées bancaires, RIB & cartes de paiement',
+    get label() { return tx`IBAN / Cartes / BIC`; },
+    get desc() { return tx`Coordonnées bancaires, RIB & cartes de paiement`; },
     defaultEnabled: true,
   },
   {
     id: 'legal_id',
-    label: 'NIR / SIRET / TVA / CNI',
-    desc: 'N° Sécurité sociale, SIRET/SIREN, TVA & identifiants',
+    get label() { return tx`NIR / SIRET / TVA`; },
+    get desc() { return tx`N° Sécurité sociale, SIRET/SIREN, TVA & identifiants`; },
     defaultEnabled: true,
   },
   {
     id: 'amount',
-    label: 'Montants & Salaires',
-    desc: 'Sommes en €, $, £, CHF, k€ et tarifs chiffrés',
+    get label() { return tx`Montants & Salaires`; },
+    get desc() { return tx`Sommes en €, $, £, CHF, k€ et tarifs chiffrés`; },
     defaultEnabled: false,
   },
   {
     id: 'person_entity',
-    label: 'Noms & Civilités',
-    desc: 'Noms précédés de M., Mme, Monsieur, Madame, Signé par…',
+    get label() { return tx`Noms & Civilités`; },
+    get desc() { return tx`Noms précédés de M., Mme, Monsieur, Madame, Signé par…`; },
     defaultEnabled: true,
   },
   {
     id: 'address_ip',
-    label: 'Adresses & IP',
-    desc: 'Voies postales, codes postaux + villes & IPv4',
+    get label() { return tx`Adresses & IP`; },
+    get desc() { return tx`Voies postales, codes postaux + villes & IPv4`; },
     defaultEnabled: false,
   },
   {
     id: 'custom',
-    label: 'Mots-clés / Regex perso',
-    desc: 'Noms de clients, projets ou motifs personnalisés',
+    get label() { return tx`Mots-clés / Regex perso`; },
+    get desc() { return tx`Noms de clients, projets ou motifs personnalisés`; },
     defaultEnabled: true,
   },
 ];
 
-function charRelativeWeight(ch: string): number {
-  if ('ilI1|.,:;\'!` '.includes(ch)) return 0.48;
-  if ('tfj()[]{}-/\\'.includes(ch)) return 0.65;
-  if ('mwMW@%€ŒÆ'.includes(ch)) return 1.46;
-  if (ch >= 'A' && ch <= 'Z') return 1.16;
-  return 1.0;
+/** Le rectangle sans ce qui sort de la page, jamais plus petit qu'une lettre. */
+function insidePage(rect: NormalizedRect): NormalizedRect {
+  const x = Math.max(0, rect.x);
+  const y = Math.max(0, rect.y);
+  return {
+    x,
+    y,
+    width: Math.max(0.018, Math.min(1, rect.x + rect.width) - x),
+    height: Math.max(0.015, Math.min(1, rect.y + rect.height) - y),
+  };
 }
 
-function computeSubSpanNormalizedBox(
-  line: { x: number; y: number; width: number; height: number; text: string },
-  startIdx: number,
-  endIdx: number
-): { x: number; y: number; width: number; height: number } {
-  const full = line.text;
-  let totalW = 0;
-  let beforeW = 0;
-  let matchW = 0;
-
-  for (let i = 0; i < full.length; i++) {
-    const w = charRelativeWeight(full[i]);
-    totalW += w;
-    if (i < startIdx) beforeW += w;
-    else if (i < endIdx) matchW += w;
+/** Les lettres trouvées, jusqu'au bout du mot : une ligature mal décrite par la police coupe un nom en deux. */
+function lettersToCover({ text, letters }: GroupedTextLine, category: AutoRedactCategory, start: number, end: number): LetterOf[] {
+  if (category !== 'custom') {
+    while (isSameWord(text[start], text[start - 1])) start--;
+    while (isSameWord(text[end - 1], text[end])) end++;
   }
+  return letters.slice(start, end).filter((letter): letter is LetterOf => letter !== null);
+}
 
-  if (totalW <= 0) {
-    return { x: line.x, y: line.y, width: line.width, height: line.height };
-  }
+interface ReadPage {
+  /** Les lignes, une liste par sens de lecture : la suite d'une ligne se lit dans le même sens. */
+  directions: GroupedTextLine[][];
+  /** Les champs et les zones de texte posés sur la page ; rien s'ils ne se lisent pas. */
+  annotations: AnnotationText[] | null;
+  /** Là où se voient ces lettres sur la page. */
+  coverOf: () => Promise<(letters: LetterOf[]) => NormalizedRect>;
+}
 
-  const rawX = line.x + (beforeW / totalW) * line.width;
-  const rawW = (matchW / totalW) * line.width;
-  const padX = 0.0035;
-  const padY = 0.0018;
-
-  const x = Math.max(0, rawX - padX);
-  const width = Math.max(0.018, Math.min(1 - x, rawW + padX * 2));
-  const y = Math.max(0, line.y - padY);
-  const height = Math.max(0.015, Math.min(1 - y, line.height + padY * 2));
-
-  return { x, y, width, height };
+/** Le texte de la partie visible d'une page, qu'il se lise droit, sur le côté ou à l'envers. */
+async function readPage(srcDoc: LoadedSourceDoc, pg: PageDescriptor): Promise<ReadPage> {
+  const pdfPage = await (await getPdfjsProxy(srcDoc)).getPage(pg.sourcePageIndex + 1);
+  // Tout le texte est lu : une donnée à côté d'une zone déjà posée doit être trouvée.
+  const content = await shownTextContent(pdfPage, pg, []);
+  const isVertical = (item: PdfTextItem) => Boolean(content.styles[item.fontName ?? '']?.vertical);
+  const items = (content.items as PdfTextItem[]).filter((item) => {
+    if (!item.str?.trim() || !item.transform) return false;
+    const { x, y, width, height } = shownItemRect(pdfPage, pg, item, isVertical(item));
+    return x < 1 && y < 1 && x + width > 0 && y + height > 0;
+  });
+  const viewAt = (quarters: number) =>
+    pdfPage.getViewport({ scale: 1, rotation: (((pdfPage.rotate + (pg.rotation || 0) + 90 * quarters) % 360) + 360) % 360 });
+  // Les quarts de tour à faire pour lire ce passage de gauche à droite.
+  const [a, b, c, d] = viewAt(0).transform;
+  const quartersOf = ({ transform }: PdfTextItem) => {
+    const angle = Math.atan2(b * transform![0] + d * transform![1], a * transform![0] + c * transform![1]);
+    return ((-Math.round(angle / (Math.PI / 2)) % 4) + 4) % 4;
+  };
+  const directions = [0, 1, 2, 3].map((quarters) => {
+    const { transform, width, height } = viewAt(quarters);
+    const sameWay = items.filter((item) => quartersOf(item) === quarters);
+    return groupTextLines(sameWay, content.styles, pg.id, { transform, cropX: 0, cropY: 0, effW: width, effH: height });
+  });
+  return {
+    directions,
+    annotations: await shownAnnotationTexts(pdfPage, pg).catch(() => null),
+    coverOf: () => letterCover(pdfPage, pg, items, isVertical),
+  };
 }
 
 function maskSensitivePreview(str: string): string {
@@ -165,20 +195,75 @@ function dataUrlToUint8(dataUrl: string): Uint8Array {
   return out;
 }
 
+/** En dessous, une page n'a qu'un numéro ou un tampon : le reste est une image. */
+const MIN_READABLE_CHARS = 14;
+
+/** Les lignes où peut continuer celle-ci : la suivante, et celle du dessous dans la même colonne. */
+function continuations(lines: GroupedTextLine[], i: number): number[] {
+  const line = lines[i];
+  const below = lines.findIndex((next, j) => {
+    const shared = Math.min(line.x + line.width, next.x + next.width) - Math.max(line.x, next.x);
+    return j > i && next.y > line.y + line.height * 0.5 && next.y - line.y < line.height * 3 && shared > Math.min(line.width, next.width) * 0.5;
+  });
+  return [...new Set([i + 1, below])].filter((j) => j > i && j < lines.length);
+}
+
+/** La place qui restait au bout de la ligne `i` quand le texte est passé à la ligne `j`. */
+function roomLeft(lines: GroupedTextLine[], i: number, j: number): RoomLeft {
+  const [line, next] = [lines[i], lines[j]];
+  // À côté, plus haut ou loin dessous : le texte n'est pas passé à la ligne ici.
+  if (next.y < line.y + line.height * 0.5 || next.y > line.y + line.height * 3) return 'enough';
+  const letter = next.width / next.text.length;
+  const inColumn = lines.filter(
+    (l) => Math.abs(l.x - next.x) < letter * 2 && Math.abs(l.y - line.y) < line.height * 15 && Math.abs(l.height - line.height) < line.height * 0.3
+  );
+  const room = Math.max(...inColumn.map((l) => l.x + l.width)) - (line.x + line.width);
+  if (room < letter * 1.8) return 'none';
+  return room > letter * (/^\S*/.exec(next.text)![0].length + 1) ? 'enough' : 'some';
+}
+
+interface LineSpan {
+  kind: SensitiveKind;
+  start: number;
+  end: number;
+  /** La donnée, si elle ne se lit pas telle quelle dans la ligne. */
+  text?: string;
+}
+
+const contains = (a: LineSpan, b: LineSpan) => a.start <= b.start && b.end <= a.end;
+
+/** Ce qu'une ligne ne montre que lue autrement : lettres espacées, nombres d'une phrase arabe ou hébraïque. */
+function otherwiseRead(line: GroupedTextLine, setting: LineSetting, typed: RegExp[]): LineSpan[] {
+  const readings = [
+    ...spacedOut(line).map(({ text, at }) => ({ text, at, spans: findSpacedOut(text, setting) })),
+    ...rightToLeft(line).map(({ text, at }) => ({ text, at, spans: findSensitive(text, { ...setting, custom: typed }) })),
+  ];
+  const found = readings.flatMap(({ text, at, spans }) =>
+    spans.map(({ kind, start, end }): LineSpan => {
+      const [first, last] = at.slice(start, end).reduce(([low, high], rank) => [Math.min(low, rank), Math.max(high, rank)], [Infinity, 0]);
+      return { kind, start: first, end: last + 1, text: text.slice(start, end) };
+    })
+  );
+  return found.filter((span, i) => !found.some((other, k) => k !== i && contains(other, span) && (k < i || !contains(span, other))));
+}
+
 /**
- * Scans all pages of the PDF workspace locally and returns precise sub-word bounding boxes
- * for every detected PII / confidential pattern.
+ * Scans all pages of the PDF workspace locally and returns, for every detected PII / confidential
+ * pattern, a box that covers each of its letters where the page draws them.
  */
 export async function scanWorkspaceForAutoRedaction(params: {
   pages: PageDescriptor[];
   sourceDocsMap: Map<string, LoadedSourceDoc>;
   customTermsRaw: string;
-}): Promise<AutoRedactCandidate[]> {
+}): Promise<AutoRedactScan> {
   const { pages, sourceDocsMap, customTermsRaw } = params;
   const candidates: AutoRedactCandidate[] = [];
+  const unreadablePages: number[] = [];
 
   // Parse custom terms or `/regex/flags` entries separated by commas or newlines
   const customMatchers: RegExp[] = [];
+  // Les mêmes, pour les lignes arabes et hébraïques relues.
+  const typedMatchers: RegExp[] = [];
   const rawPieces = customTermsRaw
     .split(/[,\n]+/)
     .map((s) => s.trim())
@@ -192,161 +277,128 @@ export async function scanWorkspaceForAutoRedaction(params: {
           ? slashMatch[2]
           : `${slashMatch[2]}g`;
         customMatchers.push(new RegExp(slashMatch[1], flags));
+        typedMatchers.push(new RegExp(slashMatch[1], flags));
       } catch {
         // ignore invalid regex
       }
     } else {
-      const escaped = piece.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      customMatchers.push(new RegExp(escaped, 'gi'));
+      const literal = (text: string) => new RegExp(asSearched(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      customMatchers.push(literal(piece));
+      typedMatchers.push(literal(asTyped(piece)));
     }
   }
-
-  const rules: Array<{
-    category: AutoRedactCategory;
-    label: string;
-    regex: RegExp;
-    validator?: (matchStr: string) => boolean;
-  }> = [
-    {
-      category: 'email',
-      label: 'E-mail',
-      regex: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,12}\b/g,
-    },
-    {
-      category: 'banking',
-      label: 'IBAN / Carte',
-      regex:
-        /\b(?:[A-Z]{2}\d{2}(?:[\s-]?[A-Z0-9]{4}){3,7}(?:[\s-]?[A-Z0-9]{1,3})?|(?:\d{4}[\s.-]){3}\d{4})\b/g,
-    },
-    {
-      category: 'legal_id',
-      label: 'NIR / SIRET / TVA',
-      regex:
-        /\b(?:[12][\s.]?\d{2}[\s.]?(?:0[1-9]|1[0-2]|2[AB])[\s.]?\d{2}[\s.]?\d{3}[\s.]?\d{3}(?:[\s.]?\d{2})?|FR[\s]?[0-9A-Z]{2}[\s]?\d{3}[\s]?\d{3}[\s]?\d{3}|\d{3}[\s.]\d{3}[\s.]\d{3}[\s.]\d{5})\b/g,
-    },
-    {
-      category: 'phone',
-      label: 'Téléphone',
-      regex:
-        /(?:(?:\+|00)33[\s.-]?[1-9](?:[\s.-]?\d{2}){4}|\b0[1-9](?:[\s.-]?\d{2}){4}\b|\+[1-9]\d{0,2}[\s.-]?\(?\d{2,4}\)?(?:[\s.-]?\d{2,4}){2,3})/g,
-      validator: (m) => {
-        const digits = m.replace(/\D/g, '');
-        return digits.length >= 9 && digits.length <= 14;
-      },
-    },
-    {
-      category: 'amount',
-      label: 'Montant',
-      regex:
-        /(?:\b\d{1,3}(?:[\s.,]\d{3})*(?:[.,]\d{2})?\s*(?:€|EUR|k€|M€|\$|USD|£|CHF)\b|(?:€|\$|£)\s*\d{1,3}(?:[\s.,]\d{3})*(?:[.,]\d{2})?)/gi,
-    },
-    {
-      category: 'person_entity',
-      label: 'Nom / Civilité',
-      regex:
-        /\b(?:M\.|Mme|Mlle|Monsieur|Madame|Maître|Dr\.?|Pr\.?)\s+[A-ZÀÂÄÇÉÈÊËÎÏÔÖÙÛÜŸ][a-zàâäçéèêëîïôöùûüÿ'-]+(?:\s+[A-ZÀÂÄÇÉÈÊËÎÏÔÖÙÛÜŸ][A-Za-zàâäçéèêëîïôöùûüÿ'-]+){0,2}/g,
-    },
-    {
-      category: 'address_ip',
-      label: 'Adresse / IP',
-      regex:
-        /\b(?:\d{1,4}(?:\s*(?:bis|ter))?\s+(?:rue|avenue|av\.|boulevard|bd|impasse|allée|place|chemin|route|quai)\s+[A-Za-zÀ-ÿ0-9' -]{3,34}|(?:0[1-9]|[1-8]\d|9[0-5]|97[1-6])\d{3}\s+[A-ZÀ-Ÿ][A-Za-zÀ-ÿ' -]{2,26}|(?:\d{1,3}\.){3}\d{1,3})\b/gi,
-    },
-  ];
 
   for (let pIdx = 0; pIdx < pages.length; pIdx++) {
     const pg = pages[pIdx];
     const srcDoc = sourceDocsMap.get(pg.sourceDocId);
-    if (!srcDoc) continue;
+    if (!srcDoc) {
+      unreadablePages.push(pIdx + 1);
+      continue;
+    }
 
-    const lines = await extractEditablePdfTextLinesForPage(srcDoc, pg);
+    const page = await readPage(srcDoc, pg).catch((): ReadPage | null => null);
+    const everyLine = page?.directions.flat() ?? [];
 
-    for (const line of lines) {
-      const text = line.text;
-      if (!text || text.length < 3) continue;
+    const readable = everyLine.reduce((sum, line) => sum + line.text.replace(/\s/g, '').length, 0);
+    if (readable < MIN_READABLE_CHARS || !page?.annotations) unreadablePages.push(pIdx + 1);
+    if (!page) continue;
 
-      const occupiedRanges: Array<[number, number]> = [];
-      const overlapsExisting = (s: number, e: number) =>
-        occupiedRanges.some(([os, oe]) => Math.min(e, oe) - Math.max(s, os) > 1);
+    type Found = [line: GroupedTextLine, category: AutoRedactCategory, start: number, end: number, whole?: string, splitId?: string];
+    const spans: Found[] = [];
+    const add = (...span: Found) => {
+      if (span[0].text.slice(span[2], span[3]).trim()) spans.push(span);
+    };
+    const propose = (category: AutoRedactCategory, matched: string, context: string, box: NormalizedRect, splitId?: string) => {
+      const known = AUTO_REDACT_CATEGORIES.find((c) => c.id === category);
+      candidates.push({
+        id: `red_${pIdx}_${candidates.length}_${Math.random().toString(36).slice(2, 6)}`,
+        category,
+        categoryLabel: known?.label ?? category,
+        pageId: pg.id,
+        pageNumber: pIdx + 1,
+        matchedText: matched,
+        maskedPreview: maskSensitivePreview(matched),
+        contextSnippet: context,
+        ...insidePage(box),
+        selected: known?.defaultEnabled ?? true,
+        ...(splitId ? { splitId } : {}),
+      });
+    };
+    const around = (text: string, start: number, end: number, value = text.slice(start, end)) => {
+      const [from, to] = [Math.max(0, start - 18), Math.min(text.length, end + 18)];
+      return `${from > 0 ? '…' : ''}${text.slice(from, start)}${value}${text.slice(end, to)}${to < text.length ? '…' : ''}`;
+    };
+    // Une phrase arabe ou hébraïque se montre dans son ordre de lecture, la donnée isolée de gauche à droite.
+    const readings = new Map<GroupedTextLine, LineReading | undefined>();
+    const contextOf = (line: GroupedTextLine, start: number, end: number, value: string) => {
+      if (!readings.has(line)) readings.set(line, rightToLeft(line)[0]);
+      const { text, at } = readings.get(line) ?? { text: line.text, at: [] };
+      const isInside = (rank: number) => rank >= start && rank < end;
+      const from = at.findIndex(isInside);
+      if (from < 0) return around(line.text, start, end);
+      let to = at.length;
+      while (!isInside(at[to - 1])) to--;
+      return around(text, from, to, /\p{Script=Arabic}|\p{Script=Hebrew}/u.test(value) ? undefined : `\u2066${value}\u2069`);
+    };
+    const place = (cover: (letters: LetterOf[]) => NormalizedRect, [line, category, start, end, whole, splitId]: Found) => {
+      const here = line.text.slice(start, end);
+      propose(category, whole ?? here, contextOf(line, start, end, splitId ? here : (whole ?? here)), cover(lettersToCover(line, category, start, end)), splitId);
+    };
 
-      // 1. Custom terms first (highest user priority)
-      for (const rx of customMatchers) {
-        rx.lastIndex = 0;
-        let m: RegExpExecArray | null;
-        while ((m = rx.exec(text)) !== null) {
-          const matched = m[0];
-          if (!matched.trim()) {
-            rx.lastIndex++;
-            continue;
-          }
-          const s = m.index;
-          const e = s + matched.length;
-          if (overlapsExisting(s, e)) continue;
-          occupiedRanges.push([s, e]);
-
-          const box = computeSubSpanNormalizedBox(line, s, e);
-          const ctxStart = Math.max(0, s - 18);
-          const ctxEnd = Math.min(text.length, e + 18);
-          candidates.push({
-            id: `red_${pIdx}_${candidates.length}_${Math.random().toString(36).slice(2, 6)}`,
-            category: 'custom',
-            categoryLabel: 'Mot-clé perso',
-            pageId: pg.id,
-            pageNumber: pIdx + 1,
-            matchedText: matched,
-            maskedPreview: maskSensitivePreview(matched),
-            contextSnippet: `${ctxStart > 0 ? '…' : ''}${text.slice(ctxStart, ctxEnd)}${
-              ctxEnd < text.length ? '…' : ''
-            }`,
-            ...box,
-            selected: true,
-          });
-        }
+    const bankPage = everyLine.some((line) => /\b(?:IBAN|BIC|SWIFT|RIB)\b/i.test(line.text) || showsIban(line.text));
+    page.directions.forEach((lines, direction) => {
+      const nextOf = lines.map((_, i) => continuations(lines, i));
+      const near = lines.map(() => '');
+      nextOf.forEach((nexts, i) => nexts.forEach((j) => (near[j] += ` ${lines[i].text}`)));
+      const settings = lines.map((_, i): LineSetting => ({ near: near[i], bankPage, custom: customMatchers }));
+      const found = lines.map((line, i) => findSensitive(line.text, settings[i]));
+      const splits = lines.flatMap((line, i) =>
+        nextOf[i].flatMap((j) =>
+          findSplit(line.text, lines[j].text, found[i], found[j], { ...settings[i], room: roomLeft(lines, i, j) }).map((split) => ({ ...split, i, j }))
+        )
+      );
+      lines.forEach((line, i) => {
+        const others = otherwiseRead(line, settings[i], typedMatchers).filter((other) => !found[i].some((span) => contains(span, other)));
+        // Une donnée comprise dans une autre, plus longue, n'est pas répétée.
+        const longer = [
+          ...others,
+          ...splits.flatMap(({ kind, first, second, ...at }) => (at.i === i ? [{ kind, ...first }] : at.j === i ? [{ kind, ...second }] : [])),
+        ];
+        for (const span of found[i]) if (!longer.some((other) => other.kind === span.kind && contains(other, span))) add(line, span.kind, span.start, span.end);
+        for (const { kind, start, end, text } of others) add(line, kind, start, end, text);
+      });
+      for (const { kind, text, first, second, i, j } of splits) {
+        const splitId = `split_${pIdx}_${direction}_${i}_${j}_${first.start}`;
+        add(lines[i], kind, first.start, first.end, text, splitId);
+        add(lines[j], kind, second.start, second.end, text, splitId);
       }
+    });
 
-      // 2. Built-in PII / Confidential rules
-      for (const rule of rules) {
-        rule.regex.lastIndex = 0;
-        let m: RegExpExecArray | null;
-        while ((m = rule.regex.exec(text)) !== null) {
-          const matched = m[0];
-          const s = m.index;
-          const e = s + matched.length;
-          if (rule.validator && !rule.validator(matched)) continue;
-          if (overlapsExisting(s, e)) continue;
-          occupiedRanges.push([s, e]);
-
-          const defaultCatObj = AUTO_REDACT_CATEGORIES.find(
-            (c) => c.id === rule.category
-          );
-          const box = computeSubSpanNormalizedBox(line, s, e);
-          const ctxStart = Math.max(0, s - 18);
-          const ctxEnd = Math.min(text.length, e + 18);
-
-          candidates.push({
-            id: `red_${pIdx}_${candidates.length}_${Math.random().toString(36).slice(2, 6)}`,
-            category: rule.category,
-            categoryLabel: rule.label,
-            pageId: pg.id,
-            pageNumber: pIdx + 1,
-            matchedText: matched,
-            maskedPreview: maskSensitivePreview(matched),
-            contextSnippet: `${ctxStart > 0 ? '…' : ''}${text.slice(ctxStart, ctxEnd)}${
-              ctxEnd < text.length ? '…' : ''
-            }`,
-            ...box,
-            selected: defaultCatObj ? defaultCatObj.defaultEnabled : true,
-          });
-        }
+    for (const { lines, label, box } of page.annotations ?? []) {
+      const setting: LineSetting = { near: label, bankPage, custom: customMatchers };
+      const found = lines.map((line) => findSensitive(line, setting));
+      const halves = lines.slice(1).flatMap((next, i) => findSplit(lines[i], next, found[i], found[i + 1], setting));
+      const text = lines.join(' ');
+      const kept = new Set<string>();
+      // Une valeur coupée d'abord : ses morceaux ne sont pas proposés une seconde fois.
+      for (const value of [...halves, ...found.flatMap((spans, i) => spans.map(({ kind, start, end }) => ({ kind, text: lines[i].slice(start, end) })))]) {
+        if (!value.text.trim() || kept.has(value.kind + value.text)) continue;
+        if (halves.some((half) => half !== value && half.kind === value.kind && half.text !== value.text && half.text.includes(value.text))) continue;
+        kept.add(value.kind + value.text);
+        const start = Math.max(0, text.indexOf(value.text));
+        propose(value.kind, value.text, around(text, start, start + value.text.length), box);
       }
     }
+    if (spans.length === 0) continue;
+    const cover = await page.coverOf();
+    spans.forEach((span) => place(cover, span));
   }
 
-  return candidates;
+  return { candidates, unreadablePages };
 }
 
 /**
- * Converts selected `AutoRedactCandidate` items into Kaona `PageAnnotation` blocks.
+ * Converts selected `AutoRedactCandidate` items into Kaolu `PageAnnotation` blocks.
  */
 export function buildRedactionAnnotations(
   selectedCandidates: AutoRedactCandidate[],
@@ -402,9 +454,15 @@ export function buildRedactionAnnotations(
 
 /**
  * Produces an irreversibly redacted PDF where any page containing redactions
- * has its underlying PDF text stream physically destroyed (240 DPI bitmap burn-in)
+ * has its underlying PDF text stream physically destroyed (the page is saved as an image, bars included)
  * while untouched pages remain crisp vector PDF, followed by anti-tracking XMP/metadata purge.
  */
+/** Ici un effacement en blanc compte comme un caviardage : la page devient une image. */
+export const withNewRedactions = (existing: PageAnnotation[], added: Record<string, PageAnnotation[]>): PageAnnotation[] =>
+  [...existing, ...Object.values(added).flat()].map((a) =>
+    a.type === 'whiteout' ? { ...a, type: 'redact', backgroundColor: a.backgroundColor || '#ffffff', color: a.color || '#0f172a' } : a
+  );
+
 export async function compileDestructivelyRedactedPdfBytes(params: {
   sourceDocs: LoadedSourceDoc[];
   pages: PageDescriptor[];
@@ -414,6 +472,8 @@ export async function compileDestructivelyRedactedPdfBytes(params: {
   metadata: DocumentMetadata;
   magic?: MagicEnhancementConfig;
   flattenAllPages?: boolean;
+  /** Le mot de passe d'export, appliqué au fichier terminé. */
+  password?: Parameters<typeof withExportPassword>[1];
 }): Promise<Uint8Array> {
   const {
     sourceDocs,
@@ -424,10 +484,11 @@ export async function compileDestructivelyRedactedPdfBytes(params: {
     metadata,
     magic,
     flattenAllPages = false,
+    password = {},
   } = params;
+  assertExportPassword(password);
 
-  const extraAnns = Object.values(newRedactionsByPage).flat();
-  const mergedAnns = [...existingAnnotations, ...extraAnns];
+  const mergedAnns = withNewRedactions(existingAnnotations, newRedactionsByPage);
 
   const baseSettings: ExportSettings = {
     format: 'pdf',
@@ -452,54 +513,31 @@ export async function compileDestructivelyRedactedPdfBytes(params: {
       author: '',
       subject: '',
       keywords: '',
-      creator: 'Kaona Files Redaction Engine',
-      producer: 'Kaona Files Anti-Extraction',
+      creator: `${APP_NAME} Redaction Engine`,
+      producer: `${APP_NAME} Anti-Extraction`,
     },
     exportSettings: baseSettings,
     magic,
   });
 
-  // Step 2: Determine which page indices contain any redaction/whiteout so their text stream is physically destroyed!
-  const redactedPageIds = new Set(
-    mergedAnns
-      .filter((a) => (a.type === 'redact' || a.type === 'whiteout') && !a.isTemporary)
-      .map((a) => a.pageId)
-  );
+  if (!flattenAllPages) return withExportPassword(visualBytes, password);
 
+  // Step 2: les autres pages deviennent des images aussi.
   const { sourceDoc: tempSrc, pages: tempPages } = await inspectPdfBytes(
     visualBytes,
     'redact-stage.pdf'
   );
-  const srcVectorPdf = await PDFDocument.load(visualBytes, { ignoreEncryption: true });
   const outPdf = await PDFDocument.create();
   const canvas = document.createElement('canvas');
-
-  // The export skips pages whose source document is missing: pair by the same filter, not by raw index
-  const exportedPages = pages.filter((p) => sourceDocs.some((s) => s.id === p.sourceDocId));
-
-  for (let i = 0; i < tempPages.length; i++) {
-    const origPage = exportedPages[i];
-    const mustDestroyStream =
-      flattenAllPages || (origPage ? redactedPageIds.has(origPage.id) : true);
-
-    if (mustDestroyStream) {
-      await renderPageToCanvas(tempSrc, tempPages[i], canvas, 2.4, false);
-      const jpgBytes = dataUrlToUint8(canvas.toDataURL('image/jpeg', 0.92));
-      const jpgImg = await outPdf.embedJpg(jpgBytes);
-      const p = outPdf.addPage([tempPages[i].width, tempPages[i].height]);
-      p.drawImage(jpgImg, {
-        x: 0,
-        y: 0,
-        width: tempPages[i].width,
-        height: tempPages[i].height,
-      });
-    } else {
-      const [copied] = await outPdf.copyPages(srcVectorPdf, [i]);
-      outPdf.addPage(copied);
-    }
+  const scale = 2.4;
+  for (const page of tempPages) {
+    await renderShownPage(tempSrc, page, [], canvas, scale, false);
+    const jpgImg = await outPdf.embedJpg(dataUrlToUint8(canvas.toDataURL('image/jpeg', 0.92)));
+    const size = { width: canvas.width / scale, height: canvas.height / scale };
+    outPdf.addPage([size.width, size.height]).drawImage(jpgImg, { x: 0, y: 0, ...size });
   }
 
   clearPdfjsCache(tempSrc.id);
   const savedBytes = await outPdf.save({ useObjectStreams: true });
-  return sanitizeAndRepairPdfBytes(savedBytes, false);
+  return withExportPassword(await withRedactedMark(await sanitizeAndRepairPdfBytes(savedBytes, false)), password);
 }

@@ -74,7 +74,7 @@ import {
 } from '../utils/libraryModel';
 
 interface LibraryExplorerProps {
-  /** Opens a supported file in Kaona Files (absolute path). */
+  /** Opens a supported file in Kaolu Files (absolute path). */
   onOpenPath: (filePath: string) => Promise<boolean> | boolean;
   /** Opens a document read from inside an archive. */
   onOpenPayload?: (payload: unknown) => void;
@@ -598,7 +598,7 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
           setSortDesc(false);
         }
       }}
-      className={`${className} text-start hover:text-white truncate`}
+      className={`${className} -my-1 py-1 text-start hover:text-white truncate`}
     >
       {label}
       {sortKey === key ? (sortDesc ? ' ↓' : ' ↑') : ''}

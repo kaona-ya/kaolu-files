@@ -23,6 +23,7 @@ import {
   type Conflict,
   type RefusalCode,
 } from '../../core/userShortcuts';
+import { isQuestionOpen } from '../../utils/askQuestion';
 
 type Tr = (key: Parameters<typeof shortcutString>[1], vars?: Record<string, string>) => string;
 
@@ -64,7 +65,7 @@ export const ShortcutsHost: React.FC<{ language: AppLanguageCode }> = ({ languag
   // In-app shortcuts: capture phase, so a custom combo wins over the page's own handlers.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (recordId) return;
+      if (recordId || isQuestionOpen()) return;
       const combo = comboFromEvent(e);
       if (!combo) return;
       const cmd = commandForCombo(combo);

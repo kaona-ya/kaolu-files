@@ -1,6 +1,6 @@
 import type { LibraryEntry, LibraryRoot } from '../types/pdf';
 
-/** Types Kaona Files opens itself (same list as SUPPORTED_EXT_REGEX in electron/main.cjs). */
+/** Types Kaolu Files opens itself (same list as SUPPORTED_EXT_REGEX in electron/main.cjs). */
 export const LIBRARY_OPENABLE_EXT = new Set([
   'pdf', 'epub', 'fb2', 'cbz', 'md', 'markdown', 'mdx', 'txt', 'key', 'pptx', 'docx', 'odt',
   'xlsx', 'csv', 'tsv', 'html', 'htm', 'png', 'jpg', 'jpeg', 'webp', 'bmp',
@@ -34,7 +34,7 @@ export function sortEntries(
   });
 }
 
-function fold(s: string): string {
+export function fold(s: string): string {
   return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 }
 

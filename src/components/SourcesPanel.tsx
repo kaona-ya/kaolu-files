@@ -8,6 +8,7 @@ import {
   FileText,
   Fingerprint,
   Folder,
+  FolderOpen,
   FolderPlus,
   HardDrive,
   Image as ImageIcon,
@@ -21,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
+import { useBackHandler } from '../utils/edgeSwipeBack';
 import { useI18n } from '../i18n/I18nContext';
 import { mobileString } from '../i18n/mobileStrings';
 import {
@@ -32,15 +34,23 @@ import {
   type FileSource,
   type SourceEntry,
 } from '../sources/folderSources';
+import { askQuestion } from '../utils/askQuestion';
 
-/** Where a source folder usually comes from (product names, not translated). */
-const PROVIDERS = [
-  { name: 'iCloud Drive', Icon: Cloud },
-  { name: 'Nextcloud', Icon: Cloud },
-  { name: 'Storage Box', Icon: Server },
+/** Where a source folder usually comes from on iOS (generic labels, translated below). */
+const PROVIDERS_IOS = [
+  { key: 'providerCloud', Icon: Cloud },
+  { key: 'providerServer', Icon: Server },
 ] as const;
 
 /** On Android the folder picker shows the phone storage, SD cards and DocumentsProviders. */
+const IS_IOS = (() => {
+  try {
+    return Capacitor.getPlatform() === 'ios';
+  } catch {
+    return false;
+  }
+})();
+
 const IS_ANDROID = (() => {
   try {
     return Capacitor.getPlatform() === 'android';
@@ -49,7 +59,7 @@ const IS_ANDROID = (() => {
   }
 })();
 
-/** Extensions Kaona Files opens (same set as the "Open with" bridge). */
+/** Extensions Kaolu Files opens (same set as the "Open with" bridge). */
 const OPENABLE_EXT = new Set([
   'pdf', 'epub', 'cbz', 'fb2', 'key', 'pptx', 'docx', 'odt', 'xlsx',
   'md', 'markdown', 'mdx', 'html', 'htm', 'csv', 'tsv', 'txt',
@@ -71,7 +81,7 @@ function formatSize(bytes?: number): string {
 }
 
 interface SourcesPanelProps {
-  /** Opens a file read from a source in Kaona Files (same path as "Open with"). */
+  /** Opens a file read from a source in Kaolu Files (same path as "Open with"). */
   onOpenFile: (bytes: Uint8Array, name: string, ext: string) => Promise<void> | void;
   showToast?: (message: string) => void;
   /** Fingerprint (SHA-256) of a file read from a source; shows a button on each file row. */
@@ -80,7 +90,7 @@ interface SourcesPanelProps {
 
 /**
  * "Sources" section of the mobile Library: the app's own folder plus folders added from the system
- * picker (iCloud Drive, Nextcloud, an SMB server connected in Files such as the Storage Box), and a
+ * picker (cloud storage, or a network server connected in Files), and a
  * full-screen explorer to browse them and open documents.
  */
 export const SourcesPanel: React.FC<SourcesPanelProps> = ({ onOpenFile, showToast, onHashFile }) => {
@@ -90,10 +100,9 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({ onOpenFile, showToas
       IS_ANDROID
         ? [
             { name: mobileString(language, 'providerPhone'), Icon: Smartphone },
-            { name: 'Nextcloud', Icon: Cloud },
-            { name: 'Google Drive', Icon: Cloud },
+            { name: mobileString(language, 'providerCloud'), Icon: Cloud },
           ]
-        : PROVIDERS,
+        : PROVIDERS_IOS.map(({ key, Icon }) => ({ name: mobileString(language, key), Icon })),
     [language]
   );
   const [sources, setSources] = useState<FileSource[]>([]);
@@ -120,6 +129,8 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({ onOpenFile, showToas
       s.info.kind === 'local'
         ? IS_ANDROID
           ? mobileString(language, 'thisDeviceAndroid')
+          : IS_IOS
+          ? mobileString(language, 'appFolder')
           : t('sources.thisDevice')
         : s.info.name,
     [t, language]
@@ -139,7 +150,12 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({ onOpenFile, showToas
 
   const handleRemove = async (s: FileSource) => {
     setMenuFor(null);
-    if (!window.confirm(t('sources.removeConfirm', { name: s.info.name }))) return;
+    const accepted = await askQuestion({
+      title: t('sources.remove'),
+      body: t('sources.removeConfirm', { name: s.info.name }),
+      confirm: t('sources.remove'),
+    });
+    if (!accepted) return;
     try {
       await removeFileSource(s.info.id);
       await refreshSources();
@@ -183,6 +199,10 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({ onOpenFile, showToas
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-[13px] font-semibold text-white truncate">{sourceName(s)}</div>
+                    {/* The app's own folder is not the whole phone: say where it lives */}
+                    {IS_IOS && s.info.kind === 'local' && (
+                      <div className="text-[11px] text-[var(--k-dim)] truncate">{mobileString(language, 'appFolderHint')}</div>
+                    )}
                     {!s.info.available && (
                       <div className="text-[11px] text-amber-200/90">{t('sources.unavailable')}</div>
                     )}
@@ -257,6 +277,14 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({ onOpenFile, showToas
           onOpenFile={onOpenFile}
           showToast={showToast}
           onHashFile={onHashFile}
+          onPickFolder={
+            IS_IOS && explorer.source.info.kind === 'local'
+              ? () => {
+                  setExplorer(null);
+                  void handleAdd();
+                }
+              : undefined
+          }
         />,
         document.body
       )}
@@ -273,6 +301,8 @@ interface SourceExplorerProps {
   onOpenFile: SourcesPanelProps['onOpenFile'];
   showToast?: (message: string) => void;
   onHashFile?: SourcesPanelProps['onHashFile'];
+  /** The app's own folder: offer to pick a folder of the phone when it is empty. */
+  onPickFolder?: () => void;
 }
 
 const SourceExplorer: React.FC<SourceExplorerProps> = ({
@@ -284,6 +314,7 @@ const SourceExplorer: React.FC<SourceExplorerProps> = ({
   onOpenFile,
   showToast,
   onHashFile,
+  onPickFolder,
 }) => {
   const { t, language } = useI18n();
   const [path, setPath] = useState(initialPath);
@@ -387,6 +418,8 @@ const SourceExplorer: React.FC<SourceExplorerProps> = ({
     }
     setPath(crumbs.slice(0, -1).join('/'));
   };
+  // Swipe from the edge: up one folder, then out of the explorer
+  useBackHandler(true, goUp);
 
   return (
     <div
@@ -484,6 +517,26 @@ const SourceExplorer: React.FC<SourceExplorerProps> = ({
         ) : error ? (
           <div className="py-10 px-4 text-center text-[12.5px] text-amber-200/90">
             {t('sources.listFailed', { error })}
+          </div>
+        ) : visible.length === 0 && entries.length > 0 ? (
+          <div className="py-10 text-center text-[12.5px] text-[var(--k-dim)]">{mobileString(language, 'noMatch')}</div>
+        ) : visible.length === 0 && onPickFolder && !path ? (
+          // iOS shows an app its own folder only: explain it instead of a bare "empty", and open the
+          // folder picker, whose choice stays reachable after a restart (security-scoped bookmark)
+          <div className="k-glass-card mt-2 px-5 py-6 flex flex-col items-center text-center gap-2.5">
+            <div className="h-11 w-11 rounded-2xl flex items-center justify-center text-[var(--k-accent)] bg-[rgba(var(--k-accent-rgb),0.1)]">
+              <FolderOpen className="h-5 w-5" strokeWidth={1.8} />
+            </div>
+            <div className="text-[15px] font-semibold text-white">{mobileString(language, 'localEmptyTitle')}</div>
+            <p className="text-[12.5px] leading-[18px] text-[var(--k-muted)] max-w-[300px]">
+              {mobileString(language, 'localEmptyBody')}
+            </p>
+            <button type="button" onClick={onPickFolder} data-kaona-son="click" className="k-capsule mt-1.5">
+              <span className="k-capsule__icon" aria-hidden="true">
+                <FolderPlus />
+              </span>
+              <span className="k-capsule__label">{mobileString(language, 'pickFolder')}</span>
+            </button>
           </div>
         ) : visible.length === 0 ? (
           <div className="py-10 text-center text-[12.5px] text-[var(--k-dim)]">{t('sources.empty')}</div>

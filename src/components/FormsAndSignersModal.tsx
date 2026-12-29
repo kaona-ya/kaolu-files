@@ -1,3 +1,4 @@
+import { APP_NAME } from '../config/brand.ts';
 import React, { useState } from 'react';
 import {
   X,
@@ -22,7 +23,14 @@ import type {
   PageDescriptor,
 } from '../types/pdf';
 import { getPdfjsProxy, inspectPdfBytes } from '../utils/pdfEngine';
-import { triggerBinaryDownload } from '../utils/documentExportEngine';
+import { markRedacted } from '../utils/redactedMark';
+import { saveFile } from '../utils/fileOutput';
+import { useI18n } from '../i18n/I18nContext';
+import { noticeString } from '../i18n/noticeStrings';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
+import { mentionString } from '../i18n/mentionStrings';
+import { measuredTextBox } from '../utils/textBox';
 
 interface FormsAndSignersModalProps {
   isOpen: boolean;
@@ -74,6 +82,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
   onImportConsolidatedPdfBytes,
   onNotify,
 }) => {
+  const { language } = useI18n();
   const [tab, setTab] = useState<'acroform' | 'multi-signer' | 'consolidate'>(initialTab);
   const [signers, setSigners] = useState<SignerProfile[]>(DEFAULT_SIGNERS);
   const [activeSignerId, setActiveSignerId] = useState<string>('s1');
@@ -136,7 +145,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
       color: '#0f172a',
       text: '',
     });
-    onNotify(`Champ AcroForm « ${labelName} » ajouté sur la Page ${pages.indexOf(targetPage) + 1}`);
+    onNotify(tx`Champ AcroForm « ${labelName} » ajouté sur la Page ${pages.indexOf(targetPage) + 1}`);
   };
 
   const insertClientContactTemplate = () => {
@@ -150,7 +159,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
       { label: 'Nom & Prénom :', name: 'nom_complet', type: 'text', placeholder: 'Ex: Jean Dupont' },
       { label: 'Société / Organisation :', name: 'societe', type: 'text', placeholder: 'Raison sociale' },
       { label: 'Adresse e-mail :', name: 'email', type: 'text', placeholder: 'contact@domaine.fr' },
-      { label: 'Date de signature :', name: 'date_signature', type: 'date', placeholder: 'JJ/MM/AAAA' },
+      { label: 'Date de signature :', name: 'date_signature', type: 'date', placeholder: tx`JJ/MM/AAAA` },
     ];
 
     rows.forEach((r, idx) => {
@@ -183,11 +192,11 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
       });
     });
 
-    onNotify('Bloc formulaire interactif (4 champs AcroForm + libellés) inséré sur la page !');
+    onNotify(tx`Bloc formulaire interactif (4 champs AcroForm + libellés) inséré sur la page`);
     onClose();
   };
 
-  const placeSignerBlock = (kind: 'signature-box' | 'paraphe-all' | 'date-field' | 'approval-check') => {
+  const placeSignerBlock = async (kind: 'signature-box' | 'paraphe-all' | 'date-field' | 'approval-check') => {
     if (!targetPage || !activeSigner) return;
 
     if (kind === 'paraphe-all') {
@@ -208,7 +217,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
           fontSize: 10,
         });
       });
-      onNotify(`Zones de paraphe ajoutées pour « ${activeSigner.label} » !`);
+      onNotify(tx`Zones de paraphe ajoutées pour « ${activeSigner.label} »`);
       return;
     }
 
@@ -231,7 +240,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
         signerColor: activeSigner.color,
         fontSize: 11,
       });
-      onNotify(`Cartouche signature ajouté pour « ${activeSigner.label} » !`);
+      onNotify(tx`Cartouche signature ajouté pour « ${activeSigner.label} »`);
     } else if (kind === 'date-field') {
       onAddAnnotationToPage(targetPage.id, {
         type: 'form-field',
@@ -246,7 +255,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
         signerColor: activeSigner.color,
         fontSize: 10.5,
       });
-      onNotify(`Champ Date ajouté pour « ${activeSigner.label} » !`);
+      onNotify(tx`Champ Date ajouté pour « ${activeSigner.label} »`);
     } else {
       onAddAnnotationToPage(targetPage.id, {
         type: 'form-field',
@@ -259,18 +268,17 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
         signerRoleLabel: activeSigner.label,
         signerColor: activeSigner.color,
       });
+      const style = { fontSize: 10.5, fontWeight: 'bold' as const };
+      const mention = `${mentionString(language, 'agreed')} (${activeSigner.label})`;
       onAddAnnotationToPage(targetPage.id, {
         type: 'text',
         x: 0.12,
         y: 0.632,
-        width: 0.52,
-        height: 0.028,
-        text: `Bon pour accord (${activeSigner.label})`,
-        fontSize: 10.5,
+        ...style,
+        ...(await measuredTextBox(mention, targetPage, { ...style, maxWidth: 0.86 })),
         color: activeSigner.color,
-        fontWeight: 'bold',
       });
-      onNotify(`Case d’approbation ajoutée pour « ${activeSigner.label} » !`);
+      onNotify(tx`Case d’approbation ajoutée pour « ${activeSigner.label} »`);
     }
   };
 
@@ -279,7 +287,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
    */
   const handleConsolidateCopies = async (openInTab: boolean) => {
     if (signedFiles.length < 2) {
-      onNotify('Sélectionnez au moins 2 copies PDF signées séparément à consolider.');
+      onNotify(tx`Sélectionnez au moins 2 copies PDF signées séparément à consolider.`);
       return;
     }
 
@@ -301,14 +309,13 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
       const baseInspected = await inspectPdfBytes(fileEntries[0].bytes, fileEntries[0].name);
       const baseProxy = await getPdfjsProxy(baseInspected.sourceDoc);
 
-      const extraProxies = await Promise.all(
-        fileEntries.slice(1).map(async (entry) => {
-          const insp = await inspectPdfBytes(entry.bytes, entry.name);
-          return getPdfjsProxy(insp.sourceDoc);
-        })
+      const extraDocs = await Promise.all(
+        fileEntries.slice(1).map(async (entry) => (await inspectPdfBytes(entry.bytes, entry.name)).sourceDoc)
       );
+      const extraProxies = await Promise.all(extraDocs.map((doc) => getPdfjsProxy(doc)));
 
       const outPdf = await PDFDocument.create();
+      if ([baseInspected.sourceDoc, ...extraDocs].some((doc) => doc.redactedCopy)) markRedacted(outPdf);
       const renderScale = 2.0;
 
       for (let pNum = 1; pNum <= baseProxy.numPages; pNum++) {
@@ -396,7 +403,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
         color: rgb(1, 1, 1),
       });
       certPage.drawText(
-        `Kaona Files Studio • Généré le ${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC`,
+        `${APP_NAME} Studio • Généré le ${new Date().toISOString().replace('T', ' ').slice(0, 19)} UTC`,
         {
           x: 54,
           y: 756,
@@ -452,21 +459,21 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
 
       if (openInTab) {
         onImportConsolidatedPdfBytes(finalBytes, outName);
-        onNotify(`${fileEntries.length} copies signées consolidées dans un nouvel onglet + certificat SHA-256 !`);
+        onNotify(tx`${fileEntries.length} copies signées consolidées dans un nouvel onglet + certificat SHA-256`);
         onClose();
       } else {
-        triggerBinaryDownload(finalBytes, outName, 'application/pdf');
-        onNotify(`PDF consolidé téléchargé : ${outName}`);
+        if (!(await saveFile(finalBytes, outName, 'application/pdf')).saved) return;
+        onNotify(tx`PDF consolidé téléchargé : ${outName}`);
       }
     } catch (err) {
-      onNotify(`Erreur consolidation : ${err instanceof Error ? err.message : String(err)}`);
+      onNotify(noticeString(language, 'mergeError', { reason: err instanceof Error ? err.message : String(err) }));
     } finally {
       setIsConsolidating(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
+    <DialogOverlay onDismiss={onClose} unsaved={isConsolidating || signers !== DEFAULT_SIGNERS} className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
       <div className="k-glass-modal relative w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl border border-white/15 shadow-2xl overflow-hidden text-white">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/10 bg-white/[0.02] shrink-0">
@@ -476,17 +483,17 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-bold tracking-tight flex flex-wrap items-center gap-2">
-                <span>Formulaires Interactifs AcroForm &amp; Multi-Signataires</span>
+                <span>{tx`Formulaires à remplir et plusieurs signataires`}</span>
                 <span className="rounded-full bg-sky-500/20 border border-sky-400/40 px-2 py-0.5 text-[10px] font-semibold text-sky-200">
                   Standard ISO PDF
                 </span>
               </h2>
               <p className="text-xs text-white/60">
-                Créez de vrais champs PDF remplissables dans tous les lecteurs, préparez des contrats multi-signataires ou consolidez des copies signées.
+                {tx`Créez de vrais champs PDF remplissables dans tous les lecteurs, préparez des contrats multi-signataires ou consolidez des copies signées.`}
               </p>
             </div>
           </div>
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
             onClick={onClose}
             className="rounded-xl p-2 text-white/60 hover:text-white hover:bg-white/10 transition shrink-0"
@@ -503,21 +510,21 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
             onClick={() => setTab('acroform')}
           >
 <FormInput className="h-3.5 w-3.5" />
-<span className="k-lab">Créateur AcroForm ({allFormFields.length})</span>
+<span className="k-lab">{tx`Créateur AcroForm (`}{allFormFields.length})</span>
 </button>
           <button role="radio" aria-checked={tab === 'multi-signer'}
             type="button"
             onClick={() => setTab('multi-signer')}
           >
 <Users className="h-3.5 w-3.5" />
-<span className="k-lab">Préparation Multi-Signataires</span>
+<span className="k-lab">{tx`Préparation Multi-Signataires`}</span>
 </button>
           <button role="radio" aria-checked={tab === 'consolidate'}
             type="button"
             onClick={() => setTab('consolidate')}
           >
 <GitMerge className="h-3.5 w-3.5" />
-<span className="k-lab">Consolider Copies Signées</span>
+<span className="k-lab">{tx`Consolider Copies Signées`}</span>
 </button>
         </div>
 
@@ -527,9 +534,9 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
             <div className="space-y-5">
               <div className="rounded-xl border border-sky-400/30 bg-sky-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold">Tracer des champs AcroForm à la souris</h3>
+                  <h3 className="text-sm font-bold">{tx`Tracer des champs AcroForm à la souris`}</h3>
                   <p className="text-xs text-white/70">
-                    Dessinez directement des zones remplissables sur la page PDF. Lors de l’export (sans aplatissement), elles deviennent de vrais champs PDF interactifs compatibles Adobe, Chrome, Edge et Aperçu macOS.
+                    {tx`Dessinez directement des zones remplissables sur la page PDF. Lors de l’export (sans aplatissement), elles deviennent de vrais champs PDF interactifs compatibles Adobe, Chrome, Edge et Aperçu macOS.`}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -539,25 +546,25 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                     className="k-btn py-2 px-3 text-xs flex items-center gap-1.5"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                    Bloc Coordonnées Complet
+                    {tx`Bloc Coordonnées Complet`}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       onActivateTool('form-field');
-                      onNotify('Outil Champ PDF actif : glissez sur la page pour dessiner un champ remplissable !');
+                      onNotify(tx`Outil Champ PDF actif : glissez sur la page pour dessiner un champ remplissable`);
                       onClose();
                     }}
                     className="k-btn k-btn--primary py-2 px-4 text-xs font-bold"
                   >
-                    Tracer sur la page
+                    {tx`Tracer sur la page`}
                   </button>
                 </div>
               </div>
 
               <div>
                 <div className="text-xs font-semibold uppercase tracking-wider text-white/55 mb-2.5">
-                  Ajouter un champ en 1 clic sur la page active
+                  {tx`Ajouter un champ en 1 clic sur la page active`}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                   <button
@@ -567,8 +574,8 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                   >
                     <FormInput className="h-4 w-4 text-sky-300 shrink-0" />
                     <div>
-                      <div className="text-xs font-bold">Zone de Texte</div>
-                      <div className="text-[10.5px] text-white/55">Nom, société, e-mail…</div>
+                      <div className="text-xs font-bold">{tx`Zone de Texte`}</div>
+                      <div className="text-[10.5px] text-white/55">{tx`Nom, société, e-mail…`}</div>
                     </div>
                   </button>
 
@@ -579,8 +586,8 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                   >
                     <AlignLeft className="h-4 w-4 text-emerald-300 shrink-0" />
                     <div>
-                      <div className="text-xs font-bold">Paragraphe Multiligne</div>
-                      <div className="text-[10.5px] text-white/55">Commentaires libres</div>
+                      <div className="text-xs font-bold">{tx`Paragraphe`}</div>
+                      <div className="text-[10.5px] text-white/55">{tx`Commentaires libres`}</div>
                     </div>
                   </button>
 
@@ -591,8 +598,8 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                   >
                     <CheckSquare className="h-4 w-4 text-amber-300 shrink-0" />
                     <div>
-                      <div className="text-xs font-bold">Case à cocher</div>
-                      <div className="text-[10.5px] text-white/55">Option Oui / Non</div>
+                      <div className="text-xs font-bold">{tx`Case à cocher`}</div>
+                      <div className="text-[10.5px] text-white/55">{tx`Option Oui / Non`}</div>
                     </div>
                   </button>
 
@@ -601,22 +608,22 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                     onClick={() => addQuickAcroField('dropdown', 'liste', 'Choisir…')}
                     className="flex items-center gap-2.5 rounded-xl border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] p-3 text-start transition"
                   >
-                    <ListFilter className="h-4 w-4 text-violet-300 shrink-0" />
+                    <ListFilter className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
                     <div>
-                      <div className="text-xs font-bold">Liste déroulante</div>
-                      <div className="text-[10.5px] text-white/55">Menu de choix</div>
+                      <div className="text-xs font-bold">{tx`Liste déroulante`}</div>
+                      <div className="text-[10.5px] text-white/55">{tx`Menu de choix`}</div>
                     </div>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => addQuickAcroField('date', 'date', 'JJ/MM/AAAA')}
+                    onClick={() => addQuickAcroField('date', 'date', tx`JJ/MM/AAAA`)}
                     className="flex items-center gap-2.5 rounded-xl border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] p-3 text-start transition"
                   >
                     <Calendar className="h-4 w-4 text-rose-300 shrink-0" />
                     <div>
-                      <div className="text-xs font-bold">Champ Date</div>
-                      <div className="text-[10.5px] text-white/55">Format JJ/MM/AAAA</div>
+                      <div className="text-xs font-bold">{tx`Champ Date`}</div>
+                      <div className="text-[10.5px] text-white/55">{tx`Format JJ/MM/AAAA`}</div>
                     </div>
                   </button>
 
@@ -627,8 +634,8 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                   >
                     <PenTool className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
                     <div>
-                      <div className="text-xs font-bold">Zone Signature</div>
-                      <div className="text-[10.5px] text-white/55">Cadre X Signer ici</div>
+                      <div className="text-xs font-bold">{tx`Zone Signature`}</div>
+                      <div className="text-[10.5px] text-white/55">{tx`Cadre X Signer ici`}</div>
                     </div>
                   </button>
                 </div>
@@ -638,7 +645,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-semibold uppercase tracking-wider text-white/55">
-                    Champs interactifs placés dans le document ({allFormFields.length})
+                    {tx`Champs interactifs placés dans le document (`}{allFormFields.length})
                   </span>
                   {allFormFields.length > 0 && (
                     <button
@@ -649,14 +656,14 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                       }}
                       className="text-xs font-semibold text-[var(--k-accent)] hover:underline"
                     >
-                      Exporter le formulaire PDF remplissable →
+                      {tx`Exporter le formulaire PDF remplissable →`}
                     </button>
                   )}
                 </div>
 
                 {allFormFields.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-white/12 p-5 text-center text-xs text-white/50">
-                    Aucun champ AcroForm placé pour l’instant. Cliquez sur l’un des boutons ci-dessus pour commencer.
+                    {tx`Aucun champ AcroForm placé pour l’instant. Cliquez sur l’un des boutons ci-dessus pour commencer.`}
                   </div>
                 ) : (
                   <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
@@ -704,7 +711,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
               {/* Left: Signer roster */}
               <div className="md:col-span-5 space-y-3">
                 <div className="text-xs font-semibold uppercase tracking-wider text-white/60">
-                  1. Signataires du dossier
+                  {tx`1. Signataires du dossier`}
                 </div>
                 <div className="space-y-2">
                   {signers.map((s) => (
@@ -726,7 +733,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                         <span className="text-xs font-semibold">{s.label}</span>
                       </div>
                       {activeSignerId === s.id && (
-                        <span className="text-[10px] font-bold text-[var(--k-accent)]">Actif</span>
+                        <span className="text-[10px] font-bold text-[var(--k-accent)]">{tx`Actif`}</span>
                       )}
                     </button>
                   ))}
@@ -737,7 +744,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                     type="text"
                     value={newSignerName}
                     onChange={(e) => setNewSignerName(e.target.value)}
-                    placeholder="Ajouter un signataire (ex: Garant)…"
+                    placeholder={tx`Ajouter un signataire (ex: Garant)…`}
                     className="flex-1 rounded-lg bg-black/40 border border-white/15 px-2.5 py-1.5 text-xs text-white"
                   />
                   <button
@@ -767,7 +774,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
               {/* Right: Quick callouts for selected signer */}
               <div className="md:col-span-7 space-y-3">
                 <div className="text-xs font-semibold uppercase tracking-wider text-white/60">
-                  2. Déposer les balises pour « {activeSigner?.label} »
+                  {tx`2. Déposer les balises pour «`}{' '}{activeSigner?.label} »
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -781,10 +788,10 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                         style={{ backgroundColor: activeSigner?.color }}
                         className="h-2.5 w-2.5 rounded-full"
                       />
-                      Cartouche « Signer ici »
+                      {tx`Cartouche « Signer ici »`}
                     </div>
                     <p className="text-[11px] text-white/60">
-                      Ajoute un encadré codé par couleur sur la page active pour ce signataire.
+                      {tx`Ajoute un encadré codé par couleur sur la page active pour ce signataire.`}
                     </p>
                   </button>
 
@@ -798,10 +805,10 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                         style={{ backgroundColor: activeSigner?.color }}
                         className="h-2.5 w-2.5 rounded-full"
                       />
-                      Cases Paraphe (toutes pages)
+                      {tx`Cases Paraphe (toutes pages)`}
                     </div>
                     <p className="text-[11px] text-white/60">
-                      Réserve un emplacement de paraphe en bas de chaque page sans chevaucher les autres signataires.
+                      {tx`Réserve un emplacement de paraphe en bas de chaque page sans chevaucher les autres signataires.`}
                     </p>
                   </button>
 
@@ -811,10 +818,10 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                     className="rounded-xl border border-white/12 bg-white/[0.04] hover:bg-white/[0.09] p-3.5 text-start transition"
                   >
                     <div className="text-xs font-bold flex items-center gap-1.5 mb-1">
-                      Champ Date & Lieu
+                      {tx`Champ Date & Lieu`}
                     </div>
                     <p className="text-[11px] text-white/60">
-                      Champ AcroForm interactif attribué à ce signataire.
+                      {tx`Champ AcroForm interactif attribué à ce signataire.`}
                     </p>
                   </button>
 
@@ -824,10 +831,10 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                     className="rounded-xl border border-white/12 bg-white/[0.04] hover:bg-white/[0.09] p-3.5 text-start transition"
                   >
                     <div className="text-xs font-bold flex items-center gap-1.5 mb-1">
-                      Case « Bon pour accord »
+                      {tx`Case « Bon pour accord »`}
                     </div>
                     <p className="text-[11px] text-white/60">
-                      Case à cocher accompagnée du nom du signataire.
+                      {tx`Case à cocher accompagnée du nom du signataire.`}
                     </p>
                   </button>
                 </div>
@@ -839,20 +846,20 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
             <div className="space-y-4">
               <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-4">
                 <h3 className="text-sm font-bold text-emerald-200 mb-1">
-                  Consolidation Locale de Copies Signées Séparément
+                  {tx`Consolidation Locale de Copies Signées Séparément`}
                 </h3>
                 <p className="text-xs text-white/75 leading-relaxed">
-                  Deux parties vous ont renvoyé chacune leur propre exemplaire PDF signé du même contrat ? Importez les 2 (ou plus) fichiers ci-dessous : Kaona Files isole automatiquement les signatures/paraphes/tampons de chaque partie, les réunit sur un exemplaire unique et génère un <strong>Certificat de Consolidation SHA-256</strong> en annexe.
+                  {tx`Deux parties vous ont renvoyé chacune leur propre exemplaire PDF signé du même contrat ? Importez les 2 (ou plus) fichiers ci-dessous : {appName} isole automatiquement les signatures/paraphes/tampons de chaque partie, les réunit sur un exemplaire unique et génère un`}{' '}<strong>{tx`Certificat de Consolidation SHA-256`}</strong>{' '}{tx`en annexe.`}
                 </p>
               </div>
 
               <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-white/20 hover:border-[var(--k-accent)] bg-white/[0.02] hover:bg-white/[0.05] p-6 cursor-pointer transition">
                 <Upload className="h-7 w-7 text-[var(--k-accent)] mb-2" />
                 <span className="text-xs font-bold">
-                  Sélectionner 2 copies PDF signées ou plus
+                  {tx`Sélectionner 2 copies PDF signées ou plus`}
                 </span>
                 <span className="text-[11px] text-white/50 mt-0.5">
-                  Traitement 100 % hors-ligne sur votre machine
+                  {tx`Traitement 100 % hors-ligne sur votre machine`}
                 </span>
                 <input
                   type="file"
@@ -872,13 +879,13 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
               {signedFiles.length > 0 && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-xs text-white/60">
-                    <span>{signedFiles.length} exemplaire(s) prêt(s) à fusionner :</span>
+                    <span>{signedFiles.length}{' '}{tx`exemplaire(s) prêt(s) à fusionner :`}</span>
                     <button
                       type="button"
                       onClick={() => setSignedFiles([])}
                       className="text-rose-300 hover:underline text-[11px]"
                     >
-                      Vider la liste
+                      {tx`Vider la liste`}
                     </button>
                   </div>
 
@@ -889,7 +896,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                         className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs"
                       >
                         <span className="truncate">
-                          <strong>Copie #{idx + 1} :</strong> {f.name}
+                          <strong>{tx`Copie #`}{idx + 1} :</strong> {f.name}
                         </span>
                         <button
                           type="button"
@@ -912,7 +919,7 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                       className="k-btn py-2 px-4 text-xs flex items-center gap-1.5"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Télécharger le PDF consolidé
+                      {tx`Télécharger le PDF consolidé`}
                     </button>
                     <button
                       type="button"
@@ -922,8 +929,8 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
                     >
                       <GitMerge className="h-3.5 w-3.5" />
                       {isConsolidating
-                        ? 'Fusion des encres & SHA-256…'
-                        : 'Consolider & Ouvrir dans Kaona Files'}
+                        ? tx`Fusion des encres & SHA-256…`
+                        : tx`Consolider & Ouvrir dans {appName}`}
                     </button>
                   </div>
                 </div>
@@ -932,6 +939,6 @@ export const FormsAndSignersModal: React.FC<FormsAndSignersModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

@@ -12,23 +12,28 @@ import {
 import type {
   LoadedSourceDoc,
   MagicEnhancementConfig,
+  PageAnnotation,
   PageDescriptor,
   ReadingComfortMode,
 } from '../types/pdf';
-import { renderPageToCanvas } from '../utils/pdfEngine';
+import { redactionsKey } from '../utils/redactedPages';
+import { renderShownPage } from '../utils/shownPages';
 import { KaonaSelect } from './KaonaSelect';
+import { tx } from '../i18n/phrases';
 
 export interface SplitSecondaryDocOption {
   id: string;
   label: string;
   sourceDocs: LoadedSourceDoc[];
   pages: PageDescriptor[];
+  annotations: PageAnnotation[];
 }
 
 interface SplitReferencePaneProps {
   currentDocLabel: string;
   currentSourceDocs: LoadedSourceDoc[];
   currentPages: PageDescriptor[];
+  currentAnnotations: PageAnnotation[];
   otherTabOptions: SplitSecondaryDocOption[];
   initialPageIndex?: number;
   readingComfortMode?: ReadingComfortMode;
@@ -41,6 +46,7 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
   currentDocLabel,
   currentSourceDocs,
   currentPages,
+  currentAnnotations,
   otherTabOptions,
   initialPageIndex = 0,
   readingComfortMode = 'normal',
@@ -65,9 +71,10 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
   const activeData = React.useMemo(() => {
     if (selectedSourceId === '__same__') {
       return {
-        label: `${currentDocLabel} (Référence / Annexe)`,
+        label: tx`${currentDocLabel} (Référence / Annexe)`,
         sourceDocs: currentSourceDocs,
         pages: currentPages,
+        annotations: currentAnnotations,
       };
     }
     const found = otherTabOptions.find((o) => o.id === selectedSourceId);
@@ -76,8 +83,9 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
       label: currentDocLabel,
       sourceDocs: currentSourceDocs,
       pages: currentPages,
+      annotations: currentAnnotations,
     };
-  }, [selectedSourceId, currentDocLabel, currentSourceDocs, currentPages, otherTabOptions]);
+  }, [selectedSourceId, currentDocLabel, currentSourceDocs, currentPages, currentAnnotations, otherTabOptions]);
 
   const safeIdx = Math.max(0, Math.min(pageIdx, Math.max(0, activeData.pages.length - 1)));
   const activePage = activeData.pages[safeIdx];
@@ -94,7 +102,7 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
   useEffect(() => {
     let cancelled = false;
     if (!activeSourceDoc || !activePage || !canvasRef.current) return;
-    renderPageToCanvas(activeSourceDoc, activePage, canvasRef.current, zoom, true, magic)
+    renderShownPage(activeSourceDoc, activePage, activeData.annotations, canvasRef.current, zoom, true, magic)
       .then((dims) => {
         if (!cancelled) setCanvasDims(dims);
       })
@@ -108,6 +116,7 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
     activePage?.sourcePageIndex,
     activePage?.rotation,
     activePage?.cropBox,
+    activePage && redactionsKey(activeData.annotations, activePage.id),
     zoom,
     magic,
   ]);
@@ -140,12 +149,12 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
               setPageIdx(0);
             }}
             className="rounded-lg border border-white/15 bg-black/60 px-2.5 py-1 text-xs font-medium text-white max-w-[230px] truncate focus:border-[var(--k-accent)] focus:outline-none"
-            title="Choisir le document affiché dans le volet secondaire"
+            title={tx`Choisir le document affiché dans le volet secondaire`}
           >
-            <option value="__same__">Même PDF : {currentDocLabel}</option>
+            <option value="__same__">{tx`Même PDF :`}{' '}{currentDocLabel}</option>
             {otherTabOptions.map((opt) => (
               <option key={opt.id} value={opt.id}>
-                Onglet : {opt.label} ({opt.pages.length} p.)
+                {tx`Onglet :`}{' '}{opt.label} ({opt.pages.length} p.)
               </option>
             ))}
           </KaonaSelect>
@@ -158,13 +167,13 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
             disabled={safeIdx <= 0}
             onClick={() => setPageIdx((p) => Math.max(0, p - 1))}
             className="k-btn k-btn k-btn--icon--ghost p-1 rounded-lg disabled:opacity-35"
-            title="Page précédente (Volet Référence)"
+            title={tx`Page précédente (Volet Référence)`}
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
 
           <div className="flex items-center gap-1 text-[11px] font-mono text-slate-300 px-1">
-            <input
+            <input aria-label={tx`Numéro de page`}
               type="number"
               min={1}
               max={Math.max(1, activeData.pages.length)}
@@ -188,7 +197,7 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
               setPageIdx((p) => Math.min(activeData.pages.length - 1, p + 1))
             }
             className="k-btn k-btn k-btn--icon--ghost p-1 rounded-lg disabled:opacity-35"
-            title="Page suivante (Volet Référence)"
+            title={tx`Page suivante (Volet Référence)`}
           >
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
@@ -199,7 +208,7 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
             type="button"
             onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.12).toFixed(2))))}
             className="k-btn k-btn k-btn--icon--ghost p-1 rounded-lg"
-            title="Dézoomer le volet droit"
+            title={tx`Dézoomer le volet droit`}
           >
             <ZoomOut className="h-3.5 w-3.5" />
           </button>
@@ -210,7 +219,7 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
             type="button"
             onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.12).toFixed(2))))}
             className="k-btn k-btn k-btn--icon--ghost p-1 rounded-lg"
-            title="Zoomer le volet droit"
+            title={tx`Zoomer le volet droit`}
           >
             <ZoomIn className="h-3.5 w-3.5" />
           </button>
@@ -220,7 +229,7 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
               type="button"
               onClick={() => onSyncJumpMainToPage(safeIdx)}
               className="k-btn k-btn k-btn--icon--ghost p-1 rounded-lg text-[var(--k-accent)]"
-              title="Envoyer cette page vers l'éditeur principal à gauche"
+              title={tx`Envoyer cette page vers l'éditeur principal à gauche`}
             >
               <ArrowLeftRight className="h-3.5 w-3.5" />
             </button>
@@ -230,7 +239,7 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
             type="button"
             onClick={onClose}
             className="k-btn k-btn k-btn--icon--ghost p-1 rounded-lg text-slate-400 hover:text-white ml-0.5"
-            title="Fermer la Vue Scindée (Split View)"
+            title={tx`Fermer la Vue Scindée (Split View)`}
           >
             <X className="h-4 w-4" />
           </button>
@@ -253,13 +262,13 @@ export const SplitReferencePane: React.FC<SplitReferencePaneProps> = ({
               className="block rounded-lg"
             />
             <div className="pointer-events-none absolute bottom-2 right-2 rounded-full bg-black/70 border border-white/15 px-2.5 py-0.5 text-[10px] font-mono text-slate-200">
-              Réf. p. {safeIdx + 1} / {activeData.pages.length}
+              {tx`Réf. p.`}{' '}{safeIdx + 1} / {activeData.pages.length}
             </div>
           </div>
         ) : (
           <div className="my-auto text-center text-xs text-slate-400 space-y-2">
             <FileText className="h-7 w-7 mx-auto text-slate-500" />
-            <div>Aucune page à afficher dans la vue scindée.</div>
+            <div>{tx`Aucune page à afficher dans la vue scindée.`}</div>
           </div>
         )}
       </div>

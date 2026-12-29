@@ -1,3 +1,4 @@
+import { BRAND_SLUG } from '../config/brand.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
@@ -32,7 +33,11 @@ import {
   renderSlidesToCanvases,
 } from '../utils/presentationVideoExporter';
 import { formatBytes } from '../utils/pdfEngine';
+import { useI18n } from '../i18n/I18nContext';
+import { refusalText } from '../utils/failureText';
 import { KaonaSelect } from './KaonaSelect';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 interface PresentationExportModalProps {
   isOpen: boolean;
@@ -45,12 +50,13 @@ interface PresentationExportModalProps {
   metadata: DocumentMetadata;
   magic?: MagicEnhancementConfig;
   deckState?: PresentationDeckState | null;
+  /** False when nothing was written: no success to announce. */
   onSaveBytesToDisk: (
     bytes: Uint8Array,
     suggestedName: string,
     mimeType: string,
     ext: string
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   onNotify: (msg: string) => void;
 }
 
@@ -61,28 +67,28 @@ const TRANSITION_CARDS: Array<{
 }> = [
   {
     id: 'push-slide',
-    label: 'Glissement doux',
-    desc: 'Translation fluide avec parallaxe douce',
+    get label() { return tx`Glissement doux`; },
+    get desc() { return tx`Translation fluide avec parallaxe douce`; },
   },
   {
     id: 'crossfade',
-    label: 'Fondu Croisé',
-    desc: 'Transition éditoriale sobre et continue',
+    get label() { return tx`Fondu Croisé`; },
+    get desc() { return tx`Transition éditoriale sobre et continue`; },
   },
   {
     id: 'ken-burns',
-    label: 'Zoom Cinématique',
-    desc: 'Léger mouvement de caméra lent + fondu',
+    get label() { return tx`Zoom Cinématique`; },
+    get desc() { return tx`Léger mouvement de caméra lent + fondu`; },
   },
   {
     id: 'card-3d',
-    label: 'Carte Flottante 3D',
-    desc: 'Effet de profondeur sur fond studio Kaona',
+    get label() { return tx`Carte Flottante 3D`; },
+    get desc() { return tx`Effet de profondeur sur fond studio {brandName}`; },
   },
   {
     id: 'none',
-    label: 'Coupure Franche',
-    desc: 'Passage direct sans animation',
+    get label() { return tx`Coupure Franche`; },
+    get desc() { return tx`Passage direct sans animation`; },
   },
 ];
 
@@ -100,6 +106,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
   onSaveBytesToDisk,
   onNotify,
 }) => {
+  const { language } = useI18n();
   const [tab, setTab] = useState<'pptx' | 'video'>(initialTab);
 
   // PPTX state
@@ -134,6 +141,8 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  // Fenêtre fermée pendant l'encodage : il s'arrête.
+  useEffect(() => () => abortControllerRef.current?.abort(), []);
 
   useEffect(() => {
     if (isOpen) {
@@ -222,14 +231,14 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
   if (!isOpen) return null;
 
   const baseFileName =
-    (metadata.title || 'presentation-kaona')
+    (metadata.title || `presentation-${BRAND_SLUG}`)
       .replace(/[^a-zA-Z0-9_\u00C0-\u017F-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'presentation-kaona';
+      .replace(/^-+|-+$/g, '') || `presentation-${BRAND_SLUG}`;
 
   const handleExportPptx = async () => {
     if (pages.length === 0) return;
     setIsExportingPptx(true);
-    setPptxProgress({ pct: 5, label: 'Initialisation OpenXML…' });
+    setPptxProgress({ pct: 5, label: tx`Préparation du fichier…` });
     try {
       const bytes = await exportWorkspaceToPptxBytes({
         sourceDocs,
@@ -247,16 +256,17 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
           onProgress: (pct, label) => setPptxProgress({ pct, label }),
         },
       });
-      await onSaveBytesToDisk(
+      const saved = await onSaveBytesToDisk(
         bytes,
         `${baseFileName}.pptx`,
         'application/vnd.openxmlformats-officedocument.presentationml.presentation',
         'pptx'
       );
-      onNotify(`Présentation PowerPoint .pptx générée (${formatBytes(bytes.byteLength)}) !`);
+      if (!saved) return;
+      onNotify(tx`Présentation PowerPoint .pptx générée (${formatBytes(bytes.byteLength)})`);
     } catch (err) {
       console.error('PPTX export failed:', err);
-      onNotify('Erreur lors de la génération du fichier .pptx');
+      onNotify(refusalText(err, language) ?? tx`Erreur lors de la génération du fichier .pptx`);
     } finally {
       setIsExportingPptx(false);
       setPptxProgress(null);
@@ -308,21 +318,22 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
         },
       });
 
-      await onSaveBytesToDisk(
+      const saved = await onSaveBytesToDisk(
         result.bytes,
         `${baseFileName}.webm`,
         result.mimeType,
         'webm'
       );
+      if (!saved) return;
       onNotify(
-        `Capsule vidéo .webm exportée (${result.durationSec}s • ${formatBytes(result.bytes.byteLength)}) !`
+        tx`Capsule vidéo .webm exportée (${result.durationSec}s • ${formatBytes(result.bytes.byteLength)})`
       );
     } catch (err) {
       if (!ctrl.signal.aborted) {
         console.error('Video export error:', err);
-        onNotify('Erreur lors de l’encodage de la capsule vidéo .webm');
+        onNotify(refusalText(err, language) ?? tx`Erreur lors de l’encodage de la capsule vidéo .webm`);
       } else {
-        onNotify('Encodage vidéo annulé');
+        onNotify(tx`Encodage vidéo annulé`);
       }
     } finally {
       setIsRecordingVideo(false);
@@ -346,11 +357,9 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
     ) / 10;
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} unsaved={isRecordingVideo || isExportingPptx}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
-      onClick={() => {
-        if (!isRecordingVideo && !isExportingPptx) onClose();
-      }}
+      onClick={onClose}
     >
       <div
         className="k-glass-modal w-full max-w-4xl rounded-2xl border border-white/12 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
@@ -368,17 +377,16 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
             </div>
             <div>
               <h2 className="text-sm font-bold text-white">
-                Export Présentation PowerPoint (.pptx) &amp; Capsule Vidéo (.webm)
+                {tx`Export Présentation PowerPoint (.pptx) & Capsule Vidéo (.webm)`}
               </h2>
               <p className="text-xs text-white/55">
-                Transformez vos slides Keynote ou PDF décorés en présentation éditable ou en vidéo fluide animée ({pages.length} page{pages.length > 1 ? 's' : ''})
+                {tx`Transformez vos slides Keynote ou PDF décorés en présentation éditable ou en vidéo fluide animée (`}{pages.length}{' '}{tx`page`}{pages.length > 1 ? 's' : ''})
               </p>
             </div>
           </div>
 
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
-            disabled={isRecordingVideo || isExportingPptx}
             onClick={onClose}
             className="k-btn k-btn--icon p-1.5 rounded-lg text-white/60 hover:text-white disabled:opacity-40"
           >
@@ -404,7 +412,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
             onClick={() => setTab('video')}
           >
 <Film className="h-3.5 w-3.5" />
-<span className="k-lab">Capsule Vidéo Animée (.webm)</span>
+<span className="k-lab">{tx`Capsule Vidéo Animée (.webm)`}</span>
 </button>
         </div>
 
@@ -420,14 +428,14 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                   <div className="flex items-center justify-between mb-1.5">
                     <span className="text-xs font-bold text-white flex items-center gap-1.5">
                       <Sparkles className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Slides Éditables Hybrides (Recommandé)
+                      {tx`Slides Éditables Hybrides (Recommandé)`}
                     </span>
                     {pptxMode === 'editable-hybrid' && (
                       <Check className="h-4 w-4 text-[var(--k-accent)]" />
                     )}
                   </div>
                   <p className="text-[11.5px] text-white/60 leading-relaxed">
-                    Extrait tous les titres et paragraphes en vraies zones de texte PowerPoint déplaçables et modifiables (en effaçant proprement le texte sous-jacent du décor HD, des cadres et des images).
+                    {tx`Extrait tous les titres et paragraphes en vraies zones de texte PowerPoint déplaçables et modifiables (en effaçant proprement le texte sous-jacent du décor HD, des cadres et des images).`}
                   </p>
                 </button>
 
@@ -438,14 +446,14 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                   <div className="flex items-center justify-between mb-1.5">
                     <span className="text-xs font-bold text-white flex items-center gap-1.5">
                       <Layers className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Fidélité Visuelle Absolue (2K)
+                      {tx`Apparence exacte (2K)`}
                     </span>
                     {pptxMode === 'visual-fidelity' && (
                       <Check className="h-4 w-4 text-[var(--k-accent)]" />
                     )}
                   </div>
                   <p className="text-[11.5px] text-white/60 leading-relaxed">
-                    Préserve 100 % des polices, effets de verre dépoli, textures grainées et signatures au pixel près, tout en gardant vos zones de texte Kaona éditables par-dessus.
+                    {tx`Préserve 100 % des polices, effets de verre dépoli, textures grainées et signatures au pixel près, tout en gardant vos zones de texte {brandName} éditables par-dessus.`}
                   </p>
                 </button>
               </div>
@@ -453,7 +461,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl border border-white/10 bg-white/[0.02] p-4">
                 <div>
                   <label className="block text-[11px] font-semibold uppercase tracking-wider text-white/55 mb-1.5">
-                    Format des diapositives
+                    {tx`Format des diapositives`}
                   </label>
                   <KaonaSelect
                     value={pptxAspect}
@@ -461,10 +469,10 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                     className="k-input w-full py-2 px-3 text-xs"
                   >
                     <option value="widescreen-16x9">
-                      Grand Écran 16:9 (Standard Keynote / PowerPoint)
+                      {tx`Grand Écran 16:9 (Standard Keynote / PowerPoint)`}
                     </option>
                     <option value="match-first-page">
-                      Conserver le ratio exact du document ({Math.round(pages[0]?.width || 595)} × {Math.round(pages[0]?.height || 842)} pt)
+                      {tx`Conserver le ratio exact du document (`}{Math.round(pages[0]?.width || 595)} × {Math.round(pages[0]?.height || 842)}{' '}{tx`pt)`}
                     </option>
                   </KaonaSelect>
                 </div>
@@ -479,11 +487,11 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                     />
                     <span className="flex items-center gap-1.5">
                       <FileText className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Inclure les notes de l’orateur (si présentes)
+                      {tx`Inclure les notes de l’orateur (si présentes)`}
                     </span>
                   </label>
                   <p className="text-[11px] text-white/45 mt-1 pl-6">
-                    Compatible Microsoft PowerPoint, Apple Keynote, LibreOffice Impress &amp; Google Slides.
+                    {tx`Compatible Microsoft PowerPoint, Apple Keynote, LibreOffice Impress & Google Slides.`}
                   </p>
                 </div>
               </div>
@@ -512,7 +520,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                   onClick={onClose}
                   className="k-btn py-2 px-4 text-xs"
                 >
-                  Fermer
+                  {tx`Fermer`}
                 </button>
                 <button
                   type="button"
@@ -522,8 +530,8 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                 >
                   <Download className="h-4 w-4" />
                   {isExportingPptx
-                    ? 'Génération .pptx en cours…'
-                    : `Exporter en PowerPoint (.pptx)`}
+                    ? tx`Génération .pptx en cours…`
+                    : tx`Exporter en PowerPoint (.pptx)`}
                 </button>
               </div>
             </>
@@ -536,8 +544,8 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-white/55 flex items-center gap-1.5">
                       <Play className="h-3 w-3 text-[var(--k-accent)]" />
                       {isRecordingVideo
-                        ? `Encodage en direct — Slide ${(videoProgress?.slideIdx ?? 0) + 1} / ${pages.length}`
-                        : 'Aperçu temps réel de la transition'}
+                        ? tx`Encodage — slide ${(videoProgress?.slideIdx ?? 0) + 1} / ${pages.length}`
+                        : tx`Aperçu temps réel de la transition`}
                     </span>
                     <span className="text-[11px] font-mono text-[var(--k-accent)]">
                       ~{estimatedTotalVideoSec}s • {resolution} • {fps} fps
@@ -553,7 +561,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                     />
                     {isLoadingPreview && !isRecordingVideo && (
                       <div className="absolute inset-0 flex items-center justify-center bg-black/55 text-xs text-white/70">
-                        Préparation de l’aperçu animé…
+                        {tx`Préparation de l’aperçu animé…`}
                       </div>
                     )}
                     {isRecordingVideo && (
@@ -565,13 +573,13 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                   </div>
 
                   <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2">
-                    <span className="text-[11px] text-white/65">Fond studio ambiant :</span>
+                    <span className="text-[11px] text-white/65">{tx`Fond studio ambiant :`}</span>
                     <div className="flex items-center gap-1.5">
                       {(
                         [
-                          { id: 'obsidian', label: 'Carbone' },
-                          { id: 'violet-aura', label: 'Aura Violette' },
-                          { id: 'ivory-warm', label: 'Ivoire' },
+                          { id: 'obsidian', label: tx`Carbone` },
+                          { id: 'violet-aura', label: tx`Aura Violette` },
+                          { id: 'ivory-warm', label: tx`Ivoire` },
                         ] as const
                       ).map((b) => (
                         <button
@@ -596,7 +604,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                 <div className="lg:col-span-6 space-y-3.5">
                   <div>
                     <label className="block text-[11px] font-semibold uppercase tracking-wider text-white/55 mb-1.5">
-                      Transition animée entre les slides
+                      {tx`Transition animée entre les slides`}
                     </label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                       {TRANSITION_CARDS.map((tr) => (
@@ -620,12 +628,12 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <div className="flex justify-between text-[11px] text-white/70 mb-1">
-                        <span>Durée / slide</span>
+                        <span>{tx`Durée / slide`}</span>
                         <span className="font-mono text-[var(--k-accent)]">
                           {slideDurationSec.toFixed(1)}s
                         </span>
                       </div>
-                      <input
+                      <input aria-label={tx`Durée / slide`}
                         type="range"
                         min={1.5}
                         max={10}
@@ -639,12 +647,12 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
 
                     <div>
                       <div className="flex justify-between text-[11px] text-white/70 mb-1">
-                        <span>Durée transition</span>
+                        <span>{tx`Durée transition`}</span>
                         <span className="font-mono text-[var(--k-accent)]">
                           {transitionDurationSec.toFixed(2)}s
                         </span>
                       </div>
-                      <input
+                      <input aria-label={tx`Durée transition`}
                         type="range"
                         min={0.3}
                         max={1.5}
@@ -660,7 +668,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] text-white/65 mb-1">
-                        Résolution vidéo
+                        {tx`Résolution vidéo`}
                       </label>
                       <KaonaSelect
                         disabled={isRecordingVideo}
@@ -672,13 +680,13 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                       >
                         <option value="1080p">Full HD 1080p (1920×1080)</option>
                         <option value="720p">HD 720p Compact (1280×720)</option>
-                        <option value="native-aspect">Ratio Natif des pages</option>
+                        <option value="native-aspect">{tx`Ratio Natif des pages`}</option>
                       </KaonaSelect>
                     </div>
 
                     <div>
                       <label className="block text-[11px] text-white/65 mb-1">
-                        Cadence d’images
+                        {tx`Cadence d’images`}
                       </label>
                       <KaonaSelect
                         disabled={isRecordingVideo}
@@ -686,8 +694,8 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                         onChange={(e) => setFps(Number(e.target.value) as 30 | 60)}
                         className="k-input w-full py-1.5 px-2.5 text-xs"
                       >
-                        <option value={30}>30 fps (Standard fluide)</option>
-                        <option value={60}>60 fps (Ultra-fluide)</option>
+                        <option value={30}>{tx`30 i/s (standard)`}</option>
+                        <option value={60}>{tx`60 i/s (le plus fluide)`}</option>
                       </KaonaSelect>
                     </div>
                   </div>
@@ -702,7 +710,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                     />
                     <Mic className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
                     <div className="text-[11.5px] text-white/80 leading-snug">
-                      Enregistrer ma voix au microphone pendant l’export (narration pitch en direct)
+                      {tx`Enregistrer ma voix au microphone pendant l’export (narration pitch en direct)`}
                     </div>
                   </label>
                 </div>
@@ -712,7 +720,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                 <div className="rounded-xl border border-[rgba(var(--k-accent-rgb),0.4)] bg-[rgba(var(--k-accent-rgb),0.09)] p-3.5 space-y-2">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-medium text-white">
-                      Encodage temps réel de la capsule vidéo (Slide {videoProgress.slideIdx + 1} sur {pages.length})…
+                      {tx`Encodage temps réel de la capsule vidéo (Slide`}{' '}{videoProgress.slideIdx + 1}{' '}{tx`sur`}{' '}{pages.length})…
                     </span>
                     <span className="font-mono text-[var(--k-accent)]">
                       {videoProgress.pct}%
@@ -735,7 +743,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                     className="k-btn border-rose-500/40 bg-rose-500/15 text-rose-200 py-2.5 px-4 text-xs font-semibold flex items-center gap-2"
                   >
                     <Square className="h-3.5 w-3.5 fill-current" />
-                    Annuler l’encodage
+                    {tx`Annuler l’encodage`}
                   </button>
                 ) : (
                   <>
@@ -744,7 +752,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                       onClick={onClose}
                       className="k-btn py-2 px-4 text-xs"
                     >
-                      Fermer
+                      {tx`Fermer`}
                     </button>
                     <button
                       type="button"
@@ -753,7 +761,7 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
                       className="k-btn k-btn--primary py-2.5 px-5 text-xs font-bold flex items-center gap-2"
                     >
                       <Film className="h-4 w-4" />
-                      Générer la Capsule Vidéo (.webm • ~{estimatedTotalVideoSec}s)
+                      {tx`Générer la Capsule Vidéo (.webm • ~`}{estimatedTotalVideoSec}{tx`s)`}
                     </button>
                   </>
                 )}
@@ -762,6 +770,6 @@ export const PresentationExportModal: React.FC<PresentationExportModalProps> = (
           )}
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

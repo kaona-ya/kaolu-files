@@ -1,4 +1,5 @@
-Copyright notices of the fonts in public/fonts/ and public/inter-latin*.woff2,
+Copyright notices of the fonts in public/fonts/, public/inter-latin*.woff2 and the Liberation Sans
+files bundled from pdfjs-dist,
 copied from the copyright field (name ID 0) of each font file.
 Licence texts: OFL-1.1.txt (SIL Open Font License 1.1) and Apache-2.0.txt, in this folder.
 
@@ -30,3 +31,6 @@ satisfy (Apache-2.0)
   Copyright (c) 2011 by Font Diner, Inc. All rights reserved.
 inter (OFL-1.1, also in public/OFL.txt)
   Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+liberation-sans (OFL-1.1, from pdfjs-dist/standard_fonts, used in converted documents)
+  Digitized data copyright (c) 2010 Google Corporation, with Reserved Font Arimo, Tinos and Cousine.
+  Copyright (c) 2012 Red Hat, Inc., with Reserved Font Name Liberation.

@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react';
+import { APP_NAME, BRAND_NAME, BRAND_SLUG } from '../config/brand.ts';
+import React, { useEffect, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import { isPdfPasswordProtectionAvailable } from '../utils/platformFeatures';
 import { PDFDocument } from 'pdf-lib';
@@ -45,6 +46,16 @@ import {
 import { applyLegalHeaderFooterAndBatesToPdfBytes } from '../utils/pdfEnterpriseTools';
 import { useI18n } from '../i18n/I18nContext';
 import { KaonaSelect } from './KaonaSelect';
+import { markLayers, writeLayers } from '../utils/pdfLayers';
+import { isProtectedPdfError, loadWritablePdf } from '../utils/pdfProtection';
+import { assertExportPassword } from '../utils/exportPassword';
+import { refusalText } from '../utils/failureText';
+import { carryMark, markRedacted } from '../utils/redactedMark';
+import { isRedactedName } from '../utils/redactedSave';
+import { safetyString } from '../i18n/safetyStrings';
+import { tx } from '../i18n/phrases';
+import { saveFile } from '../utils/fileOutput';
+import { DialogOverlay } from './DialogOverlay';
 
 export type BatchOperationMode =
   | 'compress'
@@ -113,6 +124,8 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cancelRef = useRef(false);
+  // Fenêtre fermée pendant le traitement : il s'arrête après le fichier en cours.
+  useEffect(() => () => void (cancelRef.current = true), []);
 
   const [queue, setQueue] = useState<QueuedBatchFile[]>([]);
   const [mode, setMode] = useState<BatchOperationMode>('compress');
@@ -120,6 +133,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
   const [isRunning, setIsRunning] = useState(false);
   const [doneCount, setDoneCount] = useState(0);
   const [summaryMsg, setSummaryMsg] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
 
   // Output destination settings
   const [outputMode, setOutputMode] = useState<'folder' | 'zip'>(
@@ -128,7 +142,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
       : 'zip'
   );
   const [chosenFolder, setChosenFolder] = useState<string>('');
-  const [fileSuffix, setFileSuffix] = useState<string>('_kaona');
+  const [fileSuffix, setFileSuffix] = useState<string>(`_${BRAND_SLUG}`);
 
   // 1. Compress options
   const [compressionPreset, setCompressionPreset] = useState<CompressionPreset>('compact');
@@ -150,6 +164,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
   const [headerCenterText, setHeaderCenterText] = useState('');
 
   // 4. Security & Privacy options
+  const [batchProtect, setBatchProtect] = useState(false);
   const [batchPassword, setBatchPassword] = useState('');
   const [batchSanitize, setBatchSanitize] = useState(true);
   const [batchFlatten, setBatchFlatten] = useState(false);
@@ -159,7 +174,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
   const [markdownTheme, setMarkdownTheme] = useState<ReadingComfortMode>('claude-warm');
 
   // 6. Merge options
-  const [mergedFileName, setMergedFileName] = useState('Dossier-Fusionne-Kaona.pdf');
+  const [mergedFileName, setMergedFileName] = useState(`Dossier-Fusionne-${BRAND_NAME}.pdf`);
   const [openMergedInTab, setOpenMergedInTab] = useState(true);
 
   if (!isOpen) return null;
@@ -205,20 +220,18 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
     });
   };
 
-  const downloadBlob = (bytes: Uint8Array, name: string, mime = 'application/octet-stream') => {
-    const blob = new Blob([bytes], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
-  };
-
   const runBatch = async () => {
     if (queue.length === 0 || isRunning) return;
+
+    setRefusal(null);
+    setSummaryMsg(null);
+    const password = { passwordProtected: mode === 'security' && batchProtect, userPassword: batchPassword };
+    try {
+      assertExportPassword(password);
+    } catch (err) {
+      setRefusal(refusalText(err, language));
+      return;
+    }
 
     let targetDir = chosenFolder;
     if (
@@ -236,7 +249,6 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
     cancelRef.current = false;
     setIsRunning(true);
     setDoneCount(0);
-    setSummaryMsg(null);
 
     // Reset queue statuses
     setQueue((prev) =>
@@ -252,10 +264,11 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
       // Special Mode: Merge all files into a single consolidated PDF
       if (mode === 'merge') {
         const mergedPdf = await PDFDocument.create();
-        mergedPdf.setCreator('Kaona Files Batch Studio');
+        mergedPdf.setCreator(`${APP_NAME} Batch Studio`);
         mergedPdf.setTitle(stripExt(mergedFileName));
 
         let successFiles = 0;
+        let protectedName = '';
         for (let i = 0; i < queue.length; i++) {
           if (cancelRef.current) break;
           const item = queue[i];
@@ -265,10 +278,13 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
 
           try {
             const pdfBytes = await normalizeInputFileToPdfBytes(item.file, markdownTheme);
-            const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+            const srcDoc = await loadWritablePdf(pdfBytes);
             const indices = srcDoc.getPageIndices();
+            markLayers(srcDoc);
             const copied = await mergedPdf.copyPages(srcDoc, indices);
             copied.forEach((p) => mergedPdf.addPage(p));
+            carryMark(srcDoc, mergedPdf);
+            if (isRedactedName(item.name)) markRedacted(mergedPdf);
             successFiles++;
             setDoneCount(i + 1);
             setQueue((prev) =>
@@ -279,35 +295,50 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
               )
             );
           } catch (err) {
+            const refused = isProtectedPdfError(err);
             setQueue((prev) =>
               prev.map((q, idx) =>
                 idx === i
                   ? {
                       ...q,
                       status: 'error',
-                      errorMsg: err instanceof Error ? err.message : 'Erreur lecture',
+                      errorMsg: refused
+                        ? safetyString(language, 'mergeProtected', { name: item.name })
+                        : err instanceof Error ? err.message : 'Erreur lecture',
                     }
                   : q
               )
             );
+            if (refused) {
+              protectedName = item.name;
+              break;
+            }
           }
         }
 
+        // Pas de fusion amputée d'un document sans que la personne l'ait retiré.
+        if (protectedName) {
+          setSummaryMsg(safetyString(language, 'mergeProtected', { name: protectedName }));
+          setIsRunning(false);
+          return;
+        }
+
         if (!cancelRef.current && successFiles > 0) {
+          writeLayers(mergedPdf);
           const outBytes = await mergedPdf.save({ useObjectStreams: true });
           const cleanOutName = mergedFileName.toLowerCase().endsWith('.pdf')
             ? mergedFileName
             : `${mergedFileName}.pdf`;
 
-          if (openMergedInTab && onOpenMergedPdfInWorkspace) {
-            onOpenMergedPdfInWorkspace(outBytes, cleanOutName);
-          }
-          if (window.kaonaDesktop?.savePdf) {
-            await window.kaonaDesktop.savePdf(outBytes, cleanOutName, [
-              { name: 'PDF', extensions: ['pdf'] },
-            ]);
-          } else {
-            downloadBlob(outBytes, cleanOutName, 'application/pdf');
+          const opened = Boolean(openMergedInTab && onOpenMergedPdfInWorkspace);
+          if (opened) onOpenMergedPdfInWorkspace?.(outBytes, cleanOutName);
+          const saved = window.kaonaDesktop?.savePdf
+            ? !(await window.kaonaDesktop.savePdf(outBytes, cleanOutName, [{ name: 'PDF', extensions: ['pdf'] }])).canceled
+            : (await saveFile(outBytes, cleanOutName, 'application/pdf')).saved;
+          // Le PDF réuni est quand même là s'il s'est ouvert dans un onglet.
+          if (!saved && !opened) {
+            setIsRunning(false);
+            return;
           }
           setSummaryMsg(
             isFr
@@ -377,8 +408,8 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                 author: '',
                 subject: '',
                 keywords: '',
-                creator: 'Kaona Files',
-                producer: 'Kaona Files Batch Studio',
+                creator: APP_NAME,
+                producer: `${APP_NAME} Batch Studio`,
               },
               exportSettings: {
                 format: convertTargetFormat,
@@ -427,8 +458,8 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                 author: '',
                 subject: '',
                 keywords: '',
-                creator: 'Kaona Files',
-                producer: 'Kaona Files Batch Studio',
+                creator: APP_NAME,
+                producer: `${APP_NAME} Batch Studio`,
               },
               exportSettings: {
                 format: 'pdf',
@@ -440,9 +471,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                 pageNumbering: 'none',
                 colorFilter: mode === 'compress' ? colorFilter : 'normal',
                 sanitizeAntiTracking: mode === 'security' ? batchSanitize : false,
-                passwordProtected:
-                  mode === 'security' && Boolean(batchPassword.trim()),
-                userPassword: mode === 'security' ? batchPassword.trim() : undefined,
+                ...password,
                 allowPrinting: true,
                 allowCopying: true,
                 allowModifying: false,
@@ -471,7 +500,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                 stripExt(item.name)
               );
               runningBatesCursor += pages.length;
-            } else if (mode === 'security' && batchSanitize && !batchPassword.trim()) {
+            } else if (mode === 'security' && batchSanitize && !batchProtect) {
               outBytes = await sanitizeAndRepairPdfBytes(outBytes, false);
             }
           }
@@ -479,7 +508,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
           clearPdfjsCache(sourceDoc.id);
           inspectedDocId = null;
 
-          const outFileName = makeUniqueFileName(
+          let outFileName = makeUniqueFileName(
             `${stripExt(item.name)}${fileSuffix || ''}.${outExt}`
           );
 
@@ -496,6 +525,8 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
             if (!wRes.ok) {
               throw new Error(wRes.error || 'Write error');
             }
+            // un homonyme existait : montrer le nom réellement écrit
+            outFileName = wRes.filePath?.split(/[\\/]/).pop() || outFileName;
           } else if (zip) {
             zip.file(outFileName, outBytes);
           }
@@ -526,7 +557,9 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                 ? {
                     ...q,
                     status: 'error',
-                    errorMsg: err instanceof Error ? err.message : 'Erreur traitement',
+                    errorMsg:
+                      refusalText(err, language) ??
+                      (err instanceof Error ? err.message : 'Erreur traitement'),
                   }
                 : q
             )
@@ -537,13 +570,14 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
       if (!cancelRef.current && completedFiles > 0) {
         if (zip) {
           const zipBytes = await zip.generateAsync({ type: 'uint8array' });
-          const zipName = `Kaona-Batch-${completedFiles}-fichiers.zip`;
+          const zipName = `${BRAND_NAME}-Batch-${completedFiles}-fichiers.zip`;
           if (window.kaonaDesktop?.savePdf) {
-            await window.kaonaDesktop.savePdf(zipBytes, zipName, [
+            const res = await window.kaonaDesktop.savePdf(zipBytes, zipName, [
               { name: 'Archive ZIP', extensions: ['zip'] },
             ]);
-          } else {
-            downloadBlob(zipBytes, zipName, 'application/zip');
+            if (res.canceled) return;
+          } else if (!(await saveFile(zipBytes, zipName, 'application/zip')).saved) {
+            return;
           }
         }
 
@@ -608,11 +642,9 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
   ];
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} unsaved={isRunning}
       className="fixed inset-0 z-[125] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 animate-fade-in"
-      onClick={() => {
-        if (!isRunning) onClose();
-      }}
+      onClick={onClose}
     >
       <div
         className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl border overflow-hidden shadow-2xl"
@@ -665,9 +697,8 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
             </div>
           </div>
 
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
-            disabled={isRunning}
             onClick={onClose}
             className="k-btn k-btn--icon-ghost w-8 h-8 rounded-lg flex items-center justify-center disabled:opacity-40"
           >
@@ -920,11 +951,11 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                     >
                       <option value="normal">{isFr ? 'Couleurs d’origine' : 'Original color'}</option>
                       <option value="eco-ink">
-                        {isFr ? 'Éco-Encre (-35 % toner)' : 'Eco-Ink (-35% toner)'}
+                        {isFr ? 'Économie d’encre' : 'Ink saver'}
                       </option>
                       <option value="grayscale">{isFr ? 'Niveaux de gris' : 'Grayscale'}</option>
                       <option value="scanner-bw">
-                        {isFr ? 'Noir & Blanc Scanner Haute Lisibilité' : 'Crisp Scanner B&W'}
+                        {isFr ? 'Noir et blanc, texte net' : 'Black & white, sharp text'}
                       </option>
                     </KaonaSelect>
                   </div>
@@ -940,7 +971,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                     >
                       {isFr ? 'Texte du filigrane :' : 'Watermark text:'}
                     </label>
-                    <input
+                    <input aria-label={isFr ? 'Texte du filigrane :' : 'Watermark text:'}
                       type="text"
                       value={wmText}
                       onChange={(e) => setWmText(e.target.value)}
@@ -978,7 +1009,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                         {isFr ? 'Opacité & Couleur :' : 'Opacity & Color:'}
                       </label>
                       <div className="flex items-center gap-2">
-                        <input
+                        <input aria-label={isFr ? 'Opacité & Couleur :' : 'Opacity & Color:'}
                           type="range"
                           min={0.08}
                           max={0.75}
@@ -987,7 +1018,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                           onChange={(e) => setWmOpacity(Number(e.target.value))}
                           className="flex-1"
                         />
-                        <input
+                        <input aria-label={isFr ? 'Opacité & Couleur :' : 'Opacity & Color:'}
                           type="color"
                           value={wmColor}
                           onChange={(e) => setWmColor(e.target.value)}
@@ -1009,7 +1040,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                       >
                         {isFr ? 'Préfixe Bates :' : 'Bates Prefix:'}
                       </label>
-                      <input
+                      <input aria-label={isFr ? 'Préfixe Bates :' : 'Bates Prefix:'}
                         type="text"
                         value={batesPrefix}
                         onChange={(e) => setBatesPrefix(e.target.value)}
@@ -1023,7 +1054,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                       >
                         {isFr ? 'Départ :' : 'Start #:'}
                       </label>
-                      <input
+                      <input aria-label={isFr ? 'Départ :' : 'Start #:'}
                         type="number"
                         min={1}
                         value={batesStart}
@@ -1040,7 +1071,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                       >
                         {isFr ? 'Chiffres (ex: 0001) :' : 'Zero-pad digits:'}
                       </label>
-                      <input
+                      <input aria-label={isFr ? 'Chiffres (ex: 0001) :' : 'Zero-pad digits:'}
                         type="number"
                         min={2}
                         max={8}
@@ -1086,21 +1117,30 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                 <div className="space-y-2.5">
                   {isPdfPasswordProtectionAvailable() && (
                   <div>
-                    <label
-                      className="block text-[11px] font-medium mb-1"
-                      style={{ color: 'var(--k-fg-muted)' }}
-                    >
-                      {isFr
-                        ? 'Mot de passe d’ouverture commun (optionnel) :'
-                        : 'Shared open password (optional):'}
+                    <label className="flex items-center gap-2 text-xs cursor-pointer mb-1.5">
+                      <input
+                        type="checkbox"
+                        checked={batchProtect}
+                        onChange={(e) => {
+                          setBatchProtect(e.target.checked);
+                          setRefusal(null);
+                        }}
+                      />
+                      <span>
+                        {isFr
+                          ? 'Protéger tous les fichiers avec ce mot de passe d’ouverture'
+                          : 'Protect all files with this open password'}
+                      </span>
                     </label>
-                    <input
+                    <input aria-label={tx`Mot de passe requis à l’ouverture`}
                       type="password"
                       value={batchPassword}
-                      onChange={(e) => setBatchPassword(e.target.value)}
-                      placeholder={
-                        isFr ? 'Laisser vide pour ne pas chiffrer…' : 'Leave blank for no password…'
-                      }
+                      onChange={(e) => {
+                        setBatchPassword(e.target.value);
+                        setBatchProtect(true);
+                        setRefusal(null);
+                      }}
+                      placeholder={tx`Saisissez un mot de passe…`}
                       className="k-input w-full rounded-lg px-2.5 py-1.5 text-xs"
                     />
                   </div>
@@ -1147,9 +1187,9 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                       className="k-input w-full rounded-lg px-2.5 py-1.5 text-xs"
                     >
                       <option value="pdf">PDF (.md / Images → PDF)</option>
-                      <option value="png">PNG Haute Définition</option>
-                      <option value="jpeg">JPEG Optimisé</option>
-                      <option value="webp">WebP Moderne</option>
+                      <option value="png">{tx`PNG Haute Définition`}</option>
+                      <option value="jpeg">{tx`JPEG Optimisé`}</option>
+                      <option value="webp">WebP</option>
                     </KaonaSelect>
                   </div>
 
@@ -1186,7 +1226,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                     >
                       {isFr ? 'Nom du PDF fusionné :' : 'Merged PDF filename:'}
                     </label>
-                    <input
+                    <input aria-label={isFr ? 'Nom du PDF fusionné :' : 'Merged PDF filename:'}
                       type="text"
                       value={mergedFileName}
                       onChange={(e) => setMergedFileName(e.target.value)}
@@ -1201,7 +1241,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                     />
                     <span>
                       {isFr
-                        ? 'Ouvrir aussi le résultat dans un nouvel onglet Kaona Files'
+                        ? `Ouvrir aussi le résultat dans un nouvel onglet ${APP_NAME}`
                         : 'Also open merged PDF in a new workspace tab'}
                     </span>
                   </label>
@@ -1266,7 +1306,7 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                       type="text"
                       value={fileSuffix}
                       onChange={(e) => setFileSuffix(e.target.value)}
-                      placeholder="_kaona"
+                      placeholder={`_${BRAND_SLUG}`}
                       className="k-input w-full rounded-lg px-2.5 py-1 text-[11px]"
                     />
                   </div>
@@ -1312,6 +1352,15 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
                 </div>
               )}
 
+              {refusal && (
+                <div
+                  role="alert"
+                  className="rounded-xl px-3 py-2 text-[11.5px] border border-rose-400/35 bg-rose-500/10 text-rose-200"
+                >
+                  {refusal}
+                </div>
+              )}
+
               {isRunning ? (
                 <button
                   type="button"
@@ -1340,6 +1389,6 @@ export const BatchStudioModal: React.FC<BatchStudioModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

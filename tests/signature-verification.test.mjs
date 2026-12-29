@@ -189,7 +189,7 @@ test('(c) faux avis : /ByteRange cohérent, /Name (Jean), mot DGFIP, /Contents b
   assertNoAuthorityOrValidity(sig);
 });
 
-test('(d) marqueur KAONA_CRYPTO_SEAL_JSON seul → sceau non vérifié, jamais valide', async () => {
+test('(d) marqueur KAONA_CRYPTO_SEAL_JSON seul → empreinte non vérifiée, jamais valide', async () => {
   const seal = JSON.stringify({ signer: 'Bob', reason: 'Sceau', date: '01/01/2026', pubThumbprint: 'ABCDEF' });
   const bytes = ascii(`%PDF-1.4\n1 0 obj\n<< /Producer (Kaona KAONA_CRYPTO_SEAL_JSON:${seal}) >>\nendobj\n%%EOF\n`);
   const entries = await scanAndVerifyPdfSignatures(bytes);
@@ -198,7 +198,7 @@ test('(d) marqueur KAONA_CRYPTO_SEAL_JSON seul → sceau non vérifié, jamais v
   assert.equal(sig.kind, 'kaona-seal');
   assert.equal(sig.status, 'seal-unverified');
   assert.notEqual(sig.status, 'integrity-ok');
-  assert.match(sig.statusDetail, /Sceau Kaona détecté, non vérifié/);
+  assert.match(sig.statusDetail, /Empreinte Kaolu Files détectée, non vérifiée/);
   assert.equal(sig.certificateSubject, '');
   assert.equal(sig.declaredName, 'Bob');
   assertNoAuthorityOrValidity(sig);

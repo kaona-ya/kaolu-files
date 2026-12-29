@@ -72,7 +72,7 @@ test('tray : Ouvrir / Paramètres / Quitter en 15 langues, icône Template sur m
   }
   assert.equal(bg.trayLabels('fr-FR').settings, 'Paramètres');
   assert.equal(bg.trayLabels('pt_BR').quit, 'Sair');
-  assert.equal(bg.trayLabels('xx').open, 'Open Kaona Files');
+  assert.equal(bg.trayLabels('xx').open, 'Open Kaolu Files');
 
   const mac = bg.trayIconPath('/app/electron', 'darwin');
   assert.match(path.basename(mac), /Template\.png$/);
@@ -100,14 +100,13 @@ test('main : fenêtres auxiliaires hors de Mission Control, tray gardé, fenêtr
   // Dock click and a double-clicked file bring a hidden window back.
   assert.match(main, /app\.on\('activate', \(\) => \{\s*\/\/[^\n]*\n\s*if \(mainWindow && !mainWindow\.isDestroyed\(\)\) showMainWindow\(\);/);
   assert.match(main, /app\.on\('open-file'[\s\S]*?showMainWindow\(\);[\s\S]*?kaona:open-external-files/);
-  assert.match(main, /app\.on\('before-quit', \(\) => \{\s*isQuitting = true;/);
+  assert.match(main, /app\.on\('before-quit', \(event\) => \{\s*if \(closeGuard\.holds\(true\)\) \{\s*event\.preventDefault\(\);\s*return;\s*\}\s*closeGuard\.accept\(\);\s*isQuitting = true;/);
   // Tray Quit asks the window first (unsaved documents), with a fallback if it does not answer.
-  assert.match(main, /label: labels\.quit, click: \(\) => requestQuitFromTray\(\)/);
-  assert.match(main, /wc\.send\('kaona:request-quit'\)/);
-  assert.match(main, /quitFallbackTimer = setTimeout\(quitNow, 5000\)/);
+  assert.match(main, /label: labels\.quit, click: \(\) => app\.quit\(\)/);
+  assert.match(main, /wc\.send\('kaona:request-close', quit\)/);
   const app = read('src/App.tsx');
-  assert.match(app, /onRequestQuit\?\.\(handleTrayQuitRequest\)/);
-  assert.match(app, /kind: 'close-window', dirtyCount: dirtyTabs\.length, quit: true/);
+  assert.match(app, /onRequestClose\?\.\(handleOutsideCloseRequest\)/);
+  assert.match(app, /kind: 'close-window', dirtyCount: dirtyTabs\.length, quit \}/);
 });
 
 test('SSO : jetons cantonnés au processus principal, préchargement sans jeton', () => {
@@ -158,10 +157,10 @@ test('chaînes du compte et de l’arrière-plan : 15 langues, mêmes variables,
   assert.equal(accountString('fr', 'hideDock'), 'Masquer du Dock quand réduit');
 });
 
-test('interface : logo Kaona Files dans la sidebar, largeur par défaut, icône de mise à jour, thème teinté', () => {
+test('interface : logo Kaolu Files dans la sidebar, largeur par défaut, icône de mise à jour, thème teinté', () => {
   const app = read('src/App.tsx');
   const sidebarLogos = app.match(/<div className="brand px-1 pb-\d">\s*<img\s+src="\.\/app-icon\.png"/g) || [];
-  assert.equal(sidebarLogos.length, 2, 'both sidebars show the Kaona Files icon');
+  assert.equal(sidebarLogos.length, 2, 'both sidebars show the Kaolu Files icon');
   assert.match(app, /const DEFAULT_LEFT_SIDE_WIDTH = 264;/);
   assert.match(read('src/index.css'), /--k-side-w: 264px;/);
   assert.match(app, /k-winbtn k-winbtn--update/);
@@ -173,13 +172,18 @@ test('interface : logo Kaona Files dans la sidebar, largeur par défaut, icône 
   for (const file of ['src/components/KaonaAccountSettings.tsx', 'electron/background-mode.cjs', 'electron/kaona-account.cjs']) {
     assert.doesNotMatch(read(file), EMOJI_RE, `${file}: no emoji`);
   }
-  // Default theme: a warm near-black and an olive glow from the icon (#9a9341).
+  // Default theme: a warm near-black, a pale yellow accent and a warm bronze second light.
   const glass = KAONA_THEME_PALETTES.glass;
   // What a new user actually gets: the default theme with the default appearance preferences.
   const tokens = resolveAppearanceTokens('glass', DEFAULT_APPEARANCE_PREFS);
   assert.equal(tokens.bgHex, glass.bg);
-  assert.deepEqual(tokens.accent2Rgb, { r: 0x6f, g: 0x6a, b: 0x2e });
+  assert.deepEqual(tokens.accent2Rgb, { r: 0x8a, g: 0x74, b: 0x48 });
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(glass.bg.slice(i, i + 2), 16));
   assert.ok(r >= b && g >= b && r - b <= 6, 'background subtly warm, not blue');
-  assert.equal(glass.accent2, '#6f6a2e');
+  assert.equal(glass.accent2, '#8a7448');
+  // Yellow, never green nor blue: red at least green, both well above blue
+  for (const hex of [glass.accent, glass.accent2]) {
+    const [cr, cg, cb] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    assert.ok(cr >= cg && cg > cb, `${hex} reads yellow, not green or blue`);
+  }
 });

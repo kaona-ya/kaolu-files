@@ -1,5 +1,6 @@
+import { BRAND_NAME } from '../config/brand.ts';
 /**
- * High-DPI Signature, Initials, Stamp & Image Background Removal Engine for Kaona Files
+ * High-DPI Signature, Initials, Stamp & Image Background Removal Engine for Kaolu Files
  */
 
 /**
@@ -61,7 +62,7 @@ export async function renderLetteredSignature(options: {
   withFlourish?: boolean;
 }): Promise<string> {
   const { text, fontCss, color, slantDeg = -4, withFlourish = false } = options;
-  const cleanText = text.trim() || 'Kaona Sign';
+  const cleanText = text.trim() || `${BRAND_NAME} Sign`;
 
   try {
     if (document.fonts && document.fonts.ready) {
@@ -238,18 +239,22 @@ export function renderStampBadge(options: {
   // Main label
   const cleanLabel = label.toUpperCase();
   const fontSize = cleanLabel.length > 14 ? 46 : cleanLabel.length > 10 ? 54 : 64;
-  ctx.font = `800 ${fontSize}px 'Inter', system-ui, sans-serif`;
+  // Toute la ligne tient entre les bords, quelle que soit la langue.
+  const write = (line: string, size: number, font: (at: number) => string, y: number) => {
+    ctx.font = font(size);
+    ctx.font = font(size * Math.min(1, (w - 48) / Math.max(1, ctx.measureText(line).width)));
+    ctx.fillText(line, canvas.width / 2, y);
+  };
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
   const hasSub = Boolean(subtext.trim() || includeDate);
-  ctx.fillText(cleanLabel, canvas.width / 2, hasSub ? canvas.height / 2 - 22 : canvas.height / 2);
+  write(cleanLabel, fontSize, (at) => `800 ${at}px 'Inter', system-ui, sans-serif`, hasSub ? canvas.height / 2 - 22 : canvas.height / 2);
 
   if (hasSub) {
     const dateStr = includeDate ? new Date().toISOString().slice(0, 10) : '';
     const bottomLine = [subtext.trim().toUpperCase(), dateStr].filter(Boolean).join(' • ');
-    ctx.font = `700 22px 'JetBrains Mono', monospace`;
-    ctx.fillText(bottomLine, canvas.width / 2, canvas.height / 2 + 42);
+    write(bottomLine, 22, (at) => `700 ${at}px 'JetBrains Mono', monospace`, canvas.height / 2 + 42);
   }
 
   ctx.restore();

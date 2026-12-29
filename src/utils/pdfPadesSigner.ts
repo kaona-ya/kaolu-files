@@ -1,5 +1,8 @@
+import { APP_NAME } from '../config/brand.ts';
 import forge from 'node-forge';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef, StandardFonts, rgb } from 'pdf-lib';
+import { loadWritablePdf } from './pdfProtection.ts';
+import { tx } from '../i18n/phrases.ts';
 
 export interface ParsedPadesCertificateInfo {
   commonName: string;
@@ -185,7 +188,7 @@ export function loadPkcs12Credentials(
   const keyBag = [...shroudedBags, ...plainKeyBags].find((b) => Boolean(b.key));
   if (!keyBag || !keyBag.key) {
     throw new Error(
-      'Aucune clé privée de signature trouvée dans ce fichier .p12 / .pfx.'
+      tx`Aucune clé privée de signature trouvée dans ce fichier .p12 / .pfx.`
     );
   }
 
@@ -197,7 +200,7 @@ export function loadPkcs12Credentials(
     .filter((c): c is forge.pki.Certificate => Boolean(c));
 
   if (certs.length === 0) {
-    throw new Error('Aucun certificat X.509 trouvé dans ce fichier .p12 / .pfx.');
+    throw new Error(tx`Aucun certificat X.509 trouvé dans ce fichier .p12 / .pfx.`);
   }
 
   // Identify leaf signing certificate matching the private key modulus if RSA
@@ -267,7 +270,7 @@ export async function generateLocalPadesCertificateKeystore(params: {
   };
 
   const attrs: forge.pki.CertificateField[] = [
-    makeField('commonName', params.commonName.trim() || 'Signataire Kaona Files'),
+    makeField('commonName', params.commonName.trim() || `Signataire ${APP_NAME}`),
     makeField('countryName', (params.country || 'FR').slice(0, 2).toUpperCase()),
   ];
   if (params.organization?.trim()) {
@@ -313,7 +316,7 @@ export async function generateLocalPadesCertificateKeystore(params: {
     params.password || 'kaona',
     {
       algorithm: '3des',
-      friendlyName: params.commonName.trim() || 'Kaona Files Signing Certificate',
+      friendlyName: params.commonName.trim() || `${APP_NAME} Signing Certificate`,
       generateLocalKeyId: true,
     }
   );
@@ -358,7 +361,7 @@ export async function signPdfWithPadesPkcs7(
 
   // Step 1: Prepare base PDF with visual signature seal on the target page + AcroForm Sig widget
   // saved with classic xref (`useObjectStreams: false`) so incremental / in-place offsets are 100% deterministic.
-  const pdfDoc = await PDFDocument.load(inputPdfBytes, { ignoreEncryption: true });
+  const pdfDoc = await loadWritablePdf(inputPdfBytes);
   const pages = pdfDoc.getPages();
   const pageIdx =
     options.targetPage === 'first'

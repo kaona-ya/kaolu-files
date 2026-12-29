@@ -1,5 +1,6 @@
 import type { LoadedSourceDoc, PageDescriptor } from '../types/pdf';
 import { getPdfjsProxy } from './pdfEngine';
+import { tx } from '../i18n/phrases.ts';
 
 export interface NativePdfLinkBox {
   id: string;
@@ -180,8 +181,8 @@ export async function extractPageInteractiveNativeData(
             externalUrl: extUrl,
             targetSourcePageIndex,
             tooltip: extUrl
-              ? `Ouvrir le lien : ${extUrl}`
-              : `Aller à la page ${(targetSourcePageIndex ?? 0) + 1} du document`,
+              ? tx`Ouvrir le lien : ${extUrl}`
+              : tx`Aller à la page ${(targetSourcePageIndex ?? 0) + 1} du document`,
           });
         }
         continue;
@@ -231,9 +232,9 @@ export async function extractPageInteractiveNativeData(
           const rawOpts = Array.isArray(a.options) ? a.options : [];
           const options = rawOpts
             .map((o: Record<string, unknown>) =>
-              String(o?.displayValue ?? o?.exportValue ?? '').trim()
+              String(o?.displayValue ?? o?.exportValue ?? '')
             )
-            .filter(Boolean);
+            .filter((o) => o.trim());
           const fv = Array.isArray(a.fieldValue) ? a.fieldValue[0] : a.fieldValue;
           const initDrop = typeof fv === 'string' ? fv : '';
           formWidgets.push({
@@ -264,7 +265,7 @@ export async function extractPageInteractiveNativeData(
         const titleObj = a.titleObj as { str?: string } | undefined;
         const contents = String(contentsObj?.str ?? a.contents ?? '').trim();
         if (!contents) continue;
-        // Ignore internal Kaona crypto seal markers if any
+        // Ignore internal Kaolu crypto seal markers if any
         if (contents.includes('KAONA_CRYPTO_SEAL')) continue;
 
         const author = String(titleObj?.str ?? a.title ?? 'Relecteur PDF').trim() || 'Relecteur PDF';

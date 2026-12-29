@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import type { LoadedSourceDoc, PageAnnotation, PageDescriptor } from '../types/pdf';
 import { PageThumbnail } from './PageThumbnail';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 interface PageOrganizerModalProps {
   isOpen: boolean;
@@ -134,7 +136,7 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
   const selectedIndices = getSelectedIndices();
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} data-kept
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
     >
@@ -146,20 +148,20 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4 border-b border-white/10">
           <div>
             <h2 className="text-base font-semibold text-white flex items-center gap-2">
-              Organiseur Visuel — Fusionner, Cloner, Découper & Réordonner
+              {tx`Organiseur Visuel — Fusionner, Cloner, Découper & Réordonner`}
               <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-white/10 text-[var(--k-accent)] border border-white/10">
                 {pages.length} {pages.length === 1 ? 'page' : 'pages'}
               </span>
             </h2>
             <p className="text-xs text-[var(--k-dim)]">
-              Combinez plusieurs PDF ou images, dupliquez des pages avec leurs signatures ou extrayez une sélection
+              {tx`Combinez plusieurs PDF ou images, dupliquez des pages avec leurs signatures ou extrayez une sélection`}
             </p>
           </div>
 
           <div className="flex items-center gap-2">
             <label className="k-btn k-btn--primary cursor-pointer">
               <FilePlus2 className="h-3.5 w-3.5" />
-              Fusionner PDF / Images
+              {tx`Fusionner PDF / Images`}
               <input
                 type="file"
                 multiple
@@ -178,10 +180,10 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
               type="button"
               onClick={onCloneEntireDocument}
               className="k-btn k-btn--soft"
-              title="Dupliquer toutes les pages du document (2×)"
+              title={tx`Dupliquer toutes les pages du document (2×)`}
             >
               <Sparkles className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-              Cloner tout le PDF (2×)
+              {tx`Cloner tout le PDF (2×)`}
             </button>
 
             <button
@@ -190,10 +192,10 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
               className="k-btn"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
-              + Page vierge
+              {tx`+ Page vierge`}
             </button>
 
-            <button
+            <button data-dialog-close aria-label={tx`Fermer`}
               type="button"
               onClick={onClose}
               className="k-btn k-btn k-btn--icon--ghost p-2 rounded-lg"
@@ -212,18 +214,18 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
               ) : (
                 <Square className="h-3.5 w-3.5 text-white/50" />
               )}
-              {selectedIds.size === pages.length ? 'Tout désélectionner' : 'Tout sélectionner'}
+              {selectedIds.size === pages.length ? tx`Tout désélectionner` : tx`Tout sélectionner`}
             </button>
 
             <button type="button" onClick={onReversePages} className="k-btn text-xs">
               <ArrowUpDown className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-              Inverser l’ordre
+              {tx`Inverser l’ordre`}
             </button>
 
             {selectedIndices.length > 0 && (
               <div className="flex items-center gap-1.5 pl-2 border-l border-white/10">
                 <span className="text-xs font-semibold text-emerald-400 mr-1">
-                  {selectedIndices.length} sélectionnée(s) :
+                  {selectedIndices.length}{' '}{tx`sélectionnée(s) :`}
                 </span>
                 <button
                   type="button"
@@ -231,7 +233,7 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
                   className="k-btn text-xs"
                 >
                   <Copy className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                  Cloner
+                  {tx`Cloner`}
                 </button>
                 <button
                   type="button"
@@ -239,7 +241,7 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
                   className="k-btn text-xs"
                 >
                   <RotateCw className="h-3.5 w-3.5" />
-                  Pivoter
+                  {tx`Pivoter`}
                 </button>
                 <button
                   type="button"
@@ -252,7 +254,7 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
                   className="k-btn k-btn--soft text-xs"
                 >
                   <FileOutput className="h-3.5 w-3.5 text-emerald-400" />
-                  Extraire en PDF
+                  {tx`Extraire en PDF`}
                 </button>
                 <button
                   type="button"
@@ -261,7 +263,7 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
                   className="k-btn text-xs text-rose-300"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Supprimer
+                  {tx`Supprimer`}
                 </button>
               </div>
             )}
@@ -287,7 +289,7 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
                 disabled={!rangeInput.trim()}
                 className="bg-[var(--k-accent)] text-[#0b0c10] disabled:opacity-35 px-3 py-1.5 text-xs font-semibold transition"
               >
-                Extraire
+                {tx`Extraire`}
               </button>
             </div>
 
@@ -295,10 +297,10 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
               type="button"
               onClick={onSplitAllPagesToZip}
               className="k-btn text-xs"
-              title="Exporter chaque page dans un fichier PDF individuel au sein d'une archive ZIP"
+              title={tx`Exporter chaque page dans un fichier PDF individuel au sein d'une archive ZIP`}
             >
               <Scissors className="h-3.5 w-3.5 text-[var(--k-accent-2)]" />
-              Séparer toutes les pages (.ZIP)
+              {tx`Séparer toutes les pages (.ZIP)`}
             </button>
           </div>
         </div>
@@ -318,6 +320,7 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
                   sourceDoc={srcDoc}
                   isActive={idx === activePageIndex}
                   isSelected={selectedIds.has(p.id)}
+                  annotations={annotations}
                   annotationCount={annCount}
                   compact={false}
                   onSelect={() => {
@@ -338,6 +341,6 @@ export const PageOrganizerModal: React.FC<PageOrganizerModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

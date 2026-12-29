@@ -50,14 +50,14 @@ export const ShortcutsSettingsSection: React.FC = () => {
             <div key={c.id} className="flex items-center gap-3 px-3.5 py-2.5 text-xs" data-k-cmd={c.id}>
               <button
                 type="button"
-                className="min-w-0 flex-1 truncate text-start text-white/90 hover:text-white"
+                className="min-w-0 flex-1 truncate py-1 text-start text-white/90 hover:text-white"
                 onClick={() => openRecorder(c.id)}
               >
                 {c.title}
               </button>
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {builtIn.map((b) => (
-                  <ShortcutKeys key={b} value={displayCombo(b)} />
+                  <ShortcutKeys key={b} value={b} />
                 ))}
                 {custom && (
                   <>

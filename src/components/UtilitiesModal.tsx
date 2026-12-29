@@ -1,3 +1,4 @@
+import { APP_NAME, BRAND_NAME, BRAND_SLUG } from '../config/brand.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import { isPdfPasswordProtectionAvailable } from '../utils/platformFeatures';
 import {
@@ -50,8 +51,13 @@ import {
 import { KaonaSelect } from './KaonaSelect';
 import { redactionSafeWorkspace } from '../utils/redactionSafeWorkspace';
 import { useI18n } from '../i18n/I18nContext';
+import { noticeString } from '../i18n/noticeStrings';
+import { documentFileBase } from '../utils/documentFileName';
+import { refusalText } from '../utils/failureText';
 import { confirmWork, type KaonaConfirmInstance } from '../utils/kaonaKit';
 import { SERVICES } from '../config/services';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
 
 export type UtilityTab =
   | 'converter'
@@ -164,8 +170,11 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
   const [tab, setTab] = useState<UtilityTab>(initialTab);
 
   // Stamps state
-  const [customStampLabel, setCustomStampLabel] = useState('APPROUVÉ');
-  const [customStampSubtext, setCustomStampSubtext] = useState('VÉRIFIÉ KAONA FILES');
+  // null : rien de saisi, le texte par défaut suit la langue de l'appli.
+  const [typedStampLabel, setCustomStampLabel] = useState<string | null>(null);
+  const [typedStampSubtext, setCustomStampSubtext] = useState<string | null>(null);
+  const customStampLabel = typedStampLabel ?? tx`APPROUVÉ`;
+  const customStampSubtext = typedStampSubtext ?? tx`VÉRIFIÉ {appNameCaps}`;
   const [customStampColor, setCustomStampColor] = useState('#15803d');
   const [includeStampDate, setIncludeStampDate] = useState(true);
 
@@ -183,7 +192,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
   const [extractedWordCount, setExtractedWordCount] = useState<number>(0);
   const [isRunningOcr, setIsRunningOcr] = useState<boolean>(false);
   const [ocrProgress, setOcrProgress] = useState<number>(0);
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   // Kit 1.2.0 confirm on the OCR button, filled with the OCR progress
   const ocrConfirmRef = useRef<KaonaConfirmInstance | null>(null);
   useEffect(() => {
@@ -192,9 +201,9 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
   const [ocrStatusText, setOcrStatusText] = useState<string>('');
   const [ocrLang, setOcrLang] = useState<'fra+eng' | 'fra' | 'eng'>('fra+eng');
 
-  const [mdTitle, setMdTitle] = useState<string>('Note & Compte-Rendu Kaona');
+  const [mdTitle, setMdTitle] = useState<string>(`Note & Compte-Rendu ${BRAND_NAME}`);
   const [mdEditorText, setMdEditorText] = useState<string>(
-    `# Compte-Rendu & Synthèse Kaona\n\n## 1. Objectifs du document\nCe document a été rédigé ou importé en **Markdown (.md)** directement dans **Kaona Files Studio**.\n\n- Conversion vectorielle instantanée en PDF A4\n- Lecture directe de vos fichiers .md et .txt\n- Prêt à être signé et paraphé\n\n> Astuce : Vous pouvez aussi glisser-déposer n'importe quel fichier .md directement dans la fenêtre Kaona Files !`
+    `# Compte-Rendu & Synthèse ${BRAND_NAME}\n\n## 1. Objectifs du document\nCe document a été rédigé ou importé en **Markdown (.md)** directement dans **${APP_NAME} Studio**.\n\n- Conversion vectorielle instantanée en PDF A4\n- Lecture directe de vos fichiers .md et .txt\n- Prêt à être signé et paraphé\n\n> Astuce : Vous pouvez aussi glisser-déposer n'importe quel fichier .md directement dans la fenêtre ${APP_NAME} !`
   );
   const mdFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -203,10 +212,12 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
 
   // QR Code Generator state
   const [qrContent, setQrContent] = useState<string>(SERVICES.site);
-  const [qrCaption, setQrCaption] = useState<string>('VÉRIFIÉ KAONA');
+  const [typedQrCaption, setQrCaption] = useState<string | null>(null);
+  const qrCaption = typedQrCaption ?? tx`VÉRIFIÉ {brandNameCaps}`;
   const [qrColor, setQrColor] = useState<string>('#0f172a');
   const [qrLightBg, setQrLightBg] = useState<boolean>(true);
-  const [qrPreviewUrl, setQrPreviewUrl] = useState<string>('');
+  // null : le texte ne tient pas dans un QR Code.
+  const [qrPreviewUrl, setQrPreviewUrl] = useState<string | null>('');
 
   // Security Unlock state
   const [unlockFile, setUnlockFile] = useState<File | null>(null);
@@ -223,7 +234,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
     let active = true;
     redactionSafeWorkspace({ sourceDocs, pages, annotations, metadata })
       .then((view) =>
-        extractTextAndMarkdownFromWorkspace(view.sourceDocs, view.pages, metadata.title || 'Document')
+        extractTextAndMarkdownFromWorkspace(view.sourceDocs, view.pages, view.annotations, view.metadata?.title || 'Document')
       )
       .then((res) => {
         if (!active) return;
@@ -232,11 +243,11 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
         else if (extractedFormat === 'plain') setExtractedContent(res.plainText);
         else setExtractedContent(res.jsonString);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!active) return;
-        // Never fall back to the source pages: they still hold the redacted text.
+        // Never fall back to the source pages.
         setExtractedWordCount(0);
-        setExtractedContent('');
+        setExtractedContent(refusalText(err, language) ?? '');
       });
     return () => {
       active = false;
@@ -247,14 +258,19 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
   useEffect(() => {
     if (!isOpen || tab !== 'qrcode') return;
     let active = true;
+    if (!qrContent.trim()) {
+      setQrPreviewUrl('');
+      return;
+    }
     generateQrCodeBadgeDataUrl({
       content: qrContent,
       darkColor: qrColor,
       lightBackground: qrLightBg,
       caption: qrCaption,
-    }).then((url) => {
-      if (active) setQrPreviewUrl(url);
-    });
+    }).then(
+      (url) => active && setQrPreviewUrl(url),
+      () => active && setQrPreviewUrl(null)
+    );
     return () => {
       active = false;
     };
@@ -267,7 +283,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
   const currentDeskew = activePage?.deskewAngle || 0;
 
   const previewStampUrl = renderStampBadge({
-    label: customStampLabel || 'APPROUVÉ',
+    label: customStampLabel || tx`APPROUVÉ`,
     subtext: customStampSubtext,
     color: customStampColor,
     includeDate: includeStampDate,
@@ -279,8 +295,8 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
       author: '',
       subject: '',
       keywords: '',
-      creator: 'Kaona Files',
-      producer: 'Kaona Files',
+      creator: APP_NAME,
+      producer: APP_NAME,
     });
   };
 
@@ -289,13 +305,13 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
     if (!activePage) return false;
     setIsRunningOcr(true);
     setOcrProgress(5);
-    setOcrStatusText('Initialisation du moteur OCR local…');
+    setOcrStatusText(noticeString(language, 'ocrStarting'));
     try {
       const view = await redactionSafeWorkspace({ sourceDocs, pages, annotations, metadata });
       const ocrPage = view.pages.find((p) => p.id === activePage.id);
       const src = ocrPage && view.sourceDocs.find((s) => s.id === ocrPage.sourceDocId);
       if (!ocrPage || !src) return false;
-      const text = await runLocalOcrOnPage(src, ocrPage, ocrLang, (pct, st) => {
+      const text = await runLocalOcrOnPage(src, ocrPage, view.annotations, ocrLang, (pct, st) => {
         setOcrProgress(pct);
         setOcrStatusText(st);
       });
@@ -304,8 +320,8 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
           `# Texte OCR — Page ${activePageIndex + 1}\n\n${text.trim()}\n\n---\n\n${prev}`
       );
       return true;
-    } catch {
-      setOcrStatusText('Erreur lors de la reconnaissance OCR');
+    } catch (err) {
+      setOcrStatusText(refusalText(err, language) ?? tx`La reconnaissance de texte a échoué`);
       return false;
     } finally {
       setIsRunningOcr(false);
@@ -316,7 +332,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
     setIsExtractingImages(true);
     try {
       const view = await redactionSafeWorkspace({ sourceDocs, pages, annotations, metadata });
-      const items = await extractAllImagesFromWorkspace(view.sourceDocs, view.pages);
+      const items = await extractAllImagesFromWorkspace(view.sourceDocs, view.pages, view.annotations);
       setExtractedImages(items);
     } catch {
       setExtractedImages([]);
@@ -337,14 +353,14 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
     const bytes = new TextEncoder().encode(extractedContent);
     onSaveExtractedBytes(
       bytes,
-      `${(metadata.title || 'document').replace(/[^a-zA-Z0-9_-]+/g, '-')}.${ext}`,
+      `${documentFileBase(metadata.title, 'document')}.${ext}`,
       mime,
       ext
     );
   };
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} unsaved={isRunningOcr || isExtractingImages}
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
     >
@@ -363,7 +379,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
  aria-checked={tab === 'converter'}
             >
 <ArrowLeftRight className="h-3.5 w-3.5" />
-<span className="k-lab">Images ⇄ PDF & Livret</span>
+<span className="k-lab">{tx`Images ⇄ PDF & Livret`}</span>
 </button>
 
             <button
@@ -383,7 +399,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
  aria-checked={tab === 'magic-scan'}
             >
 <Wand2 className="h-3.5 w-3.5" />
-<span className="k-lab">Baguette Magique & Scan</span>
+<span className="k-lab">{tx`Baguette Magique & Scan`}</span>
 </button>
 
             <button
@@ -393,7 +409,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
  aria-checked={tab === 'security'}
             >
 <Lock className="h-3.5 w-3.5" />
-<span className="k-lab">Mot de passe & Sécurité</span>
+<span className="k-lab">{tx`Mot de passe & Sécurité`}</span>
 </button>
 
             <button
@@ -413,7 +429,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
  aria-checked={tab === 'stamps'}
             >
 <Stamp className="h-3.5 w-3.5" />
-<span className="k-lab">Tampons</span>
+<span className="k-lab">{tx`Tampons`}</span>
 </button>
 
             <button
@@ -423,7 +439,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
  aria-checked={tab === 'watermark'}
             >
 <Droplets className="h-3.5 w-3.5" />
-<span className="k-lab">Filigrane</span>
+<span className="k-lab">{tx`Filigrane`}</span>
 </button>
 
             <button
@@ -433,11 +449,11 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
  aria-checked={tab === 'metadata'}
             >
 <FileCode2 className="h-3.5 w-3.5" />
-<span className="k-lab">Métadonnées</span>
+<span className="k-lab">{tx`Métadonnées`}</span>
 </button>
           </div>
 
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
             onClick={onClose}
             className="k-btn k-btn k-btn--icon--ghost p-2 rounded-lg shrink-0"
@@ -457,10 +473,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <div>
                     <h3 className="text-sm font-semibold text-white flex items-center gap-2">
                       <ImageIcon className="h-4 w-4 text-[var(--k-accent)]" />
-                      Convertir des Images en PDF (PNG, JPG, WebP, BMP → PDF)
+                      {tx`Convertir des Images en PDF (PNG, JPG, WebP, BMP → PDF)`}
                     </h3>
                     <p className="text-xs text-[var(--k-dim)] mt-0.5">
-                      Assemblez une ou plusieurs photos/scans en un document PDF calibré
+                      {tx`Assemblez une ou plusieurs photos/scans en un document PDF calibré`}
                     </p>
                   </div>
                   <button
@@ -469,7 +485,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     className="k-btn k-btn--soft text-xs py-1.5 px-3"
                   >
                     <Upload className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                    Sélectionner des images ({selectedImages.length})
+                    {tx`Sélectionner des images (`}{selectedImages.length})
                   </button>
                   <input
                     ref={imgInputRef}
@@ -489,7 +505,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <div className="rounded-xl bg-black/35 border border-white/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs text-white/90 truncate max-w-md">
                       <span className="font-semibold text-[var(--k-accent)]">
-                        {selectedImages.length} image(s) prête(s) :
+                        {selectedImages.length}{' '}{tx`image(s) prête(s) :`}
                       </span>{' '}
                       {selectedImages.map((f) => f.name).join(', ')}
                     </div>
@@ -498,7 +514,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       onClick={() => setSelectedImages([])}
                       className="text-[11px] text-rose-400 hover:underline"
                     >
-                      Effacer la sélection
+                      {tx`Effacer la sélection`}
                     </button>
                   </div>
                 )}
@@ -506,7 +522,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs text-[var(--k-muted)] mb-1">
-                      Format de page PDF
+                      {tx`Format de page PDF`}
                     </label>
                     <KaonaSelect
                       value={imgPageSize}
@@ -515,39 +531,39 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       }
                       className="k-input w-full text-xs"
                     >
-                      <option value="a4-portrait">A4 Portrait (Standard)</option>
-                      <option value="a4-landscape">A4 Paysage</option>
-                      <option value="auto">Taille exacte de chaque image</option>
+                      <option value="a4-portrait">{tx`A4 Portrait (Standard)`}</option>
+                      <option value="a4-landscape">{tx`A4 Paysage`}</option>
+                      <option value="auto">{tx`Taille exacte de chaque image`}</option>
                     </KaonaSelect>
                   </div>
 
                   <div>
                     <label className="block text-xs text-[var(--k-muted)] mb-1">
-                      Marges autour de l’image
+                      {tx`Marges autour de l’image`}
                     </label>
                     <KaonaSelect
                       value={imgMarginPts}
                       onChange={(e) => setImgMarginPts(Number(e.target.value))}
                       className="k-input w-full text-xs"
                     >
-                      <option value={0}>Aucune marge (Pleine page)</option>
-                      <option value={24}>Marges fines (24 pt)</option>
-                      <option value={48}>Marges confortables (48 pt)</option>
+                      <option value={0}>{tx`Aucune marge (Pleine page)`}</option>
+                      <option value={24}>{tx`Marges fines (24 pt)`}</option>
+                      <option value={48}>{tx`Marges confortables (48 pt)`}</option>
                     </KaonaSelect>
                   </div>
 
                   <div>
                     <label className="block text-xs text-[var(--k-muted)] mb-1">
-                      Traitement Couleur / Scan
+                      {tx`Traitement Couleur / Scan`}
                     </label>
                     <KaonaSelect
                       value={imgColorFilter}
                       onChange={(e) => setImgColorFilter(e.target.value as ColorFilterMode)}
                       className="k-input w-full text-xs"
                     >
-                      <option value="normal">Couleurs originales</option>
-                      <option value="grayscale">Niveaux de gris</option>
-                      <option value="scanner-bw">Effet Scanner Noir & Blanc</option>
+                      <option value="normal">{tx`Couleurs originales`}</option>
+                      <option value="grayscale">{tx`Niveaux de gris`}</option>
+                      <option value="scanner-bw">{tx`Effet Scanner Noir & Blanc`}</option>
                     </KaonaSelect>
                   </div>
                 </div>
@@ -570,7 +586,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     }}
                     className="k-btn text-xs py-1.5 px-3"
                   >
-                    Ajouter à la fin du PDF actuel
+                    {tx`Ajouter à la fin du PDF actuel`}
                   </button>
                   <button
                     type="button"
@@ -590,7 +606,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     className="k-btn k-btn--primary text-xs py-1.5 px-3.5"
                   >
                     <Check className="h-3.5 w-3.5" />
-                    Convertir en nouveau PDF
+                    {tx`Convertir en nouveau PDF`}
                   </button>
                 </div>
               </div>
@@ -600,10 +616,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                 <div>
                   <h3 className="text-sm font-semibold text-white flex items-center gap-2">
                     <FileText className="h-4 w-4 text-[var(--k-accent)]" />
-                    Convertir ce PDF ({pageCount} pages) en Images
+                    {tx`Convertir ce PDF (`}{pageCount}{' '}{tx`pages) en Images`}
                   </h3>
                   <p className="text-xs text-[var(--k-dim)] mt-0.5">
-                    Exportez chaque page en haute définition ou assemblez tout le PDF en une seule image verticale
+                    {tx`Exportez chaque page en haute définition ou assemblez tout le PDF en une seule image verticale`}
                   </p>
                 </div>
 
@@ -618,7 +634,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   >
                     <div className="text-xs font-semibold text-white">PDF → PNG</div>
                     <div className="text-[11px] text-[var(--k-dim)] mt-0.5">
-                      Qualité sans perte
+                      {tx`Qualité sans perte`}
                     </div>
                   </button>
 
@@ -632,7 +648,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   >
                     <div className="text-xs font-semibold text-white">PDF → JPEG</div>
                     <div className="text-[11px] text-[var(--k-dim)] mt-0.5">
-                      Photos légères .jpg
+                      {tx`Photos légères .jpg`}
                     </div>
                   </button>
 
@@ -646,7 +662,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   >
                     <div className="text-xs font-semibold text-white">PDF → WebP</div>
                     <div className="text-[11px] text-[var(--k-dim)] mt-0.5">
-                      Format web ultra-compact
+                      {tx`Format web compact`}
                     </div>
                   </button>
 
@@ -659,10 +675,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     className="k-glass-card p-3 text-start hover:border-[var(--k-accent)] transition"
                   >
                     <div className="text-xs font-semibold text-[var(--k-accent)]">
-                      Panorama Vertical
+                      {tx`Une seule image en hauteur`}
                     </div>
                     <div className="text-[11px] text-[var(--k-dim)] mt-0.5">
-                      Toutes les pages en 1 image
+                      {tx`Toutes les pages en 1 image`}
                     </div>
                   </button>
                 </div>
@@ -674,10 +690,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <div>
                     <div className="text-xs font-semibold text-white flex items-center gap-1.5">
                       <Columns2 className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Planche 2 pages (2-up)
+                      {tx`Planche 2 pages (2-up)`}
                     </div>
                     <div className="text-[11px] text-[var(--k-dim)] mt-1">
-                      2 pages côte à côte sur A4 Paysage
+                      {tx`2 pages côte à côte sur A4 Paysage`}
                     </div>
                   </div>
                   <button
@@ -688,7 +704,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     }}
                     className="k-btn k-btn--soft text-xs py-1.5 w-full"
                   >
-                    Exporter 2-up
+                    {tx`Exporter 2-up`}
                   </button>
                 </div>
 
@@ -696,10 +712,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <div>
                     <div className="text-xs font-semibold text-white flex items-center gap-1.5">
                       <Grid2x2 className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Grille 4 pages (4-up)
+                      {tx`Grille 4 pages (4-up)`}
                     </div>
                     <div className="text-[11px] text-[var(--k-dim)] mt-1">
-                      4 pages en grille 2×2 par feuille A4
+                      {tx`4 pages en grille 2×2 par feuille A4`}
                     </div>
                   </div>
                   <button
@@ -710,7 +726,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     }}
                     className="k-btn k-btn--soft text-xs py-1.5 w-full"
                   >
-                    Exporter Grille 4-up
+                    {tx`Exporter Grille 4-up`}
                   </button>
                 </div>
 
@@ -718,10 +734,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <div>
                     <div className="text-xs font-semibold text-white flex items-center gap-1.5">
                       <BookOpen className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Mode Livret (Booklet)
+                      {tx`Mode Livret (Booklet)`}
                     </div>
                     <div className="text-[11px] text-[var(--k-dim)] mt-1">
-                      Imposition pliable recto-verso automatique
+                      {tx`À imprimer en recto verso, puis à plier`}
                     </div>
                   </div>
                   <button
@@ -732,7 +748,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     }}
                     className="k-btn k-btn--primary text-xs py-1.5 w-full"
                   >
-                    Exporter Livret
+                    {tx`Exporter Livret`}
                   </button>
                 </div>
               </div>
@@ -749,13 +765,13 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     type="button"
                     onClick={() => setOcrSubMode('extract-text')}
                   >
-<span className="k-lab">PDF → Markdown (.md) / Texte / OCR</span>
+<span className="k-lab">{tx`PDF → Markdown (.md) / Texte / OCR`}</span>
 </button>
                   <button role="radio" aria-checked={ocrSubMode === 'md-editor'}
                     type="button"
                     onClick={() => setOcrSubMode('md-editor')}
                   >
-<span className="k-lab">Lire / Convertir un fichier .MD → PDF</span>
+<span className="k-lab">{tx`Lire / Convertir un fichier .MD → PDF`}</span>
 </button>
                   <button role="radio" aria-checked={ocrSubMode === 'extract-images'}
                     type="button"
@@ -764,7 +780,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       if (extractedImages.length === 0) handleExtractImagesNow();
                     }}
                   >
-<span className="k-lab">Extraire toutes les images du PDF</span>
+<span className="k-lab">{tx`Extraire toutes les images du PDF`}</span>
 </button>
                 </div>
               </div>
@@ -773,7 +789,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                 <div className="space-y-3">
                   <div className="k-glass-card p-3.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs text-[var(--k-muted)]">Format extrait :</span>
+                      <span className="text-xs text-[var(--k-muted)]">{tx`Format extrait :`}</span>
                       <div className="k-seg k-seg--sm" role="radiogroup">
                         <span className="k-seg__th" />
                         {(['markdown', 'plain', 'json'] as const).map((fmt) => (
@@ -785,13 +801,13 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                             onClick={() => setExtractedFormat(fmt)}
                           >
                             <span className="k-lab">
-                              {fmt === 'markdown' ? 'Markdown' : fmt === 'plain' ? 'Texte' : 'JSON'}
+                              {fmt === 'markdown' ? 'Markdown' : fmt === 'plain' ? tx`Texte` : 'JSON'}
                             </span>
                           </button>
                         ))}
                       </div>
                       <span className="text-[11px] text-[var(--k-dim)] ml-2">
-                        ({extractedWordCount} mots détectés)
+                        ({extractedWordCount}{' '}{tx`mots détectés)`}
                       </span>
                     </div>
 
@@ -802,9 +818,9 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                         onChange={(e) => setOcrLang(e.target.value as any)}
                         className="k-input py-1 px-2 text-xs"
                       >
-                        <option value="fra+eng">OCR Français + Anglais</option>
-                        <option value="fra">OCR Français</option>
-                        <option value="eng">OCR Anglais</option>
+                        <option value="fra+eng">{tx`OCR Français + Anglais`}</option>
+                        <option value="fra">{tx`OCR Français`}</option>
+                        <option value="eng">{tx`OCR Anglais`}</option>
                       </KaonaSelect>
                       <button
                         type="button"
@@ -828,11 +844,11 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                         }}
                         aria-busy={isRunningOcr}
                         className="k-btn k-btn--soft text-xs py-1.5 px-3"
-                        title="Reconnaître le texte d'un scan ou d'une image sur la page active"
+                        title={tx`Reconnaître le texte d'un scan ou d'une image sur la page active`}
                       >
                         {/* Children stay the same while OCR runs: KaonaMotion.confirm fills with ocrProgress */}
                         <ScanText className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                        {`Lancer OCR sur Page ${activePageIndex + 1}`}
+                        {tx`Lancer OCR sur Page ${activePageIndex + 1}`}
                       </button>
                     </div>
                   </div>
@@ -843,7 +859,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     </div>
                   )}
 
-                  <textarea
+                  <textarea aria-label={tx`Format extrait :`}
                     value={extractedContent}
                     onChange={(e) => setExtractedContent(e.target.value)}
                     rows={12}
@@ -859,7 +875,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       className="k-btn text-xs py-1.5 px-3"
                     >
                       <Copy className="h-3.5 w-3.5" />
-                      Copier dans le presse-papiers
+                      {tx`Copier dans le presse-papiers`}
                     </button>
                     <button
                       type="button"
@@ -867,7 +883,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       className="k-btn k-btn--primary text-xs py-1.5 px-4"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Enregistrer en .
+                      {tx`Enregistrer en .`}
                       {extractedFormat === 'markdown'
                         ? 'md'
                         : extractedFormat === 'json'
@@ -883,10 +899,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <div className="k-glass-card p-3.5 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <div className="text-xs font-semibold text-white">
-                        Lecteur & Convertisseur de fichiers Markdown (.md) / Texte (.txt) → PDF
+                        {tx`Lecteur & Convertisseur de fichiers Markdown (.md) / Texte (.txt) → PDF`}
                       </div>
                       <div className="text-[11px] text-[var(--k-dim)]">
-                        Ouvrez un fichier .md illisible ailleurs ou rédigez vos notes pour les convertir en un beau PDF
+                        {tx`Ouvrez un fichier .md illisible ailleurs ou rédigez vos notes pour les convertir en un PDF`}
                       </div>
                     </div>
                     <button
@@ -895,7 +911,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       className="k-btn k-btn--soft text-xs py-1.5 px-3"
                     >
                       <Upload className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Ouvrir un fichier .md / .txt…
+                      {tx`Ouvrir un fichier .md / .txt…`}
                     </button>
                     <input
                       ref={mdFileInputRef}
@@ -915,9 +931,9 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
 
                   <div>
                     <label className="block text-xs text-[var(--k-muted)] mb-1">
-                      Titre du document PDF généré
+                      {tx`Titre du document PDF généré`}
                     </label>
-                    <input
+                    <input aria-label={tx`Titre du document PDF généré`}
                       type="text"
                       value={mdTitle}
                       onChange={(e) => setMdTitle(e.target.value)}
@@ -929,7 +945,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     value={mdEditorText}
                     onChange={(e) => setMdEditorText(e.target.value)}
                     rows={10}
-                    placeholder="# Titre Markdown..."
+                    placeholder={tx`# Titre Markdown...`}
                     className="k-input w-full font-mono text-xs leading-relaxed p-3.5"
                   />
 
@@ -942,7 +958,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       }}
                       className="k-btn text-xs py-1.5 px-3"
                     >
-                      Fusionner à la suite du PDF actuel
+                      {tx`Fusionner à la suite du PDF actuel`}
                     </button>
                     <button
                       type="button"
@@ -953,7 +969,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       className="k-btn k-btn--primary text-xs py-1.5 px-4"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      Convertir & Ouvrir dans Kaona Files
+                      {tx`Convertir & Ouvrir dans {appName}`}
                     </button>
                   </div>
                 </div>
@@ -965,11 +981,11 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     <div>
                       <div className="text-xs font-semibold text-white">
                         {isExtractingImages
-                          ? 'Analyse et extraction des images du PDF en cours…'
-                          : `${extractedImages.length} image(s) extraite(s) du document`}
+                          ? tx`Analyse et extraction des images du PDF en cours…`
+                          : tx`${extractedImages.length} image(s) extraite(s) du document`}
                       </div>
                       <div className="text-[11px] text-[var(--k-dim)]">
-                        Téléchargez une image individuellement ou toutes les images dans une archive .zip
+                        {tx`Téléchargez une image individuellement ou toutes les images dans une archive .zip`}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -978,7 +994,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                         onClick={handleExtractImagesNow}
                         className="k-btn text-xs py-1.5 px-3"
                       >
-                        Actualiser
+                        {tx`Actualiser`}
                       </button>
                       {extractedImages.length > 0 && (
                         <button
@@ -987,7 +1003,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                             const zipBytes = await packExtractedImagesToZip(extractedImages);
                             onSaveExtractedBytes(
                               zipBytes,
-                              `images-extraites-kaona-${extractedImages.length}.zip`,
+                              `images-extraites-${BRAND_SLUG}-${extractedImages.length}.zip`,
                               'application/zip',
                               'zip'
                             );
@@ -995,7 +1011,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                           className="k-btn k-btn--primary text-xs py-1.5 px-3.5"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          Tout télécharger (.zip)
+                          {tx`Tout télécharger (.zip)`}
                         </button>
                       )}
                     </div>
@@ -1060,10 +1076,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     </div>
                     <div>
                       <h3 className="text-sm font-semibold text-white">
-                        Mode Baguette Magique (Réhaussement Couleurs, Luminosité & Contraste)
+                        {tx`Mode Baguette Magique (Réhaussement Couleurs, Luminosité & Contraste)`}
                       </h3>
                       <p className="text-xs text-[var(--k-dim)]">
-                        Blanchit le fond papier terne, ravive les couleurs et renforce la lisibilité du texte
+                        {tx`Blanchit le fond papier terne, ravive les couleurs et renforce la lisibilité du texte`}
                       </p>
                     </div>
                   </div>
@@ -1077,7 +1093,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       }
                       className="h-4 w-4 accent-[var(--k-accent)]"
                     />
-                    Activer la Baguette Magique
+                    {tx`Activer la Baguette Magique`}
                   </label>
                 </div>
 
@@ -1085,10 +1101,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   {(
                     [
-                      { id: 'auto', label: 'Auto-Boost', sub: 'Équilibre idéal' },
-                      { id: 'vivid', label: 'Couleurs Vives', sub: 'Saturation & éclat' },
-                      { id: 'clean-scan', label: 'Scan Ultra-Propre', sub: 'Fond blanc pur' },
-                      { id: 'warm', label: 'Lecture Confort', sub: 'Ton papier doux' },
+                      { id: 'auto', label: 'Auto-Boost', sub: tx`Équilibré` },
+                      { id: 'vivid', label: tx`Couleurs Vives`, sub: tx`Plus de couleur` },
+                      { id: 'clean-scan', label: tx`Scan propre`, sub: tx`Fond blanc` },
+                      { id: 'warm', label: tx`Lecture Confort`, sub: tx`Ton papier doux` },
                     ] as const
                   ).map((p) => {
                     const active = magic.enabled && magic.preset === p.id;
@@ -1115,12 +1131,12 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
                   <div>
                     <div className="flex justify-between text-xs mb-1">
-                      <span className="text-[var(--k-muted)]">Luminosité</span>
+                      <span className="text-[var(--k-muted)]">{tx`Luminosité`}</span>
                       <span className="font-mono text-white">
                         {magic.brightness > 0 ? `+${magic.brightness}` : magic.brightness}
                       </span>
                     </div>
-                    <input
+                    <input aria-label={tx`Luminosité`}
                       type="range"
                       min={-35}
                       max={35}
@@ -1138,12 +1154,12 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
 
                   <div>
                     <div className="flex justify-between text-xs mb-1">
-                      <span className="text-[var(--k-muted)]">Contraste</span>
+                      <span className="text-[var(--k-muted)]">{tx`Contraste`}</span>
                       <span className="font-mono text-white">
                         {magic.contrast > 0 ? `+${magic.contrast}` : magic.contrast}
                       </span>
                     </div>
-                    <input
+                    <input aria-label={tx`Contraste`}
                       type="range"
                       min={-30}
                       max={50}
@@ -1161,12 +1177,12 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
 
                   <div>
                     <div className="flex justify-between text-xs mb-1">
-                      <span className="text-[var(--k-muted)]">Couleurs / Saturation</span>
+                      <span className="text-[var(--k-muted)]">{tx`Couleurs / Saturation`}</span>
                       <span className="font-mono text-white">
                         {magic.saturation > 0 ? `+${magic.saturation}%` : `${magic.saturation}%`}
                       </span>
                     </div>
-                    <input
+                    <input aria-label={tx`Couleurs / Saturation`}
                       type="range"
                       min={-100}
                       max={60}
@@ -1197,7 +1213,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       }
                       className="rounded accent-[var(--k-accent)]"
                     />
-                    Blanchir automatiquement le fond papier gris/jauni des scans
+                    {tx`Blanchir automatiquement le fond papier gris/jauni des scans`}
                   </label>
 
                   <button
@@ -1215,7 +1231,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     className="k-btn text-xs py-1 px-2.5"
                   >
                     <RotateCcw className="h-3 w-3" />
-                    Réinitialiser
+                    {tx`Réinitialiser`}
                   </button>
                 </div>
               </div>
@@ -1226,10 +1242,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="text-xs font-semibold text-white">
-                        Redressement d’inclinaison (Deskew)
+                        {tx`Redresser la page`}
                       </div>
                       <div className="text-[11px] text-[var(--k-dim)]">
-                        Redressez une page scannée légèrement de travers
+                        {tx`Redressez une page scannée légèrement de travers`}
                       </div>
                     </div>
                     <span className="text-xs font-mono font-semibold text-[var(--k-accent)]">
@@ -1237,7 +1253,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     </span>
                   </div>
 
-                  <input
+                  <input aria-label={tx`Angle de redressement`}
                     type="range"
                     min={-10}
                     max={10}
@@ -1254,14 +1270,14 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       className="k-btn k-btn--soft text-xs py-1.5 px-3"
                     >
                       <Sparkles className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Auto-Deskew (Détecter l’angle)
+                      {tx`Auto-Deskew (Détecter l’angle)`}
                     </button>
                     <button
                       type="button"
                       onClick={() => onUpdatePageDeskew(0, true)}
                       className="k-btn text-xs py-1.5 px-2.5"
                     >
-                      Remettre à 0°
+                      {tx`Remettre à 0°`}
                     </button>
                   </div>
                 </div>
@@ -1270,10 +1286,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <div>
                     <div className="text-xs font-semibold text-white flex items-center gap-1.5">
                       <Crop className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Recadrage Manuel & Auto-Crop des marges
+                      {tx`Recadrage Manuel & Auto-Crop des marges`}
                     </div>
                     <div className="text-[11px] text-[var(--k-dim)] mt-1">
-                      Rognez les bordures blanches automatiquement ou tracez votre cadre de recadrage directement sur la page
+                      {tx`Rognez les bordures blanches automatiquement ou tracez votre cadre de recadrage directement sur la page`}
                     </div>
                   </div>
 
@@ -1287,7 +1303,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       className="k-btn k-btn--primary text-xs py-1.5 px-3"
                     >
                       <Crop className="h-3.5 w-3.5" />
-                      Mode Recadrage Manuel
+                      {tx`Recadrer à la main`}
                     </button>
                     <button
                       type="button"
@@ -1316,14 +1332,14 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     <Lock className="h-4 w-4 text-[var(--k-accent)]" />
                     <div>
                       <h3 className="text-sm font-semibold text-white">
-                        Protéger le PDF par Mot de Passe (Chiffrement 128-bit)
+                        {tx`Protéger le PDF par Mot de Passe (Chiffrement 128-bit)`}
                       </h3>
                       <p className="text-xs text-[var(--k-dim)]">
-                        Exige un mot de passe à l’ouverture et contrôle les droits d’impression/copie
+                        {tx`Exige un mot de passe à l’ouverture et contrôle les droits d’impression/copie`}
                       </p>
                     </div>
                   </div>
-                  <input
+                  <input aria-label={tx`Protéger par mot de passe`}
                     type="checkbox"
                     checked={passwordProtected}
                     onChange={(e) =>
@@ -1336,9 +1352,9 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs text-[var(--k-muted)] mb-1">
-                      Mot de passe requis à l’ouverture
+                      {tx`Mot de passe requis à l’ouverture`}
                     </label>
-                    <input
+                    <input data-kept
                       type="password"
                       value={userPassword}
                       onChange={(e) =>
@@ -1347,7 +1363,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                           userPassword: e.target.value,
                         })
                       }
-                      placeholder="Saisissez un mot de passe fort…"
+                      placeholder={tx`Saisissez un mot de passe…`}
                       className="k-input w-full text-xs"
                     />
                   </div>
@@ -1362,7 +1378,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                         }
                         className="rounded accent-[var(--k-accent)]"
                       />
-                      Autoriser l’impression du document
+                      {tx`Autoriser l’impression du document`}
                     </label>
                     <label className="flex items-center gap-2 text-xs text-white/90 cursor-pointer">
                       <input
@@ -1373,7 +1389,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                         }
                         className="rounded accent-[var(--k-accent)]"
                       />
-                      Autoriser la copie du texte
+                      {tx`Autoriser la copie du texte`}
                     </label>
                     <label className="flex items-center gap-2 text-xs text-white/90 cursor-pointer">
                       <input
@@ -1384,7 +1400,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                         }
                         className="rounded accent-[var(--k-accent)]"
                       />
-                      Autoriser la modification
+                      {tx`Autoriser la modification`}
                     </label>
                   </div>
                 </div>
@@ -1400,7 +1416,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     className="k-btn k-btn--primary text-xs py-1.5 px-4"
                   >
                     <Lock className="h-3.5 w-3.5" />
-                    Exporter le PDF verrouillé maintenant
+                    {tx`Exporter le PDF verrouillé maintenant`}
                   </button>
                 </div>
               </div>
@@ -1412,10 +1428,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <Unlock className="h-4 w-4 text-emerald-400" />
                   <div>
                     <h3 className="text-sm font-semibold text-white">
-                      Déverrouiller définitivement un PDF protégé par mot de passe
+                      {tx`Déverrouiller définitivement un PDF protégé par mot de passe`}
                     </h3>
                     <p className="text-xs text-[var(--k-dim)]">
-                      Sélectionnez un PDF verrouillé, saisissez son code une seule fois et obtenez une copie libre sans mot de passe
+                      {tx`Sélectionnez un PDF verrouillé, saisissez son code une seule fois et obtenez une copie libre sans mot de passe`}
                     </p>
                   </div>
                 </div>
@@ -1428,7 +1444,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       className="k-btn k-btn--soft w-full text-xs py-2"
                     >
                       <Upload className="h-3.5 w-3.5" />
-                      {unlockFile ? unlockFile.name : 'Choisir le PDF verrouillé…'}
+                      {unlockFile ? unlockFile.name : tx`Choisir le PDF verrouillé…`}
                     </button>
                     <input
                       ref={unlockInputRef}
@@ -1444,13 +1460,13 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
 
                   <div>
                     <label className="block text-xs text-[var(--k-muted)] mb-1">
-                      Mot de passe actuel du fichier
+                      {tx`Mot de passe actuel du fichier`}
                     </label>
                     <input
                       type="password"
                       value={unlockPasswordInput}
                       onChange={(e) => setUnlockPasswordInput(e.target.value)}
-                      placeholder="Mot de passe du PDF…"
+                      placeholder={tx`Mot de passe du PDF…`}
                       className="k-input w-full text-xs"
                     />
                   </div>
@@ -1466,7 +1482,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     className="k-btn k-btn--primary text-xs py-2"
                   >
                     <Unlock className="h-3.5 w-3.5" />
-                    Déverrouiller & Ouvrir
+                    {tx`Déverrouiller & Ouvrir`}
                   </button>
                 </div>
               </div>
@@ -1477,10 +1493,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <div>
                     <div className="text-xs font-semibold text-white flex items-center gap-1.5">
                       <ShieldAlert className="h-3.5 w-3.5 text-amber-300" />
-                      Nettoyage Anti-Tracking (Sanitizer)
+                      {tx`Retirer les données cachées`}
                     </div>
                     <p className="text-[11px] text-[var(--k-dim)] mt-1">
-                      Supprime les scripts JavaScript, formulaires cachés, balises XMP et historiques invisibles
+                      {tx`Supprime les scripts JavaScript, formulaires cachés, balises XMP et historiques invisibles`}
                     </p>
                   </div>
                   <div className="flex items-center justify-between">
@@ -1495,7 +1511,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                         }
                         className="rounded accent-[var(--k-accent)]"
                       />
-                      Toujours nettoyer à l’export
+                      {tx`Toujours nettoyer à l’export`}
                     </label>
                     <button
                       type="button"
@@ -1505,7 +1521,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       }}
                       className="k-btn k-btn--soft text-xs py-1.5 px-3"
                     >
-                      Purger maintenant
+                      {tx`Retirer maintenant`}
                     </button>
                   </div>
                 </div>
@@ -1514,10 +1530,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <div>
                     <div className="text-xs font-semibold text-white flex items-center gap-1.5">
                       <Wrench className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Réparer un PDF corrompu / Aplatir
+                      {tx`Réparer un PDF corrompu / Aplatir`}
                     </div>
                     <p className="text-[11px] text-[var(--k-dim)] mt-1">
-                      Reconstruit intégralement les flux et la table XRef d’un PDF endommagé ou mal formé
+                      {tx`Reconstruit intégralement les flux et la table XRef d’un PDF endommagé ou mal formé`}
                     </p>
                   </div>
                   <button
@@ -1528,7 +1544,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     }}
                     className="k-btn k-btn--soft text-xs py-1.5 w-full"
                   >
-                    Réparer & Reconstruire le PDF
+                    {tx`Réparer & Reconstruire le PDF`}
                   </button>
                 </div>
               </div>
@@ -1542,7 +1558,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                 <div className="sm:col-span-2 space-y-3">
                   <div>
                     <label className="block text-xs text-[var(--k-muted)] mb-1">
-                      Lien URL, Texte, Référence contrat ou vCard du QR Code
+                      {tx`Lien URL, Texte, Référence contrat ou vCard du QR Code`}
                     </label>
                     <input
                       type="text"
@@ -1556,21 +1572,21 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs text-[var(--k-muted)] mb-1">
-                        Légende sous le QR Code (optionnel)
+                        {tx`Légende sous le QR Code (optionnel)`}
                       </label>
                       <input
                         type="text"
                         value={qrCaption}
                         onChange={(e) => setQrCaption(e.target.value)}
-                        placeholder="ex: VÉRIFIÉ KAONA"
+                        placeholder={tx`ex : ENTRÉE B`}
                         className="k-input w-full text-xs"
                       />
                     </div>
 
                     <div className="flex items-center justify-between pt-5">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs text-[var(--k-muted)]">Couleur :</span>
-                        <input
+                        <span className="text-xs text-[var(--k-muted)]">{tx`Couleur :`}</span>
+                        <input aria-label={tx`Couleur :`}
                           type="color"
                           value={qrColor}
                           onChange={(e) => setQrColor(e.target.value)}
@@ -1584,7 +1600,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                           onChange={(e) => setQrLightBg(e.target.checked)}
                           className="rounded accent-[var(--k-accent)]"
                         />
-                        Fond blanc
+                        {tx`Fond blanc`}
                       </label>
                     </div>
                   </div>
@@ -1594,10 +1610,17 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   {qrPreviewUrl && (
                     <img
                       src={qrPreviewUrl}
-                      alt="Aperçu QR Code"
+                      alt={tx`Aperçu QR Code`}
                       draggable={false}
                       className="max-h-36 object-contain pointer-events-none"
                     />
+                  )}
+                  {(!qrContent.trim() || qrPreviewUrl === null) && (
+                    <p role="status" className="text-center text-xs text-slate-700">
+                      {qrContent.trim()
+                        ? tx`Ce texte est trop long pour un QR Code.`
+                        : tx`Écrivez un lien ou un texte pour créer le QR Code.`}
+                    </p>
                   )}
                 </div>
               </div>
@@ -1605,6 +1628,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
               <div className="flex justify-end">
                 <button
                   type="button"
+                  disabled={!qrPreviewUrl}
                   onClick={() => {
                     if (qrPreviewUrl) {
                       onPlaceQrCodeDataUrl(qrPreviewUrl);
@@ -1614,7 +1638,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   className="k-btn k-btn--primary px-5 py-2 text-xs"
                 >
                   <Check className="h-4 w-4" />
-                  Apposer ce QR Code sur la Page {activePageIndex + 1}
+                  {tx`Apposer ce QR Code sur la Page`}{' '}{activePageIndex + 1}
                 </button>
               </div>
             </div>
@@ -1625,7 +1649,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
             <div className="space-y-5">
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[var(--k-dim)] mb-2.5">
-                  Modèles de tampons (Cliquez pour personnaliser)
+                  {tx`Modèles de tampons (Cliquez pour personnaliser)`}
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                   {STAMP_PRESETS.map((preset) => (
@@ -1656,9 +1680,9 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
               <div className="k-glass-card grid grid-cols-1 sm:grid-cols-3 gap-4 p-4">
                 <div>
                   <label className="block text-xs text-[var(--k-muted)] mb-1">
-                    Texte principal
+                    {tx`Texte principal`}
                   </label>
-                  <input
+                  <input aria-label={tx`Texte principal`}
                     type="text"
                     value={customStampLabel}
                     onChange={(e) => setCustomStampLabel(e.target.value)}
@@ -1667,9 +1691,9 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs text-[var(--k-muted)] mb-1">
-                    Sous-titre / Service
+                    {tx`Sous-titre / Service`}
                   </label>
-                  <input
+                  <input aria-label={tx`Sous-titre / Service`}
                     type="text"
                     value={customStampSubtext}
                     onChange={(e) => setCustomStampSubtext(e.target.value)}
@@ -1678,8 +1702,8 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                 </div>
                 <div className="flex flex-col justify-between">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs text-[var(--k-muted)]">Couleur d’encre :</span>
-                    <input
+                    <span className="text-xs text-[var(--k-muted)]">{tx`Couleur d’encre :`}</span>
+                    <input aria-label={tx`Couleur d’encre :`}
                       type="color"
                       value={customStampColor}
                       onChange={(e) => setCustomStampColor(e.target.value)}
@@ -1693,7 +1717,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       onChange={(e) => setIncludeStampDate(e.target.checked)}
                       className="rounded accent-[var(--k-accent)]"
                     />
-                    Inclure la date du jour
+                    {tx`Inclure la date du jour`}
                   </label>
                 </div>
               </div>
@@ -1701,7 +1725,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
               <div className="rounded-xl bg-white p-5 flex flex-col items-center justify-center shadow-inner">
                 <img
                   src={previewStampUrl}
-                  alt="Aperçu du tampon"
+                  alt={tx`Aperçu du tampon`}
                   draggable={false}
                   className="max-h-24 object-contain pointer-events-none"
                 />
@@ -1717,7 +1741,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   className="k-btn k-btn--primary px-5 py-2"
                 >
                   <Check className="h-4 w-4" />
-                  Apposer le tampon sur la Page {activePageIndex + 1}
+                  {tx`Apposer le tampon sur la Page`}{' '}{activePageIndex + 1}
                 </button>
               </div>
             </div>
@@ -1725,14 +1749,14 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
 
           {/* TAB 7: WATERMARK */}
           {tab === 'watermark' && (
-            <div className="space-y-4">
+            <div data-kept className="space-y-4">
               <label className="k-glass-card flex items-center justify-between p-4 cursor-pointer">
                 <div>
                   <div className="text-sm font-semibold text-white">
-                    Activer le filigrane sur tout le document
+                    {tx`Activer le filigrane sur tout le document`}
                   </div>
                   <div className="text-xs text-[var(--k-dim)]">
-                    S’applique automatiquement aux {pageCount} page(s) lors de l’export
+                    {tx`S’applique automatiquement aux`}{' '}{pageCount}{' '}{tx`page(s) lors de l’export`}
                   </div>
                 </div>
                 <input
@@ -1748,7 +1772,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs text-[var(--k-muted)] mb-1">
-                    Texte du filigrane
+                    {tx`Texte du filigrane`}
                   </label>
                   <input
                     type="text"
@@ -1756,13 +1780,13 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     onChange={(e) =>
                       onUpdateWatermark({ ...watermark, text: e.target.value })
                     }
-                    placeholder="ex: CONFIDENTIEL — NE PAS DIFFUSER"
+                    placeholder={tx`ex: CONFIDENTIEL — NE PAS DIFFUSER`}
                     className="k-input w-full"
                   />
                 </div>
                 <div>
                   <label className="block text-xs text-[var(--k-muted)] mb-1">
-                    Positionnement
+                    {tx`Positionnement`}
                   </label>
                   <KaonaSelect
                     value={watermark.position}
@@ -1774,17 +1798,17 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                     }
                     className="k-input w-full"
                   >
-                    <option value="diagonal">En diagonale</option>
-                    <option value="center">Centré horizontalement</option>
-                    <option value="header">En-tête de page</option>
-                    <option value="footer">Pied de page</option>
+                    <option value="diagonal">{tx`En diagonale`}</option>
+                    <option value="center">{tx`Centré horizontalement`}</option>
+                    <option value="header">{tx`En-tête de page`}</option>
+                    <option value="footer">{tx`Pied de page`}</option>
                   </KaonaSelect>
                 </div>
                 <div>
                   <label className="block text-xs text-[var(--k-muted)] mb-1">
-                    Opacité ({Math.round(watermark.opacity * 100)}%)
+                    {tx`Opacité (`}{Math.round(watermark.opacity * 100)}%)
                   </label>
-                  <input
+                  <input aria-label={tx`Opacité (`}
                     type="range"
                     min={0.05}
                     max={0.85}
@@ -1801,10 +1825,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs text-[var(--k-muted)] mb-1">
-                    Taille ({watermark.fontSize}pt) & Couleur
+                    {tx`Taille (`}{watermark.fontSize}{tx`pt) & Couleur`}
                   </label>
                   <div className="flex items-center gap-3">
-                    <input
+                    <input aria-label={tx`Taille (`}
                       type="range"
                       min={18}
                       max={96}
@@ -1817,7 +1841,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                       }
                       className="flex-1 accent-[var(--k-accent)]"
                     />
-                    <input
+                    <input aria-label={tx`Taille (`}
                       type="color"
                       value={watermark.color}
                       onChange={(e) =>
@@ -1833,10 +1857,10 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
 
           {/* TAB 8: METADATA */}
           {tab === 'metadata' && (
-            <div className="space-y-4">
+            <div data-kept className="space-y-4">
               <div className="k-glass-card flex items-center justify-between p-3.5 border-amber-400/30">
                 <div className="text-xs text-amber-200/90">
-                  Modifiez les propriétés internes du PDF ou purgez toutes les métadonnées avant envoi.
+                  {tx`Modifiez les propriétés internes du PDF ou purgez toutes les métadonnées avant envoi.`}
                 </div>
                 <button
                   type="button"
@@ -1844,14 +1868,14 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   className="k-btn text-xs text-amber-200"
                 >
                   <ShieldAlert className="h-3.5 w-3.5" />
-                  Purger les métadonnées
+                  {tx`Purger les métadonnées`}
                 </button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs text-[var(--k-muted)] mb-1">Titre</label>
-                  <input
+                  <label className="block text-xs text-[var(--k-muted)] mb-1">{tx`Titre`}</label>
+                  <input aria-label={tx`Titre`}
                     type="text"
                     value={metadata.title}
                     onChange={(e) =>
@@ -1861,8 +1885,8 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-[var(--k-muted)] mb-1">Auteur</label>
-                  <input
+                  <label className="block text-xs text-[var(--k-muted)] mb-1">{tx`Auteur`}</label>
+                  <input aria-label={tx`Auteur`}
                     type="text"
                     value={metadata.author}
                     onChange={(e) =>
@@ -1872,8 +1896,8 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-[var(--k-muted)] mb-1">Sujet</label>
-                  <input
+                  <label className="block text-xs text-[var(--k-muted)] mb-1">{tx`Sujet`}</label>
+                  <input aria-label={tx`Sujet`}
                     type="text"
                     value={metadata.subject}
                     onChange={(e) =>
@@ -1884,9 +1908,9 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs text-[var(--k-muted)] mb-1">
-                    Mots-clés (séparés par des virgules)
+                    {tx`Mots-clés (séparés par des virgules)`}
                   </label>
-                  <input
+                  <input aria-label={tx`Mots-clés (séparés par des virgules)`}
                     type="text"
                     value={metadata.keywords}
                     onChange={(e) =>
@@ -1900,6 +1924,6 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

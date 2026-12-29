@@ -386,8 +386,14 @@ async function createZip(zipPath, items, { level = 6, onProgress, shouldStop } =
 
   const out = await fs.promises.open(zipPath, 'wx');
   let pos = 0;
+  let writeError = null;
   const write = async (buf) => {
-    await out.write(buf, 0, buf.length, pos);
+    try {
+      await out.write(buf, 0, buf.length, pos);
+    } catch (err) {
+      writeError = err;
+      throw err;
+    }
     pos += buf.length;
   };
   const central = [];
@@ -422,15 +428,29 @@ async function createZip(zipPath, items, { level = 6, onProgress, shouldStop } =
       if (!f.dir) {
         const deflate = zlib.createDeflateRaw({ level });
         const src = fs.createReadStream(f.abs);
+        let readError = null;
+        src.on('error', (err) => { readError = err; });
         src.on('data', (c) => {
           crc = crc32(c, crc);
           size += c.length;
           doneBytes += c.length;
           if (onProgress) onProgress({ done: doneBytes, total });
         });
-        for await (const chunk of src.pipe(deflate)) {
-          compressed += chunk.length;
-          await write(chunk);
+        try {
+          // pipeline, pas pipe : une erreur de lecture doit arrêter la création.
+          await pipeline(src, deflate, async (chunks) => {
+            for await (const chunk of chunks) {
+              compressed += chunk.length;
+              await write(chunk);
+            }
+          });
+        } catch (err) {
+          // Une écriture ratée arrête aussi la lecture : c'est elle qu'il faut annoncer.
+          if (writeError) throw writeError;
+          if (!readError) throw err;
+          const failed = new ZipError('read-failed', readError.message);
+          failed.file = path.basename(f.abs);
+          throw failed;
         }
       }
       const desc = Buffer.alloc(24);

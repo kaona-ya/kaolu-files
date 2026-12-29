@@ -21,7 +21,7 @@ const ERROR_KEYS: Record<NonNullable<KaonaAccountState['browserSignInError']>, A
 const sectionLabel = 'block text-xs font-semibold uppercase tracking-wider text-[var(--k-dim)]';
 
 /**
- * Kaona ID account: sign in with the browser, the code on screen while
+ * Kaolu Account: sign in with the browser, the code on screen while
  * waiting, sign-out that closes the session on the server. The tokens never reach this window.
  */
 export const KaonaAccountSection: React.FC = () => {

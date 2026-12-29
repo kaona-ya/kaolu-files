@@ -1,3 +1,4 @@
+import { APP_NAME } from '../config/brand.ts';
 import { textItemCoveredByPatch } from './redactionGeometry';
 import JSZip from 'jszip';
 import type {
@@ -7,6 +8,7 @@ import type {
   PageDescriptor,
 } from '../types/pdf';
 import { getPdfjsProxy } from './pdfEngine';
+import { shownTextContent } from './shownPages';
 
 export type OfficeExportFormat = 'docx' | 'odt' | 'rtf' | 'md' | 'html' | 'txt';
 
@@ -126,7 +128,7 @@ export async function reconstructStructuredDocument(
         pageWidth = viewport.width || pageWidth;
         pageHeight = viewport.height || pageHeight;
 
-        const textContent = await pdfPage.getTextContent();
+        const textContent = await shownTextContent(pdfPage, pageDesc, pageAnns);
         const styles = (textContent.styles || {}) as Record<
           string,
           { fontFamily?: string }
@@ -474,8 +476,8 @@ export async function reconstructStructuredDocument(
   }
 
   return {
-    title: metadata.title || 'Document Kaona Files',
-    author: metadata.author || 'Kaona Files',
+    title: metadata.title || `Document ${APP_NAME}`,
+    author: metadata.author || APP_NAME,
     pages: reconstructedPages,
     stats: {
       pageCount: reconstructedPages.length,
@@ -715,7 +717,7 @@ export async function exportToOdtBytes(
   <office:meta>
     <dc:title>${escapeXml(doc.title)}</dc:title>
     <dc:creator>${escapeXml(doc.author)}</dc:creator>
-    <meta:generator>Kaona Files 1.9</meta:generator>
+    <meta:generator>${APP_NAME} 1.9</meta:generator>
   </office:meta>
 </office:document-meta>`,
     { compression: 'DEFLATE' }
@@ -1130,38 +1132,4 @@ export function exportToPlainText(
   });
 
   return lines.join('\n').trim() + '\n';
-}
-
-export function triggerBinaryDownload(
-  bytes: Uint8Array,
-  fileName: string,
-  mimeType: string
-): void {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
-export function triggerTextDownload(
-  content: string,
-  fileName: string,
-  mimeType = 'text/plain;charset=utf-8'
-): void {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }

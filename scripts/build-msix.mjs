@@ -1,7 +1,7 @@
-// Microsoft Store package (MSIX / appx) for Kaona Files: `npm run dist:msix`.
+// Microsoft Store package (MSIX / appx) for Kaolu Files: `npm run dist:msix`.
 //
 // Separate from the NSIS installer (`npm run dist:win`, scripts/build-windows-installer.mjs),
-// which stays the direct download. Output: release/msix/Kaona Files_<version>_x64.appx.
+// which stays the direct download. Output: release/msix/Kaolu Files_<version>_x64.appx.
 //
 // The package is left unsigned: Partner Center re-signs it with the Microsoft Store certificate
 // at certification. Its identity must then match the values Partner Center

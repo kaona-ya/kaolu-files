@@ -4,12 +4,15 @@ import type {
   InspectedColorAndFontSample,
   LoadedSourceDoc,
   MagicEraserMode,
+  PageAnnotation,
   PageDescriptor,
   PerspectiveQuadPoints,
   SmartphoneScanConfig,
   TranslationLanguageCode,
 } from '../types/pdf';
 import { getPdfjsProxy } from './pdfEngine';
+import { shownTextContent } from './shownPages';
+import type { LetterOf, PdfTextItem } from './letterPlaces';
 import { detectLocalLlmRuntime } from './pdfLocalAuditEngine';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -369,6 +372,7 @@ export async function sampleColorAndFontAtNormalizedPoint(
   canvas: HTMLCanvasElement,
   sourceDoc: LoadedSourceDoc | undefined,
   pageDesc: PageDescriptor,
+  annotations: PageAnnotation[],
   pageNumber: number,
   normX: number,
   normY: number
@@ -401,7 +405,7 @@ export async function sampleColorAndFontAtNormalizedPoint(
       const pageW = vp.width || pageDesc.width || 595;
       const pageH = vp.height || pageDesc.height || 842;
 
-      const tc = await page.getTextContent();
+      const tc = await shownTextContent(page, pageDesc, annotations);
       const styles = (tc.styles || {}) as Record<string, { fontFamily?: string }>;
       const items = tc.items as Array<{
         str?: string;
@@ -461,7 +465,8 @@ export async function sampleColorAndFontAtNormalizedPoint(
 
 export async function extractAllDocumentFontsSummary(
   sourceDocs: LoadedSourceDoc[],
-  pages: PageDescriptor[]
+  pages: PageDescriptor[],
+  annotations: PageAnnotation[]
 ): Promise<DocumentFontSummaryItem[]> {
   const map = new Map<string, DocumentFontSummaryItem>();
 
@@ -473,7 +478,7 @@ export async function extractAllDocumentFontsSummary(
     try {
       const pdfjsDoc = await getPdfjsProxy(srcDoc);
       const page = await pdfjsDoc.getPage(pDesc.sourcePageIndex + 1);
-      const tc = await page.getTextContent();
+      const tc = await shownTextContent(page, pDesc, annotations);
       const styles = (tc.styles || {}) as Record<string, { fontFamily?: string }>;
       const items = tc.items as Array<{
         str?: string;
@@ -533,7 +538,8 @@ export interface NormalizedTextSpanBox {
 
 export async function extractNormalizedTextSpansForPage(
   sourceDoc: LoadedSourceDoc | undefined,
-  pageDesc: PageDescriptor
+  pageDesc: PageDescriptor,
+  annotations: PageAnnotation[]
 ): Promise<NormalizedTextSpanBox[]> {
   if (!sourceDoc) return [];
   try {
@@ -543,7 +549,7 @@ export async function extractNormalizedTextSpansForPage(
     const pageW = vp.width || pageDesc.width || 595;
     const pageH = vp.height || pageDesc.height || 842;
 
-    const tc = await page.getTextContent();
+    const tc = await shownTextContent(page, pageDesc, annotations);
     const items = tc.items as Array<{
       str?: string;
       transform?: number[];
@@ -1503,7 +1509,8 @@ function detectPdfFontTraits(
  */
 export async function extractEditablePdfTextLinesForPage(
   sourceDoc: LoadedSourceDoc | undefined,
-  pageDesc: PageDescriptor
+  pageDesc: PageDescriptor,
+  annotations: PageAnnotation[]
 ): Promise<EditablePdfTextLine[]> {
   if (!sourceDoc) return [];
   try {
@@ -1515,168 +1522,192 @@ export async function extractEditablePdfTextLinesForPage(
     const fullH = vp.height || pageDesc.height || 842;
 
     const cb = pageDesc.cropBox;
-    const cropX = cb ? cb.x * fullW : 0;
-    const cropY = cb ? cb.y * fullH : 0;
-    const effW = cb ? Math.max(20, cb.width * fullW) : fullW;
-    const effH = cb ? Math.max(20, cb.height * fullH) : fullH;
-
-    const tc = await page.getTextContent();
-    const stylesMap = (tc as unknown as { styles?: Record<string, { fontFamily?: string }> })
-      .styles || {};
-    const items = tc.items as Array<{
-      str?: string;
-      transform?: number[];
-      width?: number;
-      height?: number;
-      fontName?: string;
-    }>;
-
-    interface RawRun {
-      leftPts: number;
-      rightPts: number;
-      baselinePts: number;
-      topPts: number;
-      bottomPts: number;
-      fontH: number;
-      str: string;
-      fontName?: string;
-      styleFamily?: string;
-    }
-
-    const runs: RawRun[] = [];
-    for (const it of items) {
-      if (!it.str || !it.str.trim() || !it.transform) continue;
-      const m = multiplyPdfTransform(vp.transform, it.transform);
-      const vx = m[4] - cropX;
-      const vyBaseline = m[5] - cropY;
-      const fontH = Math.max(
-        6.5,
-        Math.min(
-          84,
-          Math.hypot(m[2], m[3]) ||
-            Math.hypot(it.transform[0], it.transform[1]) ||
-            it.height ||
-            11
-        )
-      );
-      const runW = Math.max(fontH * 0.35, it.width || it.str.length * fontH * 0.5);
-      const topPts = vyBaseline - fontH * 0.88;
-      const bottomPts = vyBaseline + fontH * 0.28;
-
-      if (vx + runW < 0 || vx > effW || bottomPts < 0 || topPts > effH) continue;
-
-      runs.push({
-        leftPts: vx,
-        rightPts: vx + runW,
-        baselinePts: vyBaseline,
-        topPts,
-        bottomPts,
-        fontH,
-        str: it.str,
-        fontName: it.fontName,
-        styleFamily: it.fontName ? stylesMap[it.fontName]?.fontFamily : undefined,
-      });
-    }
-
-    if (runs.length === 0) return [];
-
-    // Sort top-to-bottom by baseline, then left-to-right
-    runs.sort((a, b) =>
-      Math.abs(a.baselinePts - b.baselinePts) > Math.min(a.fontH, b.fontH) * 0.36
-        ? a.baselinePts - b.baselinePts
-        : a.leftPts - b.leftPts
-    );
-
-    // Group runs into logical lines / table cells
-    const groups: RawRun[][] = [];
-    for (const r of runs) {
-      const lastGroup = groups[groups.length - 1];
-      if (!lastGroup) {
-        groups.push([r]);
-        continue;
-      }
-      const prev = lastGroup[lastGroup.length - 1];
-      const sameBaseline =
-        Math.abs(r.baselinePts - prev.baselinePts) <= Math.min(r.fontH, prev.fontH) * 0.38;
-      const gapPts = r.leftPts - prev.rightPts;
-      // Keep separate table columns / distant tabs as independent clickable boxes!
-      const closeHorizontally = gapPts >= -prev.fontH * 0.6 && gapPts <= Math.max(prev.fontH * 1.85, 16);
-
-      if (sameBaseline && closeHorizontally) {
-        lastGroup.push(r);
-      } else {
-        groups.push([r]);
-      }
-    }
-
-    const lines: EditablePdfTextLine[] = [];
-    groups.forEach((grp, idx) => {
-      grp.sort((a, b) => a.leftPts - b.leftPts);
-      let combined = '';
-      let minLeft = Infinity;
-      let maxRight = -Infinity;
-      let minTop = Infinity;
-      let maxBottom = -Infinity;
-      let fontSum = 0;
-
-      grp.forEach((part, pIdx) => {
-        if (pIdx > 0) {
-          const prev = grp[pIdx - 1];
-          const gap = part.leftPts - prev.rightPts;
-          if (
-            gap > prev.fontH * 0.16 &&
-            !combined.endsWith(' ') &&
-            !part.str.startsWith(' ')
-          ) {
-            combined += ' ';
-          }
-        }
-        combined += part.str;
-        if (part.leftPts < minLeft) minLeft = part.leftPts;
-        if (part.rightPts > maxRight) maxRight = part.rightPts;
-        if (part.topPts < minTop) minTop = part.topPts;
-        if (part.bottomPts > maxBottom) maxBottom = part.bottomPts;
-        fontSum += part.fontH;
-      });
-
-      const cleanText = combined.replace(/\s+/g, ' ').trim();
-      if (!cleanText) return;
-
-      const avgFontPt = Math.round((fontSum / grp.length) * 2) / 2;
-      const traits = detectPdfFontTraits(grp[0].fontName, grp[0].styleFamily);
-
-      // Add a tiny 1.5pt bleed so the background patch covers glyph anti-aliasing cleanly
-      const padX = 1.6;
-      const padY = 1.2;
-      const normX = Math.max(0, Math.min(0.985, (minLeft - padX) / effW));
-      const normY = Math.max(0, Math.min(0.985, (minTop - padY) / effH));
-      const normW = Math.max(
-        0.018,
-        Math.min(1 - normX, (maxRight - minLeft + padX * 2.4) / effW)
-      );
-      const normH = Math.max(
-        0.014,
-        Math.min(1 - normY, (maxBottom - minTop + padY * 2.2) / effH)
-      );
-
-      lines.push({
-        id: `nline-${pageDesc.id}-${idx}`,
-        x: normX,
-        y: normY,
-        width: normW,
-        height: normH,
-        text: cleanText,
-        fontSizePt: Math.max(6.5, Math.min(72, avgFontPt)),
-        fontFamily: traits.fontFamily,
-        fontWeight: traits.fontWeight,
-        fontStyle: traits.fontStyle,
-      });
+    const tc = await shownTextContent(page, pageDesc, annotations);
+    const lines = groupTextLines(tc.items as PdfTextItem[], tc.styles, pageDesc.id, {
+      transform: vp.transform,
+      cropX: cb ? cb.x * fullW : 0,
+      cropY: cb ? cb.y * fullH : 0,
+      effW: cb ? Math.max(20, cb.width * fullW) : fullW,
+      effH: cb ? Math.max(20, cb.height * fullH) : fullH,
     });
-
-    return lines;
+    return lines.map(({ letters: _letters, ...line }) => line);
   } catch {
     return [];
   }
+}
+
+/** La part de la page où se lisent les lignes, en points, et le passage du repère de la page au sien. */
+interface TextView {
+  transform: number[];
+  cropX: number;
+  cropY: number;
+  effW: number;
+  effH: number;
+}
+
+/** Une ligne, et d'où vient chacun de ses caractères ; rien pour une espace ajoutée entre deux passages. */
+export type GroupedTextLine = EditablePdfTextLine & { letters: Array<LetterOf | null> };
+
+/** Regroupe en lignes les passages qui se lisent de gauche à droite dans cette vue. */
+export function groupTextLines(
+  items: PdfTextItem[],
+  stylesMap: Record<string, { fontFamily?: string }>,
+  pageId: string,
+  { transform, cropX, cropY, effW, effH }: TextView
+): GroupedTextLine[] {
+  interface RawRun {
+    item: PdfTextItem;
+    leftPts: number;
+    rightPts: number;
+    /** Où finit la dernière lettre, sans largeur minimale. */
+    endPts: number;
+    baselinePts: number;
+    topPts: number;
+    bottomPts: number;
+    fontH: number;
+    str: string;
+    fontName?: string;
+    styleFamily?: string;
+  }
+
+  const runs: RawRun[] = [];
+  for (const it of items) {
+    if (!it.str || !it.str.trim() || !it.transform) continue;
+    const m = multiplyPdfTransform(transform, it.transform);
+    const vx = m[4] - cropX;
+    const vyBaseline = m[5] - cropY;
+    const fontH = Math.max(
+      6.5,
+      Math.min(
+        84,
+        Math.hypot(m[2], m[3]) ||
+          Math.hypot(it.transform[0], it.transform[1]) ||
+          it.height ||
+          11
+      )
+    );
+    const runW = Math.max(fontH * 0.35, it.width || it.str.length * fontH * 0.5);
+    const topPts = vyBaseline - fontH * 0.88;
+    const bottomPts = vyBaseline + fontH * 0.28;
+
+    if (vx + runW < 0 || vx > effW || bottomPts < 0 || topPts > effH) continue;
+
+    runs.push({
+      item: it,
+      leftPts: vx,
+      rightPts: vx + runW,
+      endPts: vx + (it.width || runW),
+      baselinePts: vyBaseline,
+      topPts,
+      bottomPts,
+      fontH,
+      str: it.str,
+      fontName: it.fontName,
+      styleFamily: it.fontName ? stylesMap[it.fontName]?.fontFamily : undefined,
+    });
+  }
+
+  if (runs.length === 0) return [];
+
+  // Sort top-to-bottom by baseline, then left-to-right
+  runs.sort((a, b) =>
+    Math.abs(a.baselinePts - b.baselinePts) > Math.min(a.fontH, b.fontH) * 0.36
+      ? a.baselinePts - b.baselinePts
+      : a.leftPts - b.leftPts
+  );
+
+  // Group runs into logical lines / table cells
+  const groups: RawRun[][] = [];
+  for (const r of runs) {
+    const lastGroup = groups[groups.length - 1];
+    if (!lastGroup) {
+      groups.push([r]);
+      continue;
+    }
+    const prev = lastGroup[lastGroup.length - 1];
+    const sameBaseline =
+      Math.abs(r.baselinePts - prev.baselinePts) <= Math.min(r.fontH, prev.fontH) * 0.38;
+    const gapPts = r.leftPts - prev.rightPts;
+    // Keep separate table columns / distant tabs as independent clickable boxes!
+    const closeHorizontally = gapPts >= -prev.fontH * 0.6 && gapPts <= Math.max(prev.fontH * 1.85, 16);
+
+    if (sameBaseline && closeHorizontally) {
+      lastGroup.push(r);
+    } else {
+      groups.push([r]);
+    }
+  }
+
+  const lines: GroupedTextLine[] = [];
+  groups.forEach((grp, idx) => {
+    grp.sort((a, b) => a.leftPts - b.leftPts);
+    let combined = '';
+    const from: Array<LetterOf | null> = [];
+    let minLeft = Infinity;
+    let maxRight = -Infinity;
+    let minTop = Infinity;
+    let maxBottom = -Infinity;
+    let fontSum = 0;
+
+    grp.forEach((part, pIdx) => {
+      if (pIdx > 0) {
+        const prev = grp[pIdx - 1];
+        const gap = part.leftPts - prev.endPts;
+        if (
+          gap > prev.fontH * 0.16 &&
+          !combined.endsWith(' ') &&
+          !part.str.startsWith(' ')
+        ) {
+          combined += ' ';
+          from.push(null);
+        }
+      }
+      combined += part.str;
+      for (let at = 0; at < part.str.length; at++) from.push({ item: part.item, at });
+      if (part.leftPts < minLeft) minLeft = part.leftPts;
+      if (part.rightPts > maxRight) maxRight = part.rightPts;
+      if (part.topPts < minTop) minTop = part.topPts;
+      if (part.bottomPts > maxBottom) maxBottom = part.bottomPts;
+      fontSum += part.fontH;
+    });
+
+    const cleanText = combined.replace(/\s+/g, ' ').trim();
+    if (!cleanText) return;
+    const letters = from.filter((_, i) => !/\s/.test(combined[i]) || (i > 0 && !/\s/.test(combined[i - 1])));
+
+    const avgFontPt = Math.round((fontSum / grp.length) * 2) / 2;
+    const traits = detectPdfFontTraits(grp[0].fontName, grp[0].styleFamily);
+
+    // Add a tiny 1.5pt bleed so the background patch covers glyph anti-aliasing cleanly
+    const padX = 1.6;
+    const padY = 1.2;
+    const normX = Math.max(0, Math.min(0.985, (minLeft - padX) / effW));
+    const normY = Math.max(0, Math.min(0.985, (minTop - padY) / effH));
+    const normW = Math.max(
+      0.018,
+      Math.min(1 - normX, (maxRight - minLeft + padX * 2.4) / effW)
+    );
+    const normH = Math.max(
+      0.014,
+      Math.min(1 - normY, (maxBottom - minTop + padY * 2.2) / effH)
+    );
+
+    lines.push({
+      id: `nline-${pageId}-${idx}`,
+      x: normX,
+      y: normY,
+      width: normW,
+      height: normH,
+      text: cleanText,
+      fontSizePt: Math.max(6.5, Math.min(72, avgFontPt)),
+      fontFamily: traits.fontFamily,
+      fontWeight: traits.fontWeight,
+      fontStyle: traits.fontStyle,
+      letters,
+    });
+  });
+
+  return lines;
 }
 
 /**

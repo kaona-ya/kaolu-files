@@ -1,0 +1,7 @@
+// Signing settings shared by every configuration.
+//
+// The repository holds no team identifier. Put yours in Kaona.local.xcconfig next to this file
+// (ignored by git). See Kaona.local.xcconfig.example.
+DEVELOPMENT_TEAM =
+
+#include? "Kaona.local.xcconfig"

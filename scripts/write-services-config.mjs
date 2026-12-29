@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const KEYS = ["KAONA_API", "KAONA_SITE", "KAONA_BUG_RELAY", "KAONA_UPDATE_HOSTS", "KAONA_SHARE_URL"];
+const KEYS = ["KAONA_API", "KAONA_SITE", "KAONA_BUG_RELAY"];
 const out = path.join(root, "electron", "services.local.json");
 
 for (const name of [".env", ".env.local"]) {

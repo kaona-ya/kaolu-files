@@ -1,0 +1,23 @@
+{
+  "brandName": "Kaolu",
+  "brandSlug": "kaolu",
+  "publisher": "Kaonaya",
+  "suiteName": "Kaolu Suite",
+  "accountName": "Kaolu Account",
+  "accountNameFr": "Compte Kaolu",
+  "accountId": "Kaolu ID",
+  "appName": "Kaolu Files",
+  "appSlug": "kaolu-files",
+  "urlScheme": "kaolufiles",
+  "apps": {
+    "player": "Kaolu Player",
+    "voice": "Kaolu Voice",
+    "lab": "Kaolu Lab",
+    "cam": "Kaolu Cam",
+    "files": "Kaolu Files",
+    "clip": "Kaolu Capture",
+    "wheel": "Kaolu Ring"
+  },
+  "earlierAppNames": ["Kao Files", "Kaona Files", "Kaona PDF"],
+  "earlierUrlSchemes": ["kaofiles", "kaona-pdf"]
+}

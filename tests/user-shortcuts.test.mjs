@@ -71,7 +71,8 @@ test('conflicts: the app, the other Kaona apps, and other custom shortcuts', () 
 
 test('combos are shown as keys of the platform', () => {
   assert.equal(displayCombo('Ctrl+Meta+K', false), 'Ctrl+Win+K');
-  assert.equal(displayCombo('Shift+Meta+2', true), 'Shift+Cmd+2');
+  assert.equal(displayCombo('Ctrl+Alt+K', true), '⌃+⌥+K');
+  assert.equal(displayCombo('Shift+Meta+2', true), '⇧+⌘+2');
 });
 
 test('global accelerators: strict pattern, always a modifier, never AltGr', () => {

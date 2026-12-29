@@ -1,4 +1,5 @@
-import { PDFDocument, PDFName, PDFString, PDFHexString, PDFArray, PDFFont, PDFRef, rgb, degrees, StandardFonts } from 'pdf-lib';
+import { APP_NAME, BRAND_NAME, SUITE_NAME } from '../config/brand.ts';
+import { PDFDocument, PDFName, PDFString, PDFHexString, PDFArray, PDFFont, PDFRef, rgb, degrees, StandardFonts, concatTransformationMatrix, drawObject, popGraphicsState, pushGraphicsState } from 'pdf-lib';
 import {
   assembleRedactedPdf,
   assertNoDetachedPages,
@@ -22,11 +23,40 @@ import type {
   WatermarkConfig,
 } from '../types/pdf';
 import { computePhysicalMeasurementLabel } from './pdfInteractivePageLayer';
+import { assertExportPassword, withExportPassword } from './exportPassword';
 import {
   applyMagicEnhancementAndDeskewToCanvas,
-  encryptPdfBytesWithPassword,
   sanitizeAndRepairPdfBytes,
+  checkIfPdfRequiresPassword,
 } from './pdfProTools';
+import { loadPdfForReading, loadWritablePdf, ProtectedPdfError } from './pdfProtection';
+import { contentHashOf } from './fileHash';
+import { isMarkedRedacted, markRedacted, withRedactedMark } from './redactedMark';
+import { isRedactedName } from './redactedSave';
+import { assertStillCovered } from './coveredMemory';
+import { assertZonesInPlace, onBarePage } from './pagePlacement';
+import { annotationFont } from './textBox';
+import { fillEmptyPages, markLayers, writeLayers } from './pdfLayers';
+import { hasTypedValues, withTypedValues } from './typedFormValues';
+import {
+  assertCoveredAbsent,
+  collectCovered,
+  collectDataWithin,
+  collectOtherFields,
+  drawingsCopiedWith,
+  metadataWithout,
+  nothingCovered,
+  prepareKeptPages,
+  redactionsOf,
+  removeCovered,
+  shownSizeOf,
+  RedactionCheckError,
+  zonedPages,
+  type ZonedPage,
+  type CoveredContent,
+  type NormalizedRect,
+} from './redactedPages';
+import { coveredPageText } from './shownPages';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -41,39 +71,63 @@ export function getLocalCMapUrl(): string {
   return './cmaps/';
 }
 
-// Cache PDF.js document proxies by sourceDocId for instant page & thumbnail rendering
-const pdfjsDocCache = new Map<string, pdfjsLib.PDFDocumentProxy>();
+// Un document PDF.js par source, partagé par les pages et les vignettes. L'ouverture est retenue dès
+// qu'elle commence : des demandes simultanées ne chargent qu'une copie du document.
+type OpenedPdf = { id: string; opening: Promise<pdfjsLib.PDFDocumentProxy>; doc?: pdfjsLib.PDFDocumentProxy };
+const openedPdfs = new Map<string, OpenedPdf>();
+// Oubliés pendant leur ouverture : ceux qui les attendent s'en servent encore, l'oubli suivant les ferme.
+const lateOpenings = new Set<OpenedPdf>();
 
 export async function getPdfjsProxy(sourceDoc: LoadedSourceDoc): Promise<pdfjsLib.PDFDocumentProxy> {
-  const cached = pdfjsDocCache.get(sourceDoc.id);
-  if (cached) return cached;
+  const known = openedPdfs.get(sourceDoc.id);
+  if (known) return known.opening;
 
   const copy = new Uint8Array(sourceDoc.bytes.length);
   copy.set(sourceDoc.bytes);
 
-  const loadingTask = pdfjsLib.getDocument({
+  const { promise: opening } = pdfjsLib.getDocument({
     data: copy,
     cMapUrl: getLocalCMapUrl(),
     cMapPacked: true,
     isEvalSupported: false,
     enableXfa: false,
   });
-  const doc = await loadingTask.promise;
-  pdfjsDocCache.set(sourceDoc.id, doc);
-  return doc;
+  const entry: OpenedPdf = { id: sourceDoc.id, opening };
+  openedPdfs.set(sourceDoc.id, entry);
+  try {
+    entry.doc = await opening;
+    return entry.doc;
+  } catch (err) {
+    if (openedPdfs.get(sourceDoc.id) === entry) openedPdfs.delete(sourceDoc.id);
+    lateOpenings.delete(entry);
+    throw err;
+  }
 }
 
+/** Ferme les documents PDF.js d'une source, ou tous. */
 export function clearPdfjsCache(sourceDocId?: string) {
-  if (sourceDocId) {
-    const doc = pdfjsDocCache.get(sourceDocId);
-    if (doc) doc.destroy();
-    pdfjsDocCache.delete(sourceDocId);
-  } else {
-    for (const doc of pdfjsDocCache.values()) {
-      doc.destroy();
+  for (const entry of [...lateOpenings, ...openedPdfs.values()]) {
+    if (sourceDocId && entry.id !== sourceDocId) continue;
+    if (openedPdfs.get(entry.id) === entry) openedPdfs.delete(entry.id);
+    if (entry.doc) {
+      entry.doc.destroy();
+      lateOpenings.delete(entry);
+    } else {
+      lateOpenings.add(entry);
     }
-    pdfjsDocCache.clear();
   }
+}
+
+async function readPageSizes(id: string, bytes: Uint8Array): Promise<Array<{ width: number; height: number; shownSize: { width: number; height: number } }>> {
+  const proxy = await getPdfjsProxy({ id, bytes } as LoadedSourceDoc);
+  const sizes = [];
+  for (let i = 1; i <= proxy.numPages; i++) {
+    const page = await proxy.getPage(i);
+    const [x0, y0, x1, y1] = page.view;
+    const { width, height } = page.getViewport({ scale: 1 });
+    sizes.push({ width: x1 - x0, height: y1 - y0, shownSize: { width, height } });
+  }
+  return sizes;
 }
 
 export async function inspectPdfBytes(
@@ -85,20 +139,28 @@ export async function inspectPdfBytes(
   metadata: DocumentMetadata;
 }> {
   const sourceDocId = `src_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-  const pageCount = pdfDoc.getPageCount();
+  const pdfDoc = await loadPdfForReading(bytes);
+  const isProtected = pdfDoc.isEncrypted;
+  // Mot de passe d'ouverture : on le demande avant d'afficher quoi que ce soit.
+  if (isProtected && (await checkIfPdfRequiresPassword(bytes))) throw new ProtectedPdfError();
+  // pdf-lib ne lit pas les pages d'un document chiffré à flux d'objets ; pdf.js les déchiffre.
+  const sizes = isProtected ? await readPageSizes(sourceDocId, bytes) : pdfDoc.getPages().map((p) => ({ ...p.getSize(), shownSize: shownSizeOf(p) }));
+  const pageCount = sizes.length;
 
+  const contentHash = await contentHashOf(bytes);
   const sourceDoc: LoadedSourceDoc = {
     id: sourceDocId,
     name: fileName,
     bytes,
+    ...(contentHash ? { contentHash } : {}),
     pageCount,
+    ...(isProtected ? { isProtected } : {}),
+    ...(isMarkedRedacted(pdfDoc) || isRedactedName(fileName) ? { redactedCopy: true } : {}),
   };
 
   const pages: PageDescriptor[] = [];
   for (let i = 0; i < pageCount; i++) {
-    const p = pdfDoc.getPage(i);
-    const { width, height } = p.getSize();
+    const { width, height, shownSize } = sizes[i];
     pages.push({
       id: `page_${sourceDocId}_${i}_${Math.random().toString(36).slice(2, 7)}`,
       sourceDocId,
@@ -108,16 +170,17 @@ export async function inspectPdfBytes(
       height,
       sourceName: fileName,
       originalPageNumber: i + 1,
+      shownSize,
     });
   }
 
   const metadata: DocumentMetadata = {
-    title: pdfDoc.getTitle() || fileName.replace(/\.pdf$/i, ''),
-    author: pdfDoc.getAuthor() || '',
-    subject: pdfDoc.getSubject() || '',
-    keywords: pdfDoc.getKeywords() || '',
-    creator: pdfDoc.getCreator() || 'Kaona Files',
-    producer: pdfDoc.getProducer() || 'Kaona Files Engine',
+    title: (!isProtected && pdfDoc.getTitle()) || fileName.replace(/\.pdf$/i, ''),
+    author: (!isProtected && pdfDoc.getAuthor()) || '',
+    subject: (!isProtected && pdfDoc.getSubject()) || '',
+    keywords: (!isProtected && pdfDoc.getKeywords()) || '',
+    creator: (!isProtected && pdfDoc.getCreator()) || APP_NAME,
+    producer: (!isProtected && pdfDoc.getProducer()) || `${APP_NAME} Engine`,
   };
 
   return { sourceDoc, pages, metadata };
@@ -144,6 +207,16 @@ async function cancelActiveCanvasRender(canvas: HTMLCanvasElement): Promise<void
   await prev.task.promise.catch(() => {});
 }
 
+/** Arrête le dessin en cours sur ce canevas ; il ne reprendra pas. */
+export async function cancelCanvasRender(canvas: HTMLCanvasElement): Promise<void> {
+  latestCanvasRenderToken.set(canvas, Symbol('stopped'));
+  await cancelActiveCanvasRender(canvas);
+}
+
+/**
+ * La page brute, sans les annotations de l'appli. Réservé à l'éditeur et à la fabrication des PDF :
+ * partout ailleurs, `renderShownPage` (shownPages.ts).
+ */
 export async function renderPageToCanvas(
   sourceDoc: LoadedSourceDoc,
   pageDesc: PageDescriptor,
@@ -214,6 +287,8 @@ export async function renderPageToCanvas(
     if (activeCanvasRenders.get(canvas)?.token === token) {
       activeCanvasRenders.delete(canvas);
     }
+    // Images décodées de la page : gardées, un long scan occupe plusieurs Go.
+    pdfPage.cleanup();
   }
 
   if ((magic && magic.enabled) || (pageDesc.deskewAngle && Math.abs(pageDesc.deskewAngle) > 0.05)) {
@@ -643,7 +718,9 @@ export function applyColorFilterToCanvas(
  * Generates a 2-up A4 Landscape PDF (2 pages side by side per sheet)
  */
 export async function createTwoUpPdfBytes(sourcePdfBytes: Uint8Array): Promise<Uint8Array> {
-  const srcDoc = await PDFDocument.load(sourcePdfBytes, { ignoreEncryption: true });
+  const srcDoc = await loadWritablePdf(sourcePdfBytes);
+  fillEmptyPages(srcDoc);
+  markLayers(srcDoc);
   const outDoc = await PDFDocument.create();
   const pageCount = srcDoc.getPageCount();
   const sheetW = 841.89;
@@ -672,6 +749,7 @@ export async function createTwoUpPdfBytes(sourcePdfBytes: Uint8Array): Promise<U
       });
     }
   }
+  writeLayers(outDoc);
   return outDoc.save();
 }
 
@@ -686,8 +764,46 @@ export async function createBlankPagePdfBytes(
 }
 
 /** Only a plain opaque hex color is accepted for a redaction box; anything else is near-black. */
-function opaqueRedactionColor(color: string | undefined): string {
+export function opaqueRedactionColor(color: string | undefined): string {
   return color && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(color.trim()) ? color.trim() : '#09090b';
+}
+
+/**
+ * Peint les rectangles sur l'image finale de la page, après tout le reste, bords arrondis vers
+ * l'extérieur. `rectOf` : où se trouve la zone quand le canevas n'est pas la page affichée.
+ */
+export function paintRedactions(
+  canvas: HTMLCanvasElement,
+  redactions: PageAnnotation[],
+  scale: number,
+  rectOf: (a: PageAnnotation) => NormalizedRect = (a) => a
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new RedactionCheckError('no canvas');
+  for (const ann of redactions) {
+    const rect = rectOf(ann);
+    const x = Math.floor(Math.min(rect.x, rect.x + rect.width) * canvas.width) - 1;
+    const y = Math.floor(Math.min(rect.y, rect.y + rect.height) * canvas.height) - 1;
+    const right = Math.ceil(Math.max(rect.x, rect.x + rect.width) * canvas.width) + 1;
+    const bottom = Math.ceil(Math.max(rect.y, rect.y + rect.height) * canvas.height) + 1;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = opaqueRedactionColor(ann.backgroundColor);
+    ctx.fillRect(x, y, right - x, bottom - y);
+    if (ann.text?.trim()) {
+      ctx.beginPath();
+      ctx.rect(x, y, right - x, bottom - y);
+      ctx.clip();
+      ctx.font = `600 ${(ann.fontSize || 13) * scale}px Inter, Helvetica, Arial, sans-serif`;
+      ctx.fillStyle = ann.color || '#f8fafc';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(ann.text, x + 6 * scale, (y + bottom) / 2);
+    }
+    ctx.restore();
+  }
 }
 
 async function rasterizeAnnotationToPng(
@@ -711,9 +827,7 @@ async function rasterizeAnnotationToPng(
 
   ctx.save();
   ctx.translate(shadowPad, shadowPad);
-  // A redaction is always fully opaque: a translucent box would leave the text readable in the
-  // burnt-in image.
-  ctx.globalAlpha = ann.type === 'redact' ? 1 : ann.opacity ?? 1;
+  ctx.globalAlpha = ann.opacity ?? 1;
 
   const radiusPx = Math.max(0, (ann.borderRadius || 0) * scale);
 
@@ -921,17 +1035,13 @@ async function rasterizeAnnotationToPng(
         ctx.fillText(ln, 4 * scale, yPos);
       }
     });
-  } else if (ann.type === 'whiteout' || ann.type === 'redact') {
-    ctx.fillStyle =
-      ann.type === 'redact'
-        ? opaqueRedactionColor(ann.backgroundColor)
-        : ann.backgroundColor || '#ffffff';
+  } else if (ann.type === 'whiteout') {
+    ctx.fillStyle = ann.backgroundColor || '#ffffff';
     ctx.fillRect(0, 0, innerW, innerH);
     if (ann.text && ann.text.trim()) {
       const fSize = (ann.fontSize || 13) * scale;
       ctx.font = `600 ${fSize}px Inter, Helvetica, Arial, sans-serif`;
-      ctx.fillStyle =
-        ann.color || (ann.type === 'redact' ? '#f8fafc' : '#0f172a');
+      ctx.fillStyle = ann.color || '#0f172a';
       ctx.textBaseline = 'middle';
       ctx.fillText(ann.text, 6 * scale, innerH / 2);
     }
@@ -957,19 +1067,7 @@ async function rasterizeAnnotationToPng(
       ctx.restore();
     }
     const fSize = (ann.fontSize || 15) * scale;
-    const fontFam =
-      ann.fontFamily === 'Courier'
-        ? "'JetBrains Mono', Courier, monospace"
-        : ann.fontFamily === 'Times'
-        ? "Georgia, 'Times New Roman', serif"
-        : ann.fontFamily === 'Playfair'
-        ? "'Playfair Display', Georgia, serif"
-        : ann.fontFamily === 'Signature'
-        ? "'Great Vibes', 'Dancing Script', cursive"
-        : "'Inter', Helvetica, Arial, sans-serif";
-    ctx.font = `${ann.fontStyle === 'italic' ? 'italic ' : ''}${
-      ann.fontWeight === 'bold' ? '700 ' : '500 '
-    }${fSize}px ${fontFam}`;
+    ctx.font = annotationFont(ann, fSize);
     if (ann.letterSpacing && 'letterSpacing' in ctx) {
       (ctx as unknown as { letterSpacing: string }).letterSpacing = `${ann.letterSpacing * scale}px`;
     }
@@ -1341,7 +1439,7 @@ function attachStickyNoteToPdfPage(
         Name: 'Comment',
         Rect: rect,
         Contents: PDFHexString.fromText(fullContents),
-        T: PDFHexString.fromText(ann.noteAuthor || 'Kaona Files'),
+        T: PDFHexString.fromText(ann.noteAuthor || APP_NAME),
         C: [r, g, b],
         Open: false,
       })
@@ -1368,6 +1466,20 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
 }
 
 /**
+ * Une page redessinée puis recouverte n'est jamais, à l'octet près, celle du fichier de départ : une
+ * copie caviardée rouverte donnerait sinon la même, et le contrôle final la prendrait pour un reste.
+ * Un commentaire JPEG de huit octets au hasard suffit.
+ */
+function ownJpeg(jpeg: Uint8Array): Uint8Array {
+  const comment = [0xff, 0xfe, 0, 10, ...crypto.getRandomValues(new Uint8Array(8))];
+  const own = new Uint8Array(jpeg.length + comment.length);
+  own.set(jpeg.subarray(0, 2));
+  own.set(comment, 2);
+  own.set(jpeg.subarray(2), 2 + comment.length);
+  return own;
+}
+
+/**
  * Rebuilds a PDF where the given page indices are replaced by flat JPEG renders, so any text,
  * vector or hidden content under a redaction box is physically removed from the file.
  * A fresh document is created (instead of removing pages in place) because pdf-lib keeps
@@ -1375,14 +1487,11 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
  */
 async function burnInSelectedPagesAsImages(
   pdfBytes: Uint8Array,
-  pageIndices: Set<number>,
+  redactionsByPage: Map<number, PageAnnotation[]>,
   scale: number,
   quality: number
 ): Promise<Uint8Array> {
-  const srcVector = await PDFDocument.load(pdfBytes, {
-    ignoreEncryption: true,
-    updateMetadata: false,
-  });
+  const srcVector = await loadWritablePdf(pdfBytes, { updateMetadata: false });
   const { sourceDoc: tempSrc, pages: tempPages } = await inspectPdfBytes(
     pdfBytes,
     'redact-burn-in.pdf'
@@ -1396,24 +1505,27 @@ async function burnInSelectedPagesAsImages(
   if (author) out.setAuthor(author);
   if (subject) out.setSubject(subject);
   if (keywords) out.setKeywords([keywords]);
-  out.setCreator(srcVector.getCreator() || 'Kaona Files');
-  out.setProducer(srcVector.getProducer() || 'Kaona Files Engine');
+  out.setCreator(srcVector.getCreator() || APP_NAME);
+  out.setProducer(srcVector.getProducer() || `${APP_NAME} Engine`);
   out.setModificationDate(new Date());
+  if (isMarkedRedacted(srcVector)) markRedacted(out);
 
   const canvas = document.createElement('canvas');
   try {
     // Kept pages are copied detached from every other page: otherwise an internal link to a
     // redacted page makes copyPages copy that page's original text into the file.
-    await assembleRedactedPdf(srcVector, out, pageIndices, async (i) => {
+    await assembleRedactedPdf(srcVector, out, new Set(redactionsByPage.keys()), async (i) => {
       const tp = tempPages[i];
       await renderPageToCanvas(tempSrc, tp, canvas, scale, false);
-      const rot = ((srcVector.getPage(i).getRotation().angle % 360) + 360) % 360;
-      const swapped = rot === 90 || rot === 270;
-      const pageW = swapped ? tp.height : tp.width;
-      const pageH = swapped ? tp.width : tp.height;
-      const jpg = await out.embedJpg(dataUrlToUint8Array(canvas.toDataURL('image/jpeg', quality)));
+      paintRedactions(canvas, redactionsByPage.get(i)!, scale);
+      const pageW = canvas.width / scale;
+      const pageH = canvas.height / scale;
+      const jpg = await out.embedJpg(ownJpeg(dataUrlToUint8Array(canvas.toDataURL('image/jpeg', quality))));
       const p = out.addPage([pageW, pageH]);
-      p.drawImage(jpg, { x: 0, y: 0, width: pageW, height: pageH });
+      // pdf-lib nomme toujours pareil la première image d'un fichier : le nom aussi est à cette page.
+      const drawing = PDFName.of(`Page${Math.random().toString(36).slice(2)}`);
+      p.node.setXObject(drawing, jpg.ref);
+      p.pushOperators(pushGraphicsState(), concatTransformationMatrix(pageW, 0, 0, pageH, 0, 0), drawObject(drawing), popGraphicsState());
     });
   } finally {
     clearPdfjsCache(tempSrc.id);
@@ -1421,6 +1533,39 @@ async function burnInSelectedPagesAsImages(
   const bytes = await out.save({ useObjectStreams: true });
   await assertNoDetachedPages(bytes);
   return bytes;
+}
+
+/** Tout ce que recouvrent les zones : champs, annotations et texte des pages. */
+export async function coveredContentOf(workspace: {
+  /** Les documents remplis, par identifiant. */
+  docs: Map<string, PDFDocument>;
+  sourceDocs: Map<string, LoadedSourceDoc>;
+  /** Les documents d'avant la saisie : la valeur remplacée d'un champ recouvert compte aussi. */
+  untouched: LoadedSourceDoc[];
+  zoned: ZonedPage[];
+}): Promise<CoveredContent> {
+  const covered = nothingCovered();
+  const before = new Map<string, PDFDocument>();
+  for (const doc of workspace.untouched) {
+    const redacted = workspace.zoned.some(({ page }) => page.sourceDocId === doc.id);
+    if (redacted && hasTypedValues(doc.id)) before.set(doc.id, await loadWritablePdf(doc.bytes));
+  }
+  for (const { page, zones: redactions } of workspace.zoned) {
+    const doc = workspace.docs.get(page.sourceDocId);
+    const source = workspace.sourceDocs.get(page.sourceDocId);
+    if (!doc || !source) continue;
+    const pdfPage = await (await getPdfjsProxy(source)).getPage(page.sourcePageIndex + 1);
+    assertZonesInPlace(page, redactions, pdfPage.getViewport({ scale: 1 }));
+    collectCovered(doc, page, redactions, covered);
+    const earlier = before.get(page.sourceDocId);
+    if (earlier) collectCovered(earlier, page, redactions, covered);
+    const underZones = await coveredPageText(pdfPage, page, redactions);
+    await assertStillCovered(pdfPage, page, redactions);
+    underZones.forEach((text) => covered.values.add(text));
+  }
+  collectDataWithin(covered);
+  if (covered.fields.size > 0) for (const doc of workspace.docs.values()) collectOtherFields(doc, covered);
+  return covered;
 }
 
 /**
@@ -1435,13 +1580,21 @@ export async function exportWorkspaceToPdfBytes(options: {
   metadata: DocumentMetadata;
   exportSettings?: ExportSettings;
   magic?: MagicEnhancementConfig;
+  /** Retouches du PDF produit (en-têtes, imposition…) : appliquées avant le chiffrement. */
+  postProcess?: (bytes: Uint8Array, metadata: DocumentMetadata) => Promise<Uint8Array>;
+  /** Toutes les pages du document quand `pages` n'en est qu'une partie. */
+  workspacePages?: PageDescriptor[];
+  /** Le fichier réécrit est une copie caviardée : il le reste, même sans zone ici. */
+  redactedCopy?: boolean;
 }): Promise<Uint8Array> {
   const {
+    postProcess,
+    workspacePages,
     sourceDocs,
     pages,
     annotations,
     watermark,
-    metadata,
+    metadata: givenMetadata,
     exportSettings = {
       format: 'pdf',
       compressionPreset: 'balanced',
@@ -1452,6 +1605,7 @@ export async function exportWorkspaceToPdfBytes(options: {
     },
     magic,
   } = options;
+  assertExportPassword(exportSettings);
 
   const supersample =
     exportSettings.compressionPreset === 'lossless'
@@ -1461,6 +1615,80 @@ export async function exportWorkspaceToPdfBytes(options: {
       : exportSettings.compressionPreset === 'compact'
       ? 1.5
       : 1.1;
+
+  const loadedPdfLibMap = new Map<string, PDFDocument>();
+  // Un document dont il ne reste aucune page ne bloque pas l'export.
+  // Une page caviardée non exportée compte : ce qu'elle recouvre ne doit pas rester dans le titre.
+  const hasZone = (page: PageDescriptor) => redactionsOf(annotations, page.id).length > 0;
+  const redactedPages = (workspacePages ?? pages).filter(hasZone);
+  const zoned = zonedPages(workspacePages ?? pages, annotations);
+  const usedDocs = sourceDocs.filter((d) => [...pages, ...zoned.map((z) => z.page)].some((p) => p.sourceDocId === d.id));
+  const filledDocs = new Map<string, LoadedSourceDoc>();
+  for (const src of await withTypedValues(usedDocs)) {
+    loadedPdfLibMap.set(src.id, await loadWritablePdf(src.bytes));
+    // pdf.js garde les documents par identifiant : la version remplie a le sien.
+    filledDocs.set(src.id, usedDocs.includes(src) ? src : { ...src, id: `${src.id}#${Math.random().toString(36).slice(2)}` });
+  }
+
+  const cleanedDocs = new Map<string, LoadedSourceDoc>();
+  // Ce que recouvrent les rectangles est retiré partout avant la copie de la première page.
+  const covered = await coveredContentOf({ docs: loadedPdfLibMap, sourceDocs: filledDocs, untouched: usedDocs, zoned });
+  // Pages produites en images : les caviardées, et celles qu'on ne sait pas analyser.
+  const flatPages = new Set(redactedPages.map((p) => p.id));
+  if (zoned.length > 0) {
+    const ownDrawings = new Set(
+      zoned.flatMap(({ page: p }) => {
+        const doc = loadedPdfLibMap.get(p.sourceDocId);
+        return doc ? [...drawingsCopiedWith(doc, p.sourcePageIndex)] : [];
+      })
+    );
+    for (const [id, doc] of loadedPdfLibMap) {
+      removeCovered(doc, covered, zoned.some(({ page }) => page.sourceDocId === id));
+    }
+    const kept = pages.flatMap((p) => {
+      const doc = loadedPdfLibMap.get(p.sourceDocId);
+      return doc && !flatPages.has(p.id) ? [{ id: p.id, doc, index: p.sourcePageIndex }] : [];
+    });
+    const unreadable = prepareKeptPages(kept, ownDrawings, covered);
+    unreadable.forEach((id) => flatPages.add(id));
+    // Ces images se dessinent d'après le document nettoyé : un champ recouvert n'y est plus nulle part.
+    const redrawn = pages.filter((p) => unreadable.has(p.id) || (covered.fields.size > 0 && flatPages.has(p.id)));
+    for (const id of new Set(redrawn.map((p) => p.sourceDocId))) {
+      const cleaned = await loadedPdfLibMap.get(id)!.save({ updateFieldAppearances: false });
+      cleanedDocs.set(id, { ...filledDocs.get(id)!, id: `${id}#clean${Math.random().toString(36).slice(2)}`, bytes: cleaned });
+    }
+  }
+  const isRedacted = (page: PageDescriptor) => flatPages.has(page.id);
+  const redactedCopy =
+    Boolean(options.redactedCopy) ||
+    zonedPages(pages, annotations).length > 0 ||
+    pages.some((p) => sourceDocs.some((d) => d.redactedCopy && d.id === p.sourceDocId));
+  const metadata = metadataWithout(givenMetadata, covered.values);
+
+  // If Compact / Extreme compression, Color Filter, Magic Wand, Deskew, or Flatten Signatures is active,
+  // every page is rasterized at controlled DPI + JPEG quality. A redacted page already is an image.
+  const hasDeskew = pages.some((p) => p.deskewAngle && Math.abs(p.deskewAngle) > 0.05 && !isRedacted(p));
+  const hasPageDecor = pages.some(
+    (p) =>
+      p.pageDecor &&
+      !isRedacted(p) &&
+      (p.pageDecor.contentScale < 0.998 ||
+        p.pageDecor.backdropStyle !== 'none' ||
+        p.pageDecor.textureOverlay !== 'none')
+  );
+  const hasInteractiveFormFields =
+    !exportSettings.flattenSignatures &&
+    annotations.some((a) => a.type === 'form-field' && !a.isTemporary);
+
+  const shouldRasterizePdf =
+    !hasInteractiveFormFields &&
+    (exportSettings.flattenSignatures ||
+      exportSettings.compressionPreset === 'compact' ||
+      exportSettings.compressionPreset === 'extreme' ||
+      (exportSettings.colorFilter && exportSettings.colorFilter !== 'normal') ||
+      Boolean(magic && (magic.enabled || magic.ultraReadableBw)) ||
+      hasDeskew ||
+      hasPageDecor);
 
   // Step 1: Assemble vector PDF with annotations, watermark & page numbering
   const vectorPdf = await PDFDocument.create();
@@ -1476,15 +1704,11 @@ export async function exportWorkspaceToPdfBytes(options: {
         .filter(Boolean)
     );
   }
-  vectorPdf.setCreator(metadata.creator || 'Kaona Files');
-  vectorPdf.setProducer(metadata.producer || 'Kaona Files Engine');
+  vectorPdf.setCreator(metadata.creator || APP_NAME);
+  vectorPdf.setProducer(metadata.producer || `${APP_NAME} Engine`);
   vectorPdf.setModificationDate(new Date());
+  if (redactedCopy) markRedacted(vectorPdf);
 
-  const loadedPdfLibMap = new Map<string, PDFDocument>();
-  for (const src of sourceDocs) {
-    const doc = await PDFDocument.load(src.bytes, { ignoreEncryption: true });
-    loadedPdfLibMap.set(src.id, doc);
-  }
   // Placeholders left by copyPageDetached name a source page as "<docId>#<index>".
   const sourceKeyFns = new Map<string, (ref: PDFRef) => string | null>();
   const sourcePageKeyFor = (docId: string) => {
@@ -1554,27 +1778,50 @@ export async function exportWorkspaceToPdfBytes(options: {
     return entry;
   };
 
-  // Output page indices carrying a redaction: their content must be destroyed, not just covered
-  const redactedOutputPageIndices = new Set<number>();
+  const redactionsByOutputPage = new Map<number, PageAnnotation[]>();
+  const redactedScale = Math.max(2.4, exportSettings.dpiScale);
 
   for (let pageIdx = 0; pageIdx < pages.length; pageIdx++) {
     const pageDesc = pages[pageIdx];
     const srcPdf = loadedPdfLibMap.get(pageDesc.sourceDocId);
     if (!srcPdf) continue;
 
-    // Detached copy: a link, popup or form field pointing to another page must not pull that
-    // page's content into the file (a removed or redacted page would survive as a hidden object).
-    const copiedPage = await copyPageDetached(
-      vectorPdf,
-      srcPdf,
-      pageDesc.sourcePageIndex,
-      sourcePageKeyFor(pageDesc.sourceDocId)
-    );
-    const currentRot = copiedPage.getRotation().angle;
-    const totalRot = ((currentRot + pageDesc.rotation) % 360 + 360) % 360;
-    copiedPage.setRotation(degrees(totalRot));
-
-    vectorPdf.addPage(copiedPage);
+    // Une page caviardée est d'abord figée telle qu'elle s'affiche (rotation, recadrage,
+    // redressement, cadre compris) : rien d'autre de cette page n'entre dans le document.
+    const redactions = redactionsOf(annotations, pageDesc.id);
+    let flatCanvas: HTMLCanvasElement | null = null;
+    let copiedPage: ReturnType<PDFDocument['getPage']>;
+    let totalRot = 0;
+    if (isRedacted(pageDesc)) {
+      flatCanvas = document.createElement('canvas');
+      await renderPageToCanvas(
+        cleanedDocs.get(pageDesc.sourceDocId) ?? filledDocs.get(pageDesc.sourceDocId)!,
+        pageDesc,
+        flatCanvas,
+        redactedScale,
+        false,
+        shouldRasterizePdf ? magic : undefined
+      );
+      paintRedactions(flatCanvas, redactions, redactedScale);
+      const width = (flatCanvas.width + 0.001) / redactedScale;
+      const height = (flatCanvas.height + 0.001) / redactedScale;
+      copiedPage = vectorPdf.addPage([width, height]);
+      const picture = await vectorPdf.embedPng(dataUrlToUint8Array(flatCanvas.toDataURL('image/png')));
+      copiedPage.drawImage(picture, { x: 0, y: 0, width, height });
+      redactionsByOutputPage.set(vectorPdf.getPageCount() - 1, redactions);
+    } else {
+      // Detached copy: a link, popup or form field pointing to another page must not pull that
+      // page's content into the file (a removed or redacted page would survive as a hidden object).
+      copiedPage = await copyPageDetached(
+        vectorPdf,
+        srcPdf,
+        pageDesc.sourcePageIndex,
+        sourcePageKeyFor(pageDesc.sourceDocId)
+      );
+      totalRot = (((copiedPage.getRotation().angle + pageDesc.rotation) % 360) + 360) % 360;
+      copiedPage.setRotation(degrees(totalRot));
+      vectorPdf.addPage(copiedPage);
+    }
 
     const { width: rawW, height: rawH } = copiedPage.getSize();
     const isSwapped = totalRot === 90 || totalRot === 270;
@@ -1582,24 +1829,24 @@ export async function exportWorkspaceToPdfBytes(options: {
     const visualH = isSwapped ? rawW : rawH;
 
     // Account for page cropBox so annotations placed on cropped view land at exact visual coordinates
-    const cb = pageDesc.cropBox;
+    const cb = flatCanvas ? undefined : pageDesc.cropBox;
     const cropOffsetX = cb ? cb.x * visualW : 0;
     const cropOffsetY = cb ? cb.y * visualH : 0;
     const effectiveVisualW = cb ? cb.width * visualW : visualW;
     const effectiveVisualH = cb ? cb.height * visualH : visualH;
 
-    const pageAnns = annotations.filter((a) => a.pageId === pageDesc.id && !a.isTemporary);
-    if (pageAnns.some((a) => a.type === 'redact')) {
-      redactedOutputPageIndices.add(vectorPdf.getPageCount() - 1);
-    }
-    let underlyingBlurCanvas: HTMLCanvasElement | null = null;
-    if (pageAnns.some((a) => a.type === 'blur-card')) {
+    const pageAnns = annotations
+      .filter((a) => a.pageId === pageDesc.id && !a.isTemporary && a.type !== 'redact')
+      // Redressement et cadre s'appliquent plus loin à toute la page, annotations comprises.
+      .map((a) => (flatCanvas ? a : onBarePage(a, pageDesc)));
+    let underlyingBlurCanvas: HTMLCanvasElement | null = flatCanvas;
+    if (!flatCanvas && pageAnns.some((a) => a.type === 'blur-card')) {
       const srcDocObj = sourceDocs.find((s) => s.id === pageDesc.sourceDocId);
       if (srcDocObj) {
         underlyingBlurCanvas = document.createElement('canvas');
         await renderPageToCanvas(
           srcDocObj,
-          { ...pageDesc, pageDecor: undefined },
+          { ...pageDesc, pageDecor: undefined, deskewAngle: undefined },
           underlyingBlurCanvas,
           Math.min(2.0, supersample),
           false,
@@ -1969,6 +2216,13 @@ export async function exportWorkspaceToPdfBytes(options: {
     }
   }
 
+  for (const src of usedDocs) {
+    const rendered = filledDocs.get(src.id)!;
+    if (rendered.id !== src.id) clearPdfjsCache(rendered.id);
+    const cleaned = cleanedDocs.get(src.id);
+    if (cleaned) clearPdfjsCache(cleaned.id);
+  }
+
   // Internal links between exported pages point to their new copies; links to pages that were
   // not exported are cut.
   const outputPageBySourceKey = new Map<string, number>();
@@ -1989,45 +2243,23 @@ export async function exportWorkspaceToPdfBytes(options: {
     return outIdx === undefined ? null : vectorPdf.getPage(outIdx).ref;
   });
 
+  writeLayers(vectorPdf);
   let vectorBytes = await vectorPdf.save({
     useObjectStreams: exportSettings.compressionPreset !== 'lossless',
   });
 
-  // Step 2: If Compact / Extreme compression, Color Filter, Magic Wand, Deskew, or Flatten Signatures is active,
-  // rasterize pages at controlled DPI + JPEG quality into a clean flattened PDF!
-  const hasDeskew = pages.some((p) => p.deskewAngle && Math.abs(p.deskewAngle) > 0.05);
-  const hasPageDecor = pages.some(
-    (p) =>
-      p.pageDecor &&
-      (p.pageDecor.contentScale < 0.998 ||
-        p.pageDecor.backdropStyle !== 'none' ||
-        p.pageDecor.textureOverlay !== 'none')
-  );
-  const hasInteractiveFormFields =
-    !exportSettings.flattenSignatures &&
-    annotations.some((a) => a.type === 'form-field' && !a.isTemporary);
-
-  const shouldRasterizePdf =
-    !hasInteractiveFormFields &&
-    (exportSettings.flattenSignatures ||
-      exportSettings.compressionPreset === 'compact' ||
-      exportSettings.compressionPreset === 'extreme' ||
-      (exportSettings.colorFilter && exportSettings.colorFilter !== 'normal') ||
-      Boolean(magic && (magic.enabled || magic.ultraReadableBw)) ||
-      hasDeskew ||
-      hasPageDecor);
+  // Step 2: les pages caviardées deviennent des images, rectangles peints en dernier.
+  if (redactionsByOutputPage.size > 0) {
+    vectorBytes = await burnInSelectedPagesAsImages(
+      vectorBytes,
+      redactionsByOutputPage,
+      redactedScale,
+      Math.max(0.9, exportSettings.imageQuality)
+    );
+  }
+  await assertCoveredAbsent(vectorBytes, covered);
 
   if (!shouldRasterizePdf) {
-    // Redacted pages are always burnt in as images so the covered text cannot be extracted.
-    // (The full-rasterize branch below already destroys every page's text stream.)
-    if (redactedOutputPageIndices.size > 0) {
-      vectorBytes = await burnInSelectedPagesAsImages(
-        vectorBytes,
-        redactedOutputPageIndices,
-        Math.max(2.4, exportSettings.dpiScale),
-        Math.max(0.9, exportSettings.imageQuality)
-      );
-    }
     if (exportSettings.sanitizeAntiTracking) {
       vectorBytes = await sanitizeAndRepairPdfBytes(vectorBytes, false);
     }
@@ -2036,18 +2268,9 @@ export async function exportWorkspaceToPdfBytes(options: {
       const opt = await compressPdfBytesToTargetMaxMb(vectorBytes, exportSettings.targetMaxSizeMb);
       vectorBytes = opt.bytes;
     }
-    if (exportSettings.passwordProtected && exportSettings.userPassword?.trim()) {
-      vectorBytes = await encryptPdfBytesWithPassword(
-        vectorBytes,
-        exportSettings.userPassword.trim(),
-        {
-          allowPrinting: exportSettings.allowPrinting ?? true,
-          allowCopying: exportSettings.allowCopying ?? true,
-          allowModifying: exportSettings.allowModifying ?? false,
-        }
-      );
-    }
-    return vectorBytes;
+    if (postProcess) vectorBytes = await postProcess(vectorBytes, metadata);
+    if (redactedCopy) vectorBytes = await withRedactedMark(vectorBytes);
+    return withExportPassword(vectorBytes, exportSettings);
   }
 
   const targetScale =
@@ -2074,20 +2297,23 @@ export async function exportWorkspaceToPdfBytes(options: {
     if (metadata.author) flatPdf.setAuthor(metadata.author);
     if (metadata.subject) flatPdf.setSubject(metadata.subject);
   }
-  flatPdf.setCreator(metadata.creator || 'Kaona Files');
-  flatPdf.setProducer(metadata.producer || 'Kaona Files Compressed Engine');
+  flatPdf.setCreator(metadata.creator || APP_NAME);
+  flatPdf.setProducer(metadata.producer || `${APP_NAME} Compressed Engine`);
 
   const canvas = document.createElement('canvas');
+  const exportedPages = pages.filter((p) => loadedPdfLibMap.has(p.sourceDocId));
   for (let i = 0; i < tempPages.length; i++) {
     const tp = tempPages[i];
-    const origPage = pages[i];
+    const origPage = exportedPages[i];
+    const redactions = redactionsByOutputPage.get(i) ?? [];
+    const alreadyFlat = redactionsByOutputPage.has(i);
     await renderPageToCanvas(
       tempSrc,
-      { ...tp, deskewAngle: origPage?.deskewAngle, pageDecor: origPage?.pageDecor },
+      alreadyFlat ? tp : { ...tp, deskewAngle: origPage?.deskewAngle, pageDecor: origPage?.pageDecor },
       canvas,
       hasPageDecor ? Math.max(2, targetScale) : targetScale,
       false,
-      magic
+      alreadyFlat ? undefined : magic
     );
     applyColorFilterToCanvas(canvas, exportSettings.colorFilter);
     const jpegDataUrl = canvas.toDataURL('image/jpeg', targetQuality);
@@ -2102,7 +2328,12 @@ export async function exportWorkspaceToPdfBytes(options: {
     });
     if (origPage) {
       const pageAnnsWithLinks = annotations.filter(
-        (a) => a.pageId === origPage.id && a.linkUrl && a.linkUrl.trim()
+        (a) =>
+          a.pageId === origPage.id &&
+          a.linkUrl?.trim() &&
+          !redactions.some(
+            (r) => r.x < a.x + a.width && a.x < r.x + r.width && r.y < a.y + a.height && a.y < r.y + r.height
+          )
       );
       for (const ann of pageAnnsWithLinks) {
         const bx = ann.x * tp.width;
@@ -2121,18 +2352,9 @@ export async function exportWorkspaceToPdfBytes(options: {
     const opt = await compressPdfBytesToTargetMaxMb(finalBytes, exportSettings.targetMaxSizeMb);
     finalBytes = opt.bytes;
   }
-  if (exportSettings.passwordProtected && exportSettings.userPassword?.trim()) {
-    finalBytes = await encryptPdfBytesWithPassword(
-      finalBytes,
-      exportSettings.userPassword.trim(),
-      {
-        allowPrinting: exportSettings.allowPrinting ?? true,
-        allowCopying: exportSettings.allowCopying ?? true,
-        allowModifying: exportSettings.allowModifying ?? false,
-      }
-    );
-  }
-  return finalBytes;
+  if (postProcess) finalBytes = await postProcess(finalBytes, metadata);
+  if (redactedCopy) finalBytes = await withRedactedMark(finalBytes);
+  return withExportPassword(finalBytes, exportSettings);
 }
 
 /**
@@ -2173,6 +2395,7 @@ export async function compileImagesExport(options: {
   const compiledPdfBytes = await exportWorkspaceToPdfBytes({
     sourceDocs,
     pages: targetPages,
+    workspacePages: pages,
     annotations,
     watermark,
     metadata,
@@ -2459,10 +2682,10 @@ export function formatBytes(bytes: number): string {
  */
 export async function generateSampleContractPdf(): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle('Contrat Cadre de Prestations & Accord de Confidentialite — Kaona');
-  pdfDoc.setAuthor('Kaona Studio');
+  pdfDoc.setTitle(`Contrat Cadre de Prestations & Accord de Confidentialite — ${BRAND_NAME}`);
+  pdfDoc.setAuthor(SUITE_NAME);
   pdfDoc.setSubject('Contrat prêt à signer');
-  pdfDoc.setKeywords(['Contrat', 'NDA', 'Signature', 'Kaona Files']);
+  pdfDoc.setKeywords(['Contrat', 'NDA', 'Signature', APP_NAME]);
 
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
@@ -2481,14 +2704,14 @@ export async function generateSampleContractPdf(): Promise<Uint8Array> {
     height: 92,
     color: rgb(0.06, 0.07, 0.10),
   });
-  p1.drawText('KAONA STUDIO — CONTRAT CADRE & CONFIDENTIALITE', {
+  p1.drawText(`${SUITE_NAME.toUpperCase()} — CONTRAT CADRE & CONFIDENTIALITE`, {
     x: 48,
     y: pageHeight - 48,
     size: 15,
     font: fontBold,
     color: rgb(0.96, 0.95, 0.88),
   });
-  p1.drawText('Réf : KAO-2026-8841  •  Statut : En attente de signature', {
+  p1.drawText(`Réf : ${BRAND_NAME.toUpperCase()}-2026-8841  •  Statut : En attente de signature`, {
     x: 48,
     y: pageHeight - 70,
     size: 10,
@@ -2529,9 +2752,9 @@ export async function generateSampleContractPdf(): Promise<Uint8Array> {
     p1,
     '1. OBJET ET VALEUR PROBANTE DE LA SIGNATURE',
     [
-      'Le présent Contrat Cadre est conclu entre Kaona Studio et le Client signataire ci-dessous.',
+      `Le présent Contrat Cadre est conclu entre ${SUITE_NAME} et le Client signataire ci-dessous.`,
       'Les parties reconnaissent que toute signature manuscrite, calligraphiée ou apposée via',
-      'Kaona Files possède la même valeur d’engagement que la signature manuscrite sur papier.',
+      `${APP_NAME} possède la même valeur d’engagement que la signature manuscrite sur papier.`,
     ],
     y
   );
@@ -2630,7 +2853,7 @@ export async function generateSampleContractPdf(): Promise<Uint8Array> {
     color: rgb(0.45, 0.5, 0.6),
   });
 
-  p1.drawText('Page 1 sur 3 — Contrat Cadre Kaona', {
+  p1.drawText(`Page 1 sur 3 — Contrat Cadre ${BRAND_NAME}`, {
     x: 48,
     y: 42,
     size: 9,
@@ -2692,8 +2915,8 @@ export async function generateSampleContractPdf(): Promise<Uint8Array> {
     ['Reference', 'Designation du Module', 'Quantite', 'Prix HT', 'Total TTC'],
     ['MOD-SIG-01', 'Studio Signature & Paraphe HD', '1', '800.00 EUR', '960.00 EUR'],
     ['MOD-PRO-02', 'OCR Local, Comparateur A/B & Scan', '1', '900.00 EUR', '1080.00 EUR'],
-    ['MOD-ENT-03', 'Scelle Cryptographique SHA-256 & Factur-X', '1', '700.00 EUR', '840.00 EUR'],
-    ['TOTAL-2026', 'Total General Contrat Cadre Kaona', '3', '2400.00 EUR', '2880.00 EUR'],
+    ['MOD-ENT-03', 'Empreinte SHA-256 & Factur-X', '1', '700.00 EUR', '840.00 EUR'],
+    ['TOTAL-2026', `Total General Contrat Cadre ${BRAND_NAME}`, '3', '2400.00 EUR', '2880.00 EUR'],
   ];
   const colXs = [54, 135, 345, 410, 482];
   let tableY = 332;
@@ -2736,7 +2959,7 @@ export async function generateSampleContractPdf(): Promise<Uint8Array> {
     color: rgb(0.3, 0.35, 0.45),
   });
 
-  p2.drawText('Page 2 sur 3 — Contrat Cadre Kaona', {
+  p2.drawText(`Page 2 sur 3 — Contrat Cadre ${BRAND_NAME}`, {
     x: 48,
     y: 42,
     size: 9,
@@ -2768,7 +2991,7 @@ export async function generateSampleContractPdf(): Promise<Uint8Array> {
     [
       'En signant ou en apposant un tampon sur cette dernière page, le signataire confirme avoir',
       'pris connaissance de l’ensemble des pages précédentes. Vous pouvez également cloner cette',
-      'page, la faire pivoter ou fusionner un autre PDF via l’organiseur Kaona Files.',
+      `page, la faire pivoter ou fusionner un autre PDF via l’organiseur ${APP_NAME}.`,
     ],
     y3
   );
@@ -2830,7 +3053,7 @@ export async function generateSampleContractPdf(): Promise<Uint8Array> {
       borderWidth: 1,
       borderColor: rgb(0.2, 0.45, 0.85),
     });
-    p3.drawText('Je valide les termes du présent contrat et autorise le scellement SHA-256', {
+    p3.drawText('Je valide les termes du présent contrat et autorise l\'ajout d\'une empreinte SHA-256', {
       x: 70,
       y: 321,
       size: 9,
@@ -2864,7 +3087,7 @@ export async function generateSampleContractPdf(): Promise<Uint8Array> {
     color: rgb(0.55, 0.6, 0.7),
   });
 
-  p3.drawText('Page 3 sur 3 — Contrat Cadre Kaona', {
+  p3.drawText(`Page 3 sur 3 — Contrat Cadre ${BRAND_NAME}`, {
     x: 48,
     y: 42,
     size: 9,

@@ -19,6 +19,12 @@ import {
   type SearchableOcrRunResult,
 } from '../utils/searchableOcrEngine';
 import { KaonaSelect } from './KaonaSelect';
+import { tx } from '../i18n/phrases';
+import { useI18n } from '../i18n/I18nContext';
+import { noticeString } from '../i18n/noticeStrings';
+import { documentFileBase } from '../utils/documentFileName';
+import { DialogOverlay } from './DialogOverlay';
+import { shortcutLabel } from '../utils/shortcutLabel';
 
 interface SearchableOcrModalProps {
   isOpen: boolean;
@@ -26,8 +32,8 @@ interface SearchableOcrModalProps {
   sourceDocs: LoadedSourceDoc[];
   pages: PageDescriptor[];
   /**
-   * Workspace annotations. OCR reads the source pages, under any redaction: with a redaction the
-   * recognized text is applied to the workspace only (burnt in at export) and never copied or saved.
+   * Workspace annotations. Redacted areas are painted before recognition. With a redaction the
+   * recognized text is applied to the workspace only, never copied or saved.
    */
   annotations: PageAnnotation[];
   activePageIndex: number;
@@ -77,6 +83,7 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
   onSaveExtractedMarkdown,
   onNotify,
 }) => {
+  const { language: uiLanguage } = useI18n();
   const [scope, setScope] = useState<OcrScopeMode>('scanned-only');
   const [customRange, setCustomRange] = useState<string>('1-5');
   const [lang, setLang] = useState<string>('fra+eng');
@@ -86,14 +93,20 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
   const [lastResult, setLastResult] = useState<SearchableOcrRunResult | null>(null);
 
   const abortRef = useRef<{ aborted: boolean }>({ aborted: false });
+  // Fenêtre fermée pendant la reconnaissance : elle s'arrête.
+  useEffect(() => () => void (abortRef.current.aborted = true), []);
 
   useEffect(() => {
     if (isOpen) {
-      setScope(scannedPageIndices.length > 0 ? 'scanned-only' : 'all');
       setLastResult(null);
       setProgress(null);
       abortRef.current = { aborted: false };
     }
+  }, [isOpen]);
+
+  // Le compte des pages scannées change aussi quand la lecture aboutit : le résultat reste affiché.
+  useEffect(() => {
+    if (isOpen) setScope(scannedPageIndices.length > 0 ? 'scanned-only' : 'all');
   }, [isOpen, scannedPageIndices.length]);
 
   const targetIndices = useMemo(() => {
@@ -123,6 +136,7 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
       const res = await makeWorkspaceSearchableWithOcr({
         sourceDocs,
         pages,
+        annotations,
         targetPageIndices: targetIndices,
         lang,
         enhanceContrast,
@@ -138,11 +152,11 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
           res.processedPagesCount
         );
       } else if (abortRef.current.aborted) {
-        onNotify('Reconnaissance OCR interrompue.');
+        onNotify(noticeString(uiLanguage, 'ocrStopped'));
       }
     } catch (err) {
       console.error('Multi-page Searchable OCR failed:', err);
-      onNotify('Erreur lors de la reconnaissance OCR multipage.');
+      onNotify(tx`Erreur lors de la reconnaissance OCR multipage.`);
     } finally {
       setIsRunning(false);
     }
@@ -153,10 +167,8 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
   };
 
   return (
-    <div
-      onClick={() => {
-        if (!isRunning) onClose();
-      }}
+    <DialogOverlay onDismiss={onClose} unsaved={isRunning} data-kept
+      onClick={onClose}
       className="fixed inset-0 z-[85] flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
     >
       <div
@@ -171,19 +183,18 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-semibold text-white flex items-center gap-2">
-                OCR « PDF Cherchable » Multipage
+                {tx`OCR « PDF Cherchable » Multipage`}
                 <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
-                  100% Local • PDF/A 3 Tr
+                  {tx`Sur cet ordinateur`}
                 </span>
               </h2>
               <p className="text-xs text-[var(--k-muted)] mt-0.5">
-                Injecte une couche texte vectorielle invisible sous vos pages scannées : sélection souris (Ctrl+C), recherche (Ctrl+F) et surlignage deviennent actifs sans altérer l’image du scan.
+                {tx`Injecte une couche texte vectorielle invisible sous vos pages scannées : sélection souris (Ctrl+C), recherche (Ctrl+F) et surlignage deviennent actifs sans altérer l’image du scan.`}
               </p>
             </div>
           </div>
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
-            disabled={isRunning}
             onClick={onClose}
             className="k-btn k-btn k-btn--icon--ghost p-1.5"
           >
@@ -197,19 +208,16 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
             <ScanText className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
             {scannedPageIndices.length > 0 ? (
               <span>
-                <strong className="text-white">{scannedPageIndices.length}</strong> page
-                {scannedPageIndices.length > 1 ? 's scannées' : ' scannée'} sans texte sélectionnable détectée
-                {scannedPageIndices.length > 1 ? 's' : ''} sur {pages.length}.
+                {tx`${scannedPageIndices.length} page(s) scannée(s) sans texte sélectionnable, sur ${pages.length}.`}
               </span>
             ) : (
               <span>
-                Ce document possède déjà du texte natif sur ses {pages.length} page
-                {pages.length > 1 ? 's' : ''}, mais vous pouvez relancer un OCR complet si nécessaire.
+                {tx`Ce document n’a pas l’air d’être un scan (${pages.length} page(s)). Vous pouvez quand même lancer un OCR complet.`}
               </span>
             )}
           </div>
           <span className="font-mono text-[11px] text-[var(--k-accent)] shrink-0">
-            {targetIndices.length} p. ciblée{targetIndices.length > 1 ? 's' : ''}
+            {tx`${targetIndices.length} p. ciblée(s)`}
           </span>
         </div>
 
@@ -217,7 +225,7 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-              Étendue des pages à indexer
+              {tx`Étendue des pages à indexer`}
             </label>
             <KaonaSelect
               disabled={isRunning}
@@ -226,11 +234,11 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
               className="k-input w-full py-2 px-3 text-xs"
             >
               <option value="scanned-only">
-                Pages scannées uniquement ({scannedPageIndices.length || pages.length} p. — Recommandé)
+                {tx`Pages scannées uniquement (`}{scannedPageIndices.length || pages.length}{' '}{tx`p. — Recommandé)`}
               </option>
-              <option value="all">Toutes les pages du document ({pages.length} p.)</option>
-              <option value="current">Page active uniquement (Page {activePageIndex + 1})</option>
-              <option value="custom">Plage personnalisée (ex. 1-4, 7)</option>
+              <option value="all">{tx`Toutes les pages du document (`}{pages.length}{' '}{tx`p.)`}</option>
+              <option value="current">{tx`Page active uniquement (Page`}{' '}{activePageIndex + 1})</option>
+              <option value="custom">{tx`Plage personnalisée (ex. 1-4, 7)`}</option>
             </KaonaSelect>
             {scope === 'custom' && (
               <input
@@ -246,7 +254,7 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
 
           <div className="space-y-1.5">
             <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">
-              Langue(s) du document scanné
+              {tx`Langue(s) du document scanné`}
             </label>
             <KaonaSelect
               disabled={isRunning}
@@ -267,10 +275,10 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
           <div className="pr-3">
             <div className="font-medium text-white flex items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-              Prétraitement de netteté & contraste (invisible sur le PDF final)
+              {tx`Prétraitement de netteté & contraste (invisible sur le PDF final)`}
             </div>
             <div className="text-[11px] text-[var(--k-dim)] mt-0.5">
-              Blanchit virtuellement le papier gris/jauni uniquement pour le moteur Tesseract afin de maximiser la précision sur les vieux scans.
+              {tx`Blanchit virtuellement le papier gris/jauni uniquement pour le moteur Tesseract afin de maximiser la précision sur les vieux scans.`}
             </div>
           </div>
           <input
@@ -291,7 +299,7 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
                 {progress.statusText}
               </span>
               <span className="font-mono text-[11px] text-[var(--k-accent)]">
-                Étape {progress.currentStepIndex}/{progress.totalSteps} • {progress.overallPercent}%
+                {tx`Étape`}{' '}{progress.currentStepIndex}/{progress.totalSteps} • {progress.overallPercent}%
               </span>
             </div>
             <div className="h-2 w-full rounded-full bg-black/45 overflow-hidden">
@@ -310,20 +318,18 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
               <div className="flex items-center gap-2 text-xs text-emerald-200 font-semibold">
                 <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
                 <span>
-                  PDF rendu 100 % cherchable ! {lastResult.processedPagesCount} page
-                  {lastResult.processedPagesCount > 1 ? 's' : ''} indexée
-                  {lastResult.processedPagesCount > 1 ? 's' : ''} •{' '}
-                  {lastResult.recognizedWordsCount.toLocaleString()} mots intégrés
+                  {tx`Le PDF est maintenant cherchable`}{' '}
+                  {tx`${lastResult.processedPagesCount} page(s) indexée(s)`} •{' '}
+                  {lastResult.recognizedWordsCount.toLocaleString()}{' '}{tx`mots intégrés`}
                   {lastResult.averageConfidence > 0
-                    ? ` (confiance ${lastResult.averageConfidence}%)`
+                    ? tx` (confiance ${lastResult.averageConfidence} %)`
                     : ''}
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
                 {lastResult.extractedMarkdown && workspaceHasRedactions(annotations, pages) && (
                   <span className="text-[11px] text-[var(--k-muted)]">
-                    Document caviardé : le texte reconnu n’est ni copié ni exporté ici. Utilisez
-                    Utilitaires → Texte, qui lit le document caviardé.
+                    {tx`Document caviardé : le texte reconnu n’est ni copié ni exporté ici. Utilisez Utilitaires → Texte, qui lit le document caviardé.`}
                   </span>
                 )}
                 {lastResult.extractedMarkdown && !workspaceHasRedactions(annotations, pages) && (
@@ -334,12 +340,12 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
                         navigator.clipboard
                           .writeText(lastResult.extractedMarkdown)
                           .catch(() => {});
-                        onNotify('Texte intégral OCR copié dans le presse-papiers');
+                        onNotify(tx`Texte intégral OCR copié dans le presse-papiers`);
                       }}
                       className="k-btn py-1 px-2.5 text-[11px]"
                     >
                       <Copy className="h-3 w-3" />
-                      Copier le texte
+                      {tx`Copier le texte`}
                     </button>
                     {onSaveExtractedMarkdown && (
                       <button
@@ -348,15 +354,13 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
                           const bytes = new TextEncoder().encode(
                             `# ${docTitle}\n\n${lastResult.extractedMarkdown}`
                           );
-                          const clean = (docTitle || 'ocr-document')
-                            .replace(/[^a-zA-Z0-9_-]+/g, '-')
-                            .replace(/^-|-$/g, '');
-                          onSaveExtractedMarkdown(bytes, `${clean || 'scan'}-ocr.md`);
+                          const clean = documentFileBase(docTitle, 'scan');
+                          onSaveExtractedMarkdown(bytes, `${clean}-ocr.md`);
                         }}
                         className="k-btn py-1 px-2.5 text-[11px]"
                       >
                         <Download className="h-3 w-3" />
-                        Exporter .md
+                        {tx`Exporter .md`}
                       </button>
                     )}
                   </>
@@ -364,7 +368,7 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
               </div>
             </div>
             <p className="text-[11px] text-emerald-100/80">
-              Vous pouvez maintenant fermer cette fenêtre : utilisez directement <strong>Ctrl+F</strong>, la sélection souris <strong>Ctrl+C</strong> ou le surligneur sur votre scan, et faites <strong>Ctrl+S</strong> pour enregistrer le PDF enrichi.
+              {tx`Vous pouvez maintenant fermer cette fenêtre : utilisez directement`}{' '}<strong>{shortcutLabel('Ctrl+F')}</strong>{tx`, la sélection souris`}{' '}<strong>{shortcutLabel('Ctrl+C')}</strong>{' '}{tx`ou le surligneur sur votre scan, et faites`}{' '}<strong>{shortcutLabel('Ctrl+S')}</strong>{' '}{tx`pour enregistrer le PDF enrichi.`}
             </p>
           </div>
         )}
@@ -378,7 +382,7 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
               className="k-btn py-2 px-4 text-xs text-rose-300 border-rose-400/30 hover:bg-rose-500/15"
             >
               <Square className="h-3.5 w-3.5" />
-              Arrêter l’OCR
+              {tx`Arrêter l’OCR`}
             </button>
           ) : (
             <>
@@ -387,7 +391,7 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
                 onClick={onClose}
                 className="k-btn k-btn--ghost py-2 px-4 text-xs"
               >
-                {lastResult ? 'Terminer' : 'Annuler'}
+                {lastResult ? tx`Terminer` : tx`Annuler`}
               </button>
               <button
                 type="button"
@@ -398,16 +402,14 @@ export const SearchableOcrModal: React.FC<SearchableOcrModalProps> = ({
                 <ScanText className="h-4 w-4" />
                 <span>
                   {lastResult
-                    ? 'Relancer l’OCR'
-                    : `Rendre cherchable (${targetIndices.length} page${
-                        targetIndices.length > 1 ? 's' : ''
-                      })`}
+                    ? tx`Relancer l’OCR`
+                    : tx`Rendre cherchable (${targetIndices.length} page(s))`}
                 </span>
               </button>
             </>
           )}
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

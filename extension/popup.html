@@ -3,23 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kaona Files</title>
+    <title>Kaolu Files</title>
     <link rel="stylesheet" href="./vendor/kaona-kit/1.3.0/kaona-motion.css" />
     <link rel="stylesheet" href="./popup.css" />
   </head>
   <body>
     <div class="popup-shell">
+      <!-- En-tête : l'icône de l'appli (carré arrondi) et le nom, comme la barre latérale de Kaolu Files -->
       <header class="popup-header">
-        <div class="brand-row">
-          <img src="./orb-soft.png" alt="" class="brand-orb" />
-          <div class="brand-titles">
-            <h1>Kaona Files</h1>
-            <p id="lbl-subtitle">Local PDF, EPUB &amp; Sign Studio</p>
-          </div>
+        <div class="brand">
+          <img src="./app-icon.png" alt="" class="brand__logo" />
+          <span>Kaolu <span class="brand__light">Files</span></span>
         </div>
         <div class="header-actions">
-          <button type="button" id="btn-bug" class="icon-btn" title="Report a Bug">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+          <button type="button" id="btn-bug" class="k-liquid k-liquid--sm k-liquid--icon" title="Report a Bug">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="m8 2 1.88 1.88" />
               <path d="M14.12 3.88 16 2" />
               <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1" />
@@ -33,8 +31,8 @@
               <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4" />
             </svg>
           </button>
-          <button type="button" id="btn-settings" class="icon-btn" title="Settings">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+          <button type="button" id="btn-settings" class="k-liquid k-liquid--sm k-liquid--icon" title="Settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
               <circle cx="12" cy="12" r="3" />
             </svg>
@@ -42,54 +40,60 @@
         </div>
       </header>
 
-      <div class="actions-stack">
-        <button type="button" id="btn-open-current" class="primary-btn hidden">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Îlot d'actions : le bouton teinté et une rangée de la barre latérale de l'appli -->
+      <section class="island">
+        <button type="button" id="btn-open-current" class="k-liquid k-liquid--accent k-cta hidden">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
             <path d="M14 2v4a2 2 0 0 0 2 2h4" />
           </svg>
-          <span id="lbl-open-current">Open current tab in Kaona Files</span>
+          <span id="lbl-open-current" class="k-nav__l">Open current tab in Kaolu Files</span>
         </button>
 
-        <button type="button" id="btn-open-studio" class="secondary-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <button type="button" id="btn-open-studio" class="k-nav__i">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect width="18" height="18" x="3" y="3" rx="3" />
             <path d="M9 3v18" />
           </svg>
-          <span id="lbl-open-studio">Open Kaona Files Studio</span>
+          <span id="lbl-open-studio" class="k-nav__l">Open Kaolu Files Studio</span>
+          <svg class="k-nav__go" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m9 18 6-6-6-6" />
+          </svg>
         </button>
-      </div>
+      </section>
 
-      <section class="card">
+      <section class="island island--rows">
         <label class="toggle-row" for="chk-auto-intercept">
-          <div class="toggle-copy">
+          <span class="toggle-copy">
             <span class="toggle-title" id="lbl-auto-title">Read PDFs in browser</span>
-            <span class="toggle-desc" id="lbl-auto-desc">Automatically open web &amp; local PDFs in Kaona Files instead of the default viewer</span>
-          </div>
+            <span class="toggle-desc" id="lbl-auto-desc">Automatically open web &amp; local PDFs in Kaolu Files instead of the default viewer</span>
+          </span>
           <input type="checkbox" id="chk-auto-intercept" checked />
-          <span class="switch-ui"></span>
+          <span class="switch-ui" aria-hidden="true"></span>
         </label>
 
-        <div class="divider"></div>
-
         <label class="toggle-row" for="chk-attachments">
-          <div class="toggle-copy">
+          <span class="toggle-copy">
             <span class="toggle-title" id="lbl-att-title">Intercept forced PDF downloads</span>
             <span class="toggle-desc" id="lbl-att-desc">Also open attachment-header PDFs directly in a tab</span>
-          </div>
+          </span>
           <input type="checkbox" id="chk-attachments" />
-          <span class="switch-ui"></span>
+          <span class="switch-ui" aria-hidden="true"></span>
         </label>
       </section>
 
       <button type="button" id="btn-file-access-tip" class="file-tip hidden">
-        <span class="file-tip-dot"></span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" />
+          <path d="M12 16v-4" />
+          <path d="M12 8h.01" />
+        </svg>
         <span id="lbl-file-tip">Enable local file:// PDF access in browser settings →</span>
       </button>
 
       <footer class="popup-footer">
         <span id="lbl-privacy">100% Local • Zero Cloud</span>
-        <span id="lbl-version" class="ver-pill">v2.4.0</span>
+        <span id="lbl-version" class="k-key">v2.7.0</span>
       </footer>
     </div>
     <script src="./vendor/kaona-kit/1.3.0/kaona-sons.js"></script>

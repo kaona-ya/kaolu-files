@@ -1,4 +1,7 @@
-// Chromium / Brave / Edge / Vivaldi Manifest V3 Extension Bridge for Kaona Files
+import { APP_NAME, EARLIER_APP_NAMES } from '../config/brand.ts';
+import { tx } from '../i18n/phrases.ts';
+
+// Chromium / Brave / Edge / Vivaldi Manifest V3 Extension Bridge for Kaolu Files
 
 export interface ExtensionSourceRequest {
   sourceUrl: string;
@@ -18,7 +21,18 @@ export interface FetchedExtensionDocument {
 
 export interface FetchedExtensionError {
   ok: false;
-  errorCode: 'FILE_SCHEME_NOT_ALLOWED' | 'AUTH_OR_HTML_RESPONSE' | 'NETWORK_ERROR';
+  errorCode:
+    | 'FILE_SCHEME_NOT_ALLOWED'
+    | 'AUTH_OR_HTML_RESPONSE'
+    | 'NETWORK_ERROR'
+    /** The person answered no to a redirect leading to another site */
+    | 'REDIRECT_DECLINED'
+    /** The redirect does not say where it leads, or leads out of the web */
+    | 'REDIRECT_BLOCKED'
+    /** The background relay cannot hand over a document this large */
+    | 'TOO_LARGE'
+    /** The server answered with no bytes */
+    | 'EMPTY_FILE';
   message: string;
   sourceUrl: string;
 }
@@ -26,6 +40,8 @@ export interface FetchedExtensionError {
 type ChromeRuntimeLike = {
   id?: string;
   getManifest?: () => { version?: string };
+  /** Firefox only */
+  getBrowserInfo?: unknown;
   sendMessage?: (
     message: Record<string, unknown>,
     callback?: (response: Record<string, unknown> | undefined) => void
@@ -34,6 +50,30 @@ type ChromeRuntimeLike = {
 
 type ChromeStorageLike = {
   local?: { get?: (key: string) => Promise<Record<string, unknown>> };
+};
+
+type RequestDetails = {
+  url: string;
+  tabId: number;
+  redirectUrl?: string;
+  initiator?: string;
+  originUrl?: string;
+  statusCode?: number;
+  responseHeaders?: { name: string; value?: string }[];
+  error?: string;
+};
+type RequestEvent = {
+  addListener: (
+    listener: (details: RequestDetails) => void,
+    filter: { urls: string[] },
+    extra?: string[]
+  ) => void;
+  removeListener: (listener: (details: RequestDetails) => void) => void;
+};
+type ChromeWebRequestLike = {
+  onBeforeRedirect?: RequestEvent;
+  onHeadersReceived?: RequestEvent;
+  onErrorOccurred?: RequestEvent;
 };
 
 type ChromeTabsLike = {
@@ -46,9 +86,15 @@ function getChromeApi(): {
   runtime?: ChromeRuntimeLike;
   tabs?: ChromeTabsLike;
   storage?: ChromeStorageLike;
+  webRequest?: ChromeWebRequestLike;
 } | null {
   const g = globalThis as unknown as {
-    chrome?: { runtime?: ChromeRuntimeLike; tabs?: ChromeTabsLike; storage?: ChromeStorageLike };
+    chrome?: {
+      runtime?: ChromeRuntimeLike;
+      tabs?: ChromeTabsLike;
+      storage?: ChromeStorageLike;
+      webRequest?: ChromeWebRequestLike;
+    };
   };
   return g.chrome || null;
 }
@@ -159,7 +205,7 @@ export function formatCompactWebSourceLabel(url: string): {
       const segments = decodeURIComponent(parsed.pathname).split('/').filter(Boolean);
       const last = segments[segments.length - 1] || 'document.pdf';
       return {
-        host: 'Fichier local',
+        host: tx`Fichier local`,
         shortPath: last,
         isLocalFile: true,
       };
@@ -353,8 +399,149 @@ function decodeBase64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+/** Asked before following a redirect that leaves the site; `true` to follow it. */
+export type AskRedirect = (from: string, to: string) => boolean | Promise<boolean>;
+
+type Step<T> = { answer: T } | { redirectedTo: string | null };
+const MAX_REDIRECTS = 10;
+
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+
+/** Destination of a 3xx answer, from its headers; null unless it is stated exactly once. */
+function redirectTarget(details: RequestDetails, asked: string): string | null {
+  const locations = (details.responseHeaders || []).filter((h) => h.name.toLowerCase() === 'location');
+  if (locations.length !== 1 || !locations[0].value) return null;
+  try {
+    return new URL(locations[0].value, asked).href;
+  } catch {
+    return null;
+  }
+}
+
+/** Id of the tab showing this page, or undefined when the browser does not give it. */
+function currentTabId(): Promise<number | undefined> {
+  return new Promise((resolve) => {
+    const tabs = getChromeApi()?.tabs;
+    if (!tabs?.getCurrent) resolve(undefined);
+    else tabs.getCurrent((tab) => resolve(tab?.id));
+  });
+}
+
+/**
+ * Requests one address without following its redirect. The browser hides where a redirect leads
+ * from `fetch`, so the destination is read from the extension's request events: a redirect event
+ * in Chromium, the headers of the 3xx answer in Firefox.
+ */
+async function fetchOneAddress(url: string, init: RequestInit): Promise<Step<Response>> {
+  const chromeApi = getChromeApi();
+  const events = chromeApi?.webRequest;
+  const firefox = typeof chromeApi?.runtime?.getBrowserInfo === 'function';
+  const tabId = firefox ? await currentTabId() : undefined;
+  const asked = new URL(url);
+  asked.hash = '';
+  let destination: string | null = null;
+  let unsafe = false;
+  let arrived = () => {};
+  const seen = new Promise<void>((resolve) => (arrived = resolve));
+  const soon = () => Promise.race([seen, new Promise((resolve) => setTimeout(resolve, 1000))]);
+  const listeners: [RequestEvent, (details: RequestDetails) => void][] = [];
+  const listen = (
+    event: RequestEvent | undefined,
+    listener: (details: RequestDetails) => void,
+    extra?: string[]
+  ) => {
+    if (!event) return;
+    const filter = { urls: ['http://*/*', 'https://*/*'] };
+    if (extra) event.addListener(listener, filter, extra);
+    else event.addListener(listener, filter);
+    listeners.push([event, listener]);
+  };
+  if (firefox) {
+    listen(
+      events?.onHeadersReceived,
+      (details) => {
+        // This tab, and a request made by a page of the extension itself
+        if (tabId === undefined || details.tabId !== tabId || details.url !== asked.href) return;
+        if (!details.originUrl?.startsWith(`${window.location.origin}/`)) return;
+        if (!REDIRECT_STATUSES.includes(details.statusCode ?? 0)) return;
+        destination = redirectTarget(details, asked.href);
+        arrived();
+      },
+      ['responseHeaders']
+    );
+  } else {
+    const ours = (details: RequestDetails) =>
+      details.tabId >= 0 &&
+      details.url === asked.href &&
+      (!details.initiator || details.initiator === window.location.origin);
+    listen(events?.onBeforeRedirect, (details) => {
+      if (!ours(details)) return;
+      destination = details.redirectUrl ?? null;
+      arrived();
+    });
+    // Chromium fails the request itself when the redirect leaves the web
+    listen(events?.onErrorOccurred, (details) => {
+      if (!ours(details)) return;
+      unsafe = details.error === 'net::ERR_UNSAFE_REDIRECT';
+      arrived();
+    });
+  }
+  try {
+    let answer: Response;
+    try {
+      answer = await fetch(url, { ...init, redirect: 'manual' });
+    } catch (err) {
+      if (!firefox && events?.onErrorOccurred) await soon();
+      if (unsafe) return { redirectedTo: null };
+      throw err;
+    }
+    if (answer.type !== 'opaqueredirect') return { answer };
+    if (listeners.length) await soon();
+    return { redirectedTo: destination };
+  } finally {
+    for (const [event, listener] of listeners) event.removeListener(listener);
+  }
+}
+
+/** The same host and port once a leading « www. » is set aside, never leaving https for http. */
+function isSameSite(from: URL, to: URL): boolean {
+  const bare = (host: string) => host.replace(/^www\./, '');
+  return (
+    bare(from.hostname) === bare(to.hostname) &&
+    from.port === to.port &&
+    (from.protocol === to.protocol || to.protocol === 'https:')
+  );
+}
+
+/** Follows redirects one address at a time: freely within an accepted site, after a yes towards another. */
+async function followRedirects<T>(
+  start: string,
+  accepted: Set<string>,
+  request: (url: string) => Promise<Step<T>>,
+  ask: AskRedirect
+): Promise<{ answer: T; url: string } | { refused: 'REDIRECT_DECLINED' | 'REDIRECT_BLOCKED' }> {
+  let url = start;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const step = await request(url);
+    if ('answer' in step) return { answer: step.answer, url };
+    if (!step.redirectedTo || !/^https?:/i.test(step.redirectedTo)) break;
+    const next = step.redirectedTo;
+    const from = new URL(url);
+    const to = new URL(next);
+    if (!accepted.has(to.origin)) {
+      // Once on https, going back to http is asked like any other site.
+      if (isSameSite(from, to)) accepted.delete(from.origin);
+      else if (!(await ask(url, next))) return { refused: 'REDIRECT_DECLINED' };
+      accepted.add(to.origin);
+    }
+    url = next;
+  }
+  return { refused: 'REDIRECT_BLOCKED' };
+}
+
 export async function fetchExtensionSourceDocument(
-  req: ExtensionSourceRequest
+  req: ExtensionSourceRequest,
+  askRedirect: AskRedirect = () => false
 ): Promise<FetchedExtensionDocument | FetchedExtensionError> {
   const { sourceUrl, explicitFileName } = req;
 
@@ -393,7 +580,7 @@ export async function fetchExtensionSourceDocument(
         ok: false,
         errorCode: 'FILE_SCHEME_NOT_ALLOWED',
         message:
-          'Activez « Autoriser l’accès aux URL de fichiers » dans les détails de l’extension Kaona Files pour ouvrir directement les fichiers locaux (file://).',
+          tx`Activez « Autoriser l’accès aux URL de fichiers » dans les détails de l’extension {appName} pour ouvrir directement les fichiers locaux (file://).`,
         sourceUrl,
       };
     }
@@ -401,14 +588,28 @@ export async function fetchExtensionSourceDocument(
 
   // 2. HTTP / HTTPS / Blob URL handling (with credentials + SameSite=Strict background fallback)
   try {
-    const res = await fetch(sourceUrl, {
+    const init: RequestInit = {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
       headers: {
         Accept: 'application/pdf,application/epub+zip,application/octet-stream,*/*;q=0.9',
       },
+    };
+    const refusal = (errorCode: 'REDIRECT_DECLINED' | 'REDIRECT_BLOCKED'): FetchedExtensionError => ({
+      ok: false,
+      errorCode,
+      message: '',
+      sourceUrl,
     });
+    // Outside the extension the browser itself keeps other sites' sessions out of the request
+    const stepByStep = isBrowserExtensionRuntime() && /^https?:/i.test(sourceUrl);
+    const accepted = new Set(stepByStep ? [new URL(sourceUrl).origin] : []);
+    const first = stepByStep
+      ? await followRedirects(sourceUrl, accepted, (url) => fetchOneAddress(url, init), askRedirect)
+      : { answer: await fetch(sourceUrl, init), url: sourceUrl };
+    if ('refused' in first) return refusal(first.refused);
+    const res = first.answer;
 
     const contentType = res.headers.get('content-type') || '';
     const contentDisposition = res.headers.get('content-disposition');
@@ -433,10 +634,19 @@ export async function fetchExtensionSourceDocument(
     }
 
     // Fallback: ask background Service Worker to attach SameSite=Strict cookies via scoped session rule
-    const fallback = await sendExtensionMessage({
-      type: 'KAONA_FETCH_WITH_STRICT_COOKIES',
-      url: sourceUrl,
-    });
+    const second = await followRedirects(
+      sourceUrl,
+      accepted,
+      async (url) => {
+        const answer = await sendExtensionMessage({ type: 'KAONA_FETCH_WITH_STRICT_COOKIES', url });
+        return answer?.redirected
+          ? { redirectedTo: typeof answer.redirectUrl === 'string' ? answer.redirectUrl : null }
+          : { answer };
+      },
+      askRedirect
+    );
+    if ('refused' in second) return refusal(second.refused);
+    const fallback = second.answer;
 
     if (fallback && fallback.ok === true && typeof fallback.base64 === 'string') {
       const strictBytes = decodeBase64ToBytes(fallback.base64);
@@ -451,7 +661,7 @@ export async function fetchExtensionSourceDocument(
         !looksLikeHtmlLoginOrError(strictBytes, strictType)
       ) {
         const { fileName, ext } = inferFileNameAndExt(
-          sourceUrl,
+          second.url,
           explicitFileName,
           strictDisp,
           strictType,
@@ -468,21 +678,32 @@ export async function fetchExtensionSourceDocument(
       }
     }
 
+    if (fallback?.tooLarge) {
+      return {
+        ok: false,
+        errorCode: 'TOO_LARGE',
+        message:
+          tx`Ce document est trop gros pour être transmis à la page de lecture. Téléchargez-le, puis ouvrez-le dans {appName}.`,
+        sourceUrl,
+      };
+    }
+
+    if (fallback?.ok ? fallback.base64 === '' : res.ok && bytes.byteLength === 0) {
+      return { ok: false, errorCode: 'EMPTY_FILE', message: tx`Ce fichier est vide (0 octet).`, sourceUrl };
+    }
+
     return {
       ok: false,
       errorCode: 'AUTH_OR_HTML_RESPONSE',
       message:
-        'Ce lien nécessite une session active ou a renvoyé une page web au lieu d’un fichier PDF.',
+        tx`Ce lien nécessite une session active ou a renvoyé une page web au lieu d’un fichier PDF.`,
       sourceUrl,
     };
   } catch (err) {
     return {
       ok: false,
       errorCode: 'NETWORK_ERROR',
-      message:
-        err instanceof Error
-          ? err.message
-          : 'Impossible de récupérer ce document depuis le navigateur.',
+      message: tx`Impossible de récupérer ce document depuis le navigateur.`,
       sourceUrl,
     };
   }
@@ -574,7 +795,8 @@ export async function probeDesktopApp(): Promise<DesktopLinkState> {
       paired?: boolean;
       proof?: string;
     } | null;
-    if (!data || (data.app !== 'Kaona PDF' && data.app !== 'Kaona Files')) return 'absent';
+    // Installed desktop apps answer with the names of their time.
+    if (!data || ![APP_NAME, ...EARLIER_APP_NAMES].includes(data.app ?? '')) return 'absent';
 
     const token = readDesktopPairToken();
     if (token && data.paired && typeof data.proof === 'string') {
@@ -600,29 +822,29 @@ async function pairWithDesktopApp(): Promise<{ ok: boolean; error?: string }> {
       cache: 'no-store',
     });
     if (r.status === 403) {
-      return { ok: false, error: 'Association refusée dans l’application Kaona Files Bureau.' };
+      return { ok: false, error: tx`Association refusée dans l’application {appName} Bureau.` };
     }
-    if (!r.ok) return { ok: false, error: `Association impossible (HTTP ${r.status}).` };
+    if (!r.ok) return { ok: false, error: tx`Association impossible (HTTP ${r.status}).` };
     const data = (await r.json().catch(() => null)) as { token?: string } | null;
     const token = data && typeof data.token === 'string' ? data.token : '';
     if (!/^[a-f0-9]{64}$/.test(token)) {
-      return { ok: false, error: 'Réponse d’association invalide.' };
+      return { ok: false, error: tx`Réponse d’association invalide.` };
     }
     const code = await pairingCodeFromToken(token);
     const confirmed = window.confirm(
-      `Association avec Kaona Files Bureau\n\nCode de vérification : ${code.slice(0, 3)} ${code.slice(
+      tx`Association avec {appName} Bureau\n\nCode de vérification : ${code.slice(0, 3)} ${code.slice(
         3
-      )}\n\nL’application Kaona Files Bureau vient-elle d’afficher exactement ce code ?\nSi vous n’avez vu aucun code dans l’application, cliquez sur Annuler.`
+      )}\n\nL’application {appName} Bureau vient-elle d’afficher exactement ce code ?\nSi vous n’avez vu aucun code dans l’application, cliquez sur Annuler.`
     );
     if (!confirmed) {
-      return { ok: false, error: 'Association annulée : le code n’a pas été confirmé.' };
+      return { ok: false, error: tx`Association annulée : le code n’a pas été confirmé.` };
     }
     writeDesktopPairToken(token);
     return { ok: true };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Échec de l’association locale',
+      error: err instanceof Error ? err.message : tx`Échec de l’association locale`,
     };
   }
 }
@@ -645,6 +867,7 @@ export async function handoffDocumentToDesktopApp(params: {
   let state = await probeDesktopApp();
 
   if (state === 'absent') {
+    // The scheme every desktop version registers (the current one only exists since the rename).
     triggerCustomProtocolWakeup('kaona-pdf://wakeup');
     for (let attempt = 0; attempt < 10; attempt++) {
       await new Promise((r) => window.setTimeout(r, 450));
@@ -657,7 +880,7 @@ export async function handoffDocumentToDesktopApp(params: {
     return {
       ok: false,
       error:
-        'Application Kaona Files Bureau non détectée sur cet ordinateur. Installez ou lancez Kaona Files Desktop.',
+        tx`L’application {appName} Bureau n’a pas été trouvée sur cet ordinateur. Installez-la ou lancez-la.`,
     };
   }
 
@@ -670,7 +893,7 @@ export async function handoffDocumentToDesktopApp(params: {
       writeDesktopPairToken(null);
       return {
         ok: false,
-        error: 'L’application Kaona Files Bureau n’a pas pu être vérifiée. Transfert annulé.',
+        error: tx`L’application {appName} Bureau n’a pas pu être vérifiée. Transfert annulé.`,
       };
     }
   }
@@ -691,7 +914,7 @@ export async function handoffDocumentToDesktopApp(params: {
     if (r.status === 401) {
       // Pairing was removed on the desktop side: forget ours so the next attempt pairs again
       writeDesktopPairToken(null);
-      return { ok: false, error: 'Association expirée. Réessayez pour associer à nouveau.' };
+      return { ok: false, error: tx`Association expirée. Réessayez pour associer à nouveau.` };
     }
     if (!r.ok) {
       return { ok: false, error: `HTTP ${r.status}` };
@@ -700,7 +923,7 @@ export async function handoffDocumentToDesktopApp(params: {
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Échec de transfert local',
+      error: err instanceof Error ? err.message : tx`Le transfert a échoué`,
     };
   }
 }

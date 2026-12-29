@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ChevronRight,
   FileCode2,
   FilePlus2,
   Files,
@@ -92,28 +93,24 @@ export const MobileToolsView: React.FC<MobileToolsViewProps> = (p) => {
 
   return (
     <div className="w-full max-w-2xl mx-auto px-3.5 py-2 space-y-4 select-none">
-      <div className="px-1">
-        <h1 className="text-[22px] font-bold tracking-[-0.02em] text-white">{m('toolsTitle')}</h1>
-        <p className="text-[12.5px] text-[var(--k-muted)] leading-snug mt-0.5">{m('toolsSub')}</p>
-      </div>
+      {/* The title lives in the header held at the top of the tab */}
+      <p className="px-1 text-[12.5px] text-[var(--k-muted)] leading-snug">{m('toolsSub')}</p>
 
       {groups.map((g) => (
         <section key={g.title} className="space-y-1.5">
           <h2 className="px-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--k-dim)]">{g.title}</h2>
-          <div className="grid grid-cols-2 gap-2">
+          {/* One column of slim rows: the glyph sits left of the title, the detail on one line under it */}
+          <div className="k-glass-card k-toolrows">
             {g.items.map(({ id, title, desc, Icon, onClick }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={onClick}
-                data-kaona-son="click"
-                className="k-glass-card min-w-0 p-3 text-start flex flex-col gap-1.5 active:bg-white/[0.07]"
-              >
-                <span className="h-8 w-8 rounded-lg bg-[rgba(var(--k-accent-rgb),0.13)] border border-[rgba(var(--k-accent-rgb),0.3)] flex items-center justify-center text-[var(--k-accent)]">
-                  <Icon className="h-4 w-4" />
+              <button key={id} type="button" onClick={onClick} data-kaona-son="click" className="k-toolrow">
+                <span className="k-toolrow__icon" aria-hidden="true">
+                  <Icon className="h-[17px] w-[17px]" strokeWidth={1.9} />
                 </span>
-                <span className="text-[12.5px] font-semibold text-white leading-tight line-clamp-2">{title}</span>
-                <span className="text-[10.5px] text-[var(--k-dim)] leading-snug line-clamp-2">{desc}</span>
+                <span className="k-toolrow__text">
+                  <span className="k-toolrow__title">{title}</span>
+                  <span className="k-toolrow__desc">{desc}</span>
+                </span>
+                <ChevronRight className="rtl-flip k-toolrow__chev" aria-hidden="true" />
               </button>
             ))}
           </div>

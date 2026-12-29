@@ -1,7 +1,9 @@
+import { APP_NAME } from '../config/brand.ts';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { PDFDocument } from 'pdf-lib';
 import type { LoadedSourceDoc, PageDescriptor } from '../types/pdf';
 import { makeWorkspaceSearchableWithOcr } from './searchableOcrEngine';
+import { tx } from '../i18n/phrases.ts';
 
 /**
  * Document scanner bridge (iOS: VisionKit; Android: ML Kit Document Scanner).
@@ -100,7 +102,7 @@ export function sanitizeScanFileName(raw: string): string {
 
 /** Builds the PDF: one page per scan, fitted to the A4 width (height follows the image ratio). */
 export async function buildPdfFromScannedPages(pages: ScannedPage[], title: string): Promise<Uint8Array> {
-  if (!pages.length) throw new Error('Aucune page scannée.');
+  if (!pages.length) throw new Error(tx`Aucune page scannée.`);
   // updateMetadata: false, or pdf-lib overwrites Producer/Creator with its own on save
   const pdf = await PDFDocument.create({ updateMetadata: false });
   for (const page of pages) {
@@ -111,8 +113,8 @@ export async function buildPdfFromScannedPages(pages: ScannedPage[], title: stri
     pdfPage.drawImage(jpg, { x: 0, y: 0, width, height });
   }
   pdf.setTitle(title.replace(/\.pdf$/i, ''));
-  pdf.setProducer('Kaona Files');
-  pdf.setCreator('Kaona Files (scanner de documents)');
+  pdf.setProducer(APP_NAME);
+  pdf.setCreator(`${APP_NAME} (scanner de documents)`);
   const now = new Date();
   pdf.setCreationDate(now);
   pdf.setModificationDate(now);
@@ -141,6 +143,7 @@ export async function makeScannedPdfSearchable(
   const result = await makeWorkspaceSearchableWithOcr({
     sourceDocs: [sourceDoc],
     pages,
+    annotations: [],
     targetPageIndices: pages.map((_, idx) => idx),
     lang,
     onProgress: (info) => onProgress?.(info.overallPercent),

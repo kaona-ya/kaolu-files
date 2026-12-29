@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath } from 'node:url';
 import { npmLicenses } from './scripts/npm-licenses.mjs';
 import type { Plugin } from 'vite';
+import { APP_NAME } from './src/config/brand.ts';
 import { readFileSync } from 'node:fs';
 import { webNoticeFiles } from './scripts/web-notices.mjs';
 
@@ -98,7 +99,7 @@ export default defineConfig(({ mode }) => ({
     thirdPartyNotices(),
     // dist/licenses/npm/THIRD-PARTY-npm.txt: the licence texts of the npm packages in the bundle.
     npmLicenses({
-      appName: 'Kaona Files',
+      appName: APP_NAME,
       nodeModules: fileURLToPath(new URL('./node_modules', import.meta.url)),
       required: NPM_REQUIRED,
     }),

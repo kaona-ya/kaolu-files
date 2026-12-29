@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extName__",
-  "short_name": "Kaona Files",
+  "short_name": "Kaolu Files",
   "description": "__MSG_extDescription__",
-  "version": "2.5.1",
+  "version": "2.11.0",
   "default_locale": "en",
   "author": "Lucas Moreau (Kaonaya)",
   "icons": {
@@ -13,7 +13,7 @@
     "128": "icons/icon-128.png"
   },
   "action": {
-    "default_title": "Kaona Files",
+    "default_title": "Kaolu Files",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",

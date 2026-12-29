@@ -1,3 +1,4 @@
+import { BRAND_SLUG } from '../config/brand.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
@@ -25,7 +26,11 @@ import {
   processUploadedSignatureImage,
   renderLetteredSignature,
 } from '../utils/signatureRenderer';
-import { KaonaDrawnCheck, playKaonaSound } from '../utils/kaonaKit';
+import { KaonaDrawnCheck, playKaonaFilesSound, playKaonaSound } from '../utils/kaonaKit';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
+import { documentFileBase } from '../utils/documentFileName';
+import { dataUrlBytes, saveFile } from '../utils/fileOutput';
 
 interface SignatureModalProps {
   isOpen: boolean;
@@ -201,25 +206,12 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
   };
 
   const handleExportVaultJson = () => {
-    const json = JSON.stringify(vault, null, 2);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'kaona-signatures-coffre.json';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    const json = new TextEncoder().encode(JSON.stringify(vault, null, 2));
+    void saveFile(json, 'kaona-signatures-coffre.json', 'application/json');
   };
 
   const handleDownloadSingleSignaturePng = (item: SignatureItem) => {
-    const a = document.createElement('a');
-    a.href = item.dataUrl;
-    a.download = `${item.name.replace(/[^a-zA-Z0-9_-]+/g, '-') || 'signature'}-kaona.png`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    void saveFile(dataUrlBytes(item.dataUrl), `${documentFileBase(item.name, 'signature')}-${BRAND_SLUG}.png`, 'image/png');
   };
 
   const handleImportExternalSignatureOrVault = async (
@@ -254,7 +246,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
 
   const handleCreateAndSubmit = async (placeImmediately: boolean) => {
     let dataUrl = '';
-    let label = category === 'initials' ? 'Paraphe' : 'Signature';
+    let label = category === 'initials' ? tx`Paraphe` : 'Signature';
 
     if (mode === 'lettered') {
       const fontObj =
@@ -273,13 +265,13 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
       dataUrl = autoCropCanvas(canvas, 16);
       label =
         customSigLabel.trim() ||
-        `${category === 'initials' ? 'Paraphe manuscrit' : 'Signature manuscrite'}`;
+        `${category === 'initials' ? tx`Paraphe manuscrit` : tx`Signature manuscrite`}`;
     } else if (mode === 'uploaded') {
       if (!processedUploadSrc) return;
       dataUrl = processedUploadSrc;
       label =
         customSigLabel.trim() ||
-        `${category === 'initials' ? 'Paraphe importé' : 'Signature importée'}`;
+        `${category === 'initials' ? tx`Paraphe importé` : tx`Signature importée`}`;
     }
 
     const item: SignatureItem = {
@@ -295,12 +287,12 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
       createdAt: Date.now(),
     };
 
-    playKaonaSound('done');
+    playKaonaFilesSound('sign', 'done');
     onSaveSignature(item, placeImmediately);
   };
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} unsaved={strokes.length > 0}
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
     >
@@ -317,38 +309,16 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
               </div>
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-white">
-                  Atelier de Signature &amp; Paraphes
+                  {tx`Signatures et paraphes`}
                 </h2>
                 <p className="text-xs text-[var(--k-dim)]">
-                  Créez une signature calligraphiée, tracez-la à la main ou détourez un scan sur papier
+                  {tx`Créez une signature calligraphiée, tracez-la à la main ou détourez un scan sur papier`}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0">
-              <div className="k-seg k-seg--sm" role="radiogroup">
-<span className="k-seg__th" />
-                <button role="radio" aria-checked={category === 'signature'}
-                  type="button"
-                  onClick={() => {
-                    setCategory('signature');
-                    if (typedText === 'M. D.') setTypedText('Marie Dupont');
-                  }}
-                >
-<span className="k-lab">Signature complète</span>
-</button>
-                <button role="radio" aria-checked={category === 'initials'}
-                  type="button"
-                  onClick={() => {
-                    setCategory('initials');
-                    if (typedText === 'Marie Dupont') setTypedText('M. D.');
-                  }}
-                >
-<span className="k-lab">Paraphe / Initiales</span>
-</button>
-              </div>
-
-              <button
+              <button data-dialog-close aria-label={tx`Fermer`}
                 type="button"
                 onClick={onClose}
                 className="h-9 w-9 rounded-full bg-white/[0.06] hover:bg-white/12 border border-white/10 flex items-center justify-center text-[var(--k-muted)] hover:text-white transition"
@@ -367,7 +337,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                 if (typedText === 'M. D.') setTypedText('Marie Dupont');
               }}
             >
-<span className="k-lab">Signature complète</span>
+<span className="k-lab">{tx`Signature complète`}</span>
 </button>
             <button role="radio" aria-checked={category === 'initials'}
               type="button"
@@ -376,7 +346,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                 if (typedText === 'Marie Dupont') setTypedText('M. D.');
               }}
             >
-<span className="k-lab">Paraphe / Initiales</span>
+<span className="k-lab">{tx`Paraphe / Initiales`}</span>
 </button>
           </div>
         </div>
@@ -399,11 +369,11 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                 <BookmarkCheck className="h-4 w-4 text-[var(--k-accent)]" />
                 <div>
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-white">
-                    Coffre permanent de signatures ({vault.length})
+                    {tx`Signatures enregistrées (`}{vault.length})
                   </span>
                   <span className="ml-2 text-[10.5px] text-emerald-400 inline-flex items-center gap-1">
                     <HardDrive className="h-3 w-3" />
-                    Enregistrées localement sur cet appareil
+                    {tx`Enregistrées localement sur cet appareil`}
                   </span>
                 </div>
               </div>
@@ -413,20 +383,20 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                   type="button"
                   onClick={() => importVaultInputRef.current?.click()}
                   className="k-btn py-1 px-2.5 text-[11px]"
-                  title="Importer une image de signature (PNG, JPG, WebP) ou un coffre (.json)"
+                  title={tx`Importer une image de signature (PNG, JPG, WebP) ou un coffre (.json)`}
                 >
                   <Upload className="h-3 w-3 text-[var(--k-accent)]" />
-                  Importer une signature
+                  {tx`Importer une signature`}
                 </button>
                 {vault.length > 0 && (
                   <button
                     type="button"
                     onClick={handleExportVaultJson}
                     className="k-btn py-1 px-2.5 text-[11px]"
-                    title="Sauvegarder tout votre coffre de signatures dans un fichier .json"
+                    title={tx`Enregistrer toutes vos signatures dans un fichier .json`}
                   >
                     <Download className="h-3 w-3" />
-                    Exporter coffre
+                    {tx`Exporter les signatures`}
                   </button>
                 )}
               </div>
@@ -453,18 +423,18 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                         {item.name}
                       </div>
                       <div className="text-[10px] uppercase tracking-wider text-[var(--k-accent)] font-semibold">
-                        {item.category === 'initials' ? 'Paraphe' : 'Signature'}{' '}
+                        {item.category === 'initials' ? tx`Paraphe` : 'Signature'}{' '}
                         {item.mode === 'drawn'
-                          ? '• Manuscrite'
+                          ? tx`• Manuscrite`
                           : item.mode === 'uploaded'
-                          ? '• Importée'
-                          : '• Calligraphie'}
+                          ? tx`• Importée`
+                          : tx`• Calligraphie`}
                       </div>
                     </div>
                     <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition">
                       <button
                         type="button"
-                        title="Exporter cette signature en PNG transparent"
+                        title={tx`Exporter cette signature en PNG transparent`}
                         onClick={(e) => {
                           e.stopPropagation();
                           handleDownloadSingleSignaturePng(item);
@@ -475,7 +445,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                       </button>
                       <button
                         type="button"
-                        title="Supprimer du coffre"
+                        title={tx`Supprimer cette signature`}
                         onClick={(e) => {
                           e.stopPropagation();
                           onDeleteFromVault(item.id);
@@ -500,27 +470,27 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                 onClick={() => setMode('lettered')}
               >
 <Type className="h-3.5 w-3.5" />
-<span className="k-lab">Calligraphiée (Clavier)</span>
+<span className="k-lab">{tx`Calligraphiée (Clavier)`}</span>
 </button>
               <button role="radio" aria-checked={mode === 'drawn'}
                 type="button"
                 onClick={() => setMode('drawn')}
               >
 <PenTool className="h-3.5 w-3.5" />
-<span className="k-lab">Manuscrite (Souris / Stylet)</span>
+<span className="k-lab">{tx`Manuscrite (Souris / Stylet)`}</span>
 </button>
               <button role="radio" aria-checked={mode === 'uploaded'}
                 type="button"
                 onClick={() => setMode('uploaded')}
               >
 <Upload className="h-3.5 w-3.5" />
-<span className="k-lab">Photo / Scan détouré</span>
+<span className="k-lab">{tx`Photo / Scan détouré`}</span>
 </button>
             </div>
 
             {/* Ink Colors */}
             <div className="flex items-center gap-2 bg-black/40 px-3.5 py-1.5 rounded-xl border border-white/10">
-              <span className="text-xs font-medium text-[var(--k-muted)] mr-1">Encre :</span>
+              <span className="text-xs font-medium text-[var(--k-muted)] mr-1">{tx`Encre :`}</span>
               {SIGNATURE_COLORS.map((c) => (
                 <button
                   key={c.value}
@@ -539,7 +509,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                 type="color"
                 value={color}
                 onChange={(e) => setColor(e.target.value)}
-                title="Couleur d'encre personnalisée"
+                title={tx`Couleur d'encre personnalisée`}
                 className="h-5 w-5 rounded cursor-pointer bg-transparent border-0"
               />
             </div>
@@ -551,14 +521,14 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="md:col-span-2">
                   <label className="block text-xs font-medium text-[var(--k-muted)] mb-1.5">
-                    Votre nom ou vos initiales
+                    {tx`Votre nom ou vos initiales`}
                   </label>
                   <input
                     type="text"
                     value={typedText}
                     onChange={(e) => setTypedText(e.target.value)}
                     placeholder={
-                      category === 'initials' ? 'ex: L. M.' : 'Saisissez votre nom complet...'
+                      category === 'initials' ? 'ex: L. M.' : tx`Saisissez votre nom complet...`
                     }
                     className="k-input w-full py-2.5 text-sm"
                   />
@@ -568,9 +538,9 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                   <div className="flex items-center justify-between">
                     <span className="text-xs text-[var(--k-muted)] flex items-center gap-1">
                       <Sliders className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                      Inclinaison ({slantDeg}°)
+                      {tx`Inclinaison (`}{slantDeg}°)
                     </span>
-                    <input
+                    <input aria-label={tx`Votre nom ou vos initiales`}
                       type="range"
                       min={-14}
                       max={8}
@@ -588,14 +558,14 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                       className="rounded accent-[var(--k-accent)]"
                     />
                     <Sparkles className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                    Parafe souligné à la plume
+                    {tx`Parafe souligné à la plume`}
                   </label>
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-[var(--k-muted)] mb-2">
-                  Choisissez un style d’écriture ({SIGNATURE_FONTS.length} plumes calligraphiques)
+                  {tx`Choisissez un style d’écriture (`}{SIGNATURE_FONTS.length}{' '}{tx`plumes calligraphiques)`}
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
                   {SIGNATURE_FONTS.map((f) => {
@@ -645,11 +615,11 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                     type="text"
                     value={customSigLabel}
                     onChange={(e) => setCustomSigLabel(e.target.value)}
-                    placeholder="Nom de cette signature (ex: Signature manuscrite)"
+                    placeholder={tx`Nom de cette signature (ex: Signature manuscrite)`}
                     className="k-input py-1.5 px-3 text-xs w-64"
                   />
-                  <span className="text-xs text-[var(--k-muted)]">Plume :</span>
-                  <input
+                  <span className="text-xs text-[var(--k-muted)]">{tx`Plume :`}</span>
+                  <input aria-label={tx`Plume :`}
                     type="range"
                     min={1.5}
                     max={7.5}
@@ -669,7 +639,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                     className="k-btn text-xs"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    Annuler le trait
+                    {tx`Annuler le trait`}
                   </button>
                   <button
                     type="button"
@@ -678,7 +648,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                     className="k-btn text-xs text-rose-300"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Effacer
+                    {tx`Effacer`}
                   </button>
                 </div>
               </div>
@@ -686,10 +656,10 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
               <div className="relative rounded-2xl border border-white/15 bg-white overflow-hidden shadow-inner">
                 <div className="pointer-events-none absolute inset-x-10 bottom-12 border-b border-slate-300 flex items-end justify-between pb-1">
                   <span className="text-xs font-serif italic text-slate-400">
-                    Signez naturellement au-dessus de la ligne
+                    {tx`Signez naturellement au-dessus de la ligne`}
                   </span>
                   <span className="text-[10px] font-mono uppercase tracking-widest text-slate-300">
-                    Lissage Bézier Haute Précision
+                    {tx`Traits lissés`}
                   </span>
                 </div>
 
@@ -713,14 +683,14 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
               <div className="k-glass-card flex flex-wrap items-center justify-between gap-4 p-4">
                 <div>
                   <div className="text-sm font-medium text-white">
-                    Importer une photo ou un scan de votre signature sur papier
+                    {tx`Importer une photo ou un scan de votre signature sur papier`}
                   </div>
                   <div className="text-xs text-[var(--k-dim)]">
-                    Détourage automatique du fond papier en encre 100 % transparente
+                    {tx`Détourage automatique du fond papier en encre 100 % transparente`}
                   </div>
                 </div>
                 <label className="k-btn k-btn--primary cursor-pointer">
-                  Choisir une image (PNG, JPG, WebP)
+                  {tx`Choisir une image (PNG, JPG, WebP)`}
                   <input
                     type="file"
                     accept="image/*"
@@ -735,9 +705,9 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                   <div className="k-glass-card flex flex-wrap items-center gap-6 px-4 py-3">
                     <div className="flex items-center gap-3">
                       <span className="text-xs text-[var(--k-muted)]">
-                        Seuil d’effacement du papier ({bgThreshold}) :
+                        {tx`Seuil d’effacement du papier (`}{bgThreshold}) :
                       </span>
-                      <input
+                      <input aria-label={tx`Seuil d’effacement du papier (`}
                         type="range"
                         min={110}
                         max={245}
@@ -753,7 +723,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                         onChange={(e) => setRecolorUpload(e.target.checked)}
                         className="rounded accent-[var(--k-accent)]"
                       />
-                      Recolorer avec l’encre sélectionnée
+                      {tx`Recolorer avec l’encre sélectionnée`}
                     </label>
                   </div>
 
@@ -761,12 +731,12 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                     {processedUploadSrc ? (
                       <img
                         src={processedUploadSrc}
-                        alt="Signature détourée"
+                        alt={tx`Signature détourée`}
                         draggable={false}
                         className="max-h-36 object-contain pointer-events-none"
                       />
                     ) : (
-                      <span className="text-xs text-slate-500">Détourage en cours...</span>
+                      <span className="text-xs text-slate-500">{tx`Détourage en cours...`}</span>
                     )}
                   </div>
                 </div>
@@ -786,7 +756,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
             data-kaona-survol="hover"
             className="k-btn"
           >
-            Annuler
+            {tx`Annuler`}
           </button>
 
           <div className="flex items-center gap-2.5">
@@ -800,7 +770,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
               data-kaona-survol="hover"
               className="k-btn k-btn--soft"
             >
-              Enregistrer dans le coffre
+              {tx`Enregistrer`}
             </button>
             <button
               type="button"
@@ -813,11 +783,11 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
               className="k-btn k-btn--primary px-4 py-2"
             >
               <KaonaDrawnCheck className="h-4 w-4" animate={true} />
-              Enregistrer & Apposer sur la page
+              {tx`Enregistrer & Apposer sur la page`}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

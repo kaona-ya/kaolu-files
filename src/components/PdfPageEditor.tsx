@@ -43,7 +43,9 @@ import type {
   TranslationLanguageCode,
   WatermarkConfig,
 } from '../types/pdf';
-import { renderPageToCanvas } from '../utils/pdfEngine';
+import { paintRedactions, renderPageToCanvas } from '../utils/pdfEngine';
+import { redactionsKey, redactionsOf } from '../utils/redactedPages';
+import { textItemCoveredByPatch, touchedByRedaction } from '../utils/redactionGeometry';
 import {
   computePhysicalMeasurementLabel,
   extractPageInteractiveNativeData,
@@ -67,6 +69,9 @@ import {
 } from '../utils/pdfPrecisionTools';
 import { KaonaSelect } from './KaonaSelect';
 import { KaonaDrawnCheck } from '../utils/kaonaKit';
+import { useI18n } from '../i18n/I18nContext';
+import { tx } from '../i18n/phrases';
+import { layerName } from '../i18n/layerStrings';
 
 interface PdfPageEditorProps {
   page: PageDescriptor;
@@ -110,7 +115,7 @@ interface PdfPageEditorProps {
   isActivePage?: boolean;
   onActivatePage?: () => void;
   inlineFormValues?: Record<string, string | boolean>;
-  onChangeInlineFormField?: (fieldName: string, value: string | boolean) => void;
+  onChangeInlineFormField?: (sourceDocId: string, fieldName: string, value: string | boolean) => void;
   onJumpToSourcePage?: (sourceDocId: string, sourcePageIndex: number) => void;
   onPointerHoverNormalized?: (normX: number, normY: number) => void;
   onCaptureSnippet?: (payload: {
@@ -169,8 +174,9 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
   onJumpToSourcePage,
   onPointerHoverNormalized,
   onCaptureSnippet,
-  authorName = 'Vous',
+  authorName = tx`Vous`,
 }) => {
+  const { language, t } = useI18n();
   const pdfCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const selectableTextLayerRef = useRef<HTMLDivElement | null>(null);
@@ -229,12 +235,6 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    extractNormalizedTextSpansForPage(sourceDoc, page).then((spans) => {
-      if (!cancelled) setPageTextSpans(spans);
-    });
-    extractEditablePdfTextLinesForPage(sourceDoc, page).then((lines) => {
-      if (!cancelled) setNativeTextLines(lines);
-    });
     extractPageInteractiveNativeData(sourceDoc, page).then((interactive) => {
       if (!cancelled) {
         setNativeLinks(interactive.links);
@@ -246,6 +246,28 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
       cancelled = true;
     };
   }, [sourceDoc, page.id, page.sourcePageIndex, page.rotation, page.cropBox, page.pageDecor]);
+
+  // Le texte sélectionnable ignore ce que couvrent les zones ; relu quand une zone cesse de bouger.
+  const pageRedactions = redactionsKey(annotations, page.id);
+  const textReadFor = useRef('');
+  useEffect(() => {
+    let cancelled = false;
+    const readText = () => {
+      extractNormalizedTextSpansForPage(sourceDoc, page, annotations).then((spans) => {
+        if (!cancelled) setPageTextSpans(spans);
+      });
+      extractEditablePdfTextLinesForPage(sourceDoc, page, annotations).then((lines) => {
+        if (!cancelled) setNativeTextLines(lines);
+      });
+    };
+    const samePage = textReadFor.current === page.id;
+    textReadFor.current = page.id;
+    const timer = window.setTimeout(readText, samePage ? 180 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [sourceDoc, page.id, page.sourcePageIndex, page.rotation, page.cropBox, page.pageDecor, pageRedactions]);
 
   // Clear floating text selection menu if tool switches away from 'select'
   useEffect(() => {
@@ -529,6 +551,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
           pdfCanvasRef.current,
           sourceDoc,
           page,
+          annotations,
           pageNumber,
           pt.x,
           pt.y
@@ -580,7 +603,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
         height: pinH,
         color: '#f59e0b',
         text: '',
-        noteAuthor: authorName || 'Vous',
+        noteAuthor: authorName || tx`Vous`,
         noteCreatedAt: Date.now(),
         noteResolved: false,
         noteReplies: [],
@@ -677,10 +700,17 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
         cCtx.fillStyle = '#ffffff';
         cCtx.fillRect(0, 0, sw, sh);
         cCtx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+        const redactions = redactionsOf(annotations, page.id);
+        paintRedactions(cropCanvas, redactions, zoom, (a) => ({
+          x: (a.x * srcCanvas.width - sx) / sw,
+          y: (a.y * srcCanvas.height - sy) / sh,
+          width: (a.width * srcCanvas.width) / sw,
+          height: (a.height * srcCanvas.height) / sh,
+        }));
         const dataUrl = cropCanvas.toDataURL('image/png');
         const extracted = extractRegionParagraphAndPaperColor(
           srcCanvas,
-          pageTextSpans,
+          pageTextSpans.filter((span) => !redactions.some((a) => textItemCoveredByPatch(span, a))),
           minX,
           minY,
           rawW,
@@ -777,7 +807,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
             width: 0.24,
             height: 0.1,
             endPoint: { x: drag.startX, y: drag.startY },
-            text: 'Remarque ici…',
+            text: tx`Remarque ici…`,
             fontSize: 12,
             color: '#78350f',
             backgroundColor: '#fffbeb',
@@ -827,7 +857,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
           y: minY,
           width: Math.max(0.16, Math.min(1 - minX, rawW)),
           height: Math.max(0.08, Math.min(1 - minY, rawH)),
-          text: 'Annotation…',
+          text: tx`Annotation…`,
           fontSize: 12,
           color: '#78350f',
           backgroundColor: '#fffbeb',
@@ -867,7 +897,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
           height: Math.min(1 - minY, rawH),
           formFieldType: isTall ? 'multiline' : 'text',
           formFieldName: `champ_${Math.floor(100 + Math.random() * 900)}`,
-          formFieldPlaceholder: isTall ? 'Saisir votre commentaire…' : 'Saisir ici…',
+          formFieldPlaceholder: isTall ? tx`Saisir votre commentaire…` : tx`Saisir ici…`,
           formFieldRequired: false,
           signerColor: '#2563eb',
           fontSize: 11.5,
@@ -923,8 +953,8 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
       onAddAnnotation(newAnn);
       onTranslateStatus?.(
         magicEraserMode === 'remove-colored-ink'
-          ? `Encre colorée / Tampon effacé (texte noir conservé • fond ${patch.sampledPaperHex})`
-          : `Zone effacée avec texture caméléon (teinte papier ${patch.sampledPaperHex})`
+          ? tx`Encre colorée / Tampon effacé (texte noir conservé • fond ${patch.sampledPaperHex})`
+          : tx`Zone effacée avec texture caméléon (teinte papier ${patch.sampledPaperHex})`
       );
       return;
     }
@@ -967,7 +997,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
         targetLang: translateTargetLang,
         translationDisplayMode: translateDisplayMode,
         isTemporary: translateIsTemporary,
-        text: 'Traduction en cours…',
+        text: tx`Traduction en cours…`,
       };
 
       onAddAnnotation(newAnn);
@@ -983,7 +1013,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
         });
         onTranslateStatus?.(
           `Paragraphe traduit vers ${translateTargetLang.toUpperCase()} (${
-            res.engine === 'neural' ? 'IA Neuronale' : 'Dictionnaire local'
+            res.engine === 'neural' ? tx`Modèle de traduction` : tx`Dictionnaire local`
           })`
         );
       });
@@ -1357,15 +1387,15 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                   type="button"
                   onClick={() => {
                     navigator.clipboard.writeText(textSelectionMenu.text).catch(() => {});
-                    onTranslateStatus?.('Texte copié dans le presse-papiers (Ctrl+C)');
+                    onTranslateStatus?.(tx`Texte copié dans le presse-papiers (Ctrl+C)`);
                     window.getSelection()?.removeAllRanges();
                     setTextSelectionMenu(null);
                   }}
                   className="flex items-center gap-1 rounded-lg px-2 py-1 font-medium text-white hover:bg-white/12 transition"
-                  title="Copier le texte sélectionné (Ctrl+C)"
+                  title={tx`Copier le texte sélectionné (Ctrl+C)`}
                 >
                   <Copy className="h-3 w-3 text-[var(--k-accent)]" />
-                  <span>Copier</span>
+                  <span>{tx`Copier`}</span>
                 </button>
 
                 <div className="h-3.5 w-px bg-white/12" />
@@ -1391,10 +1421,10 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     setTextSelectionMenu(null);
                   }}
                   className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-amber-300 hover:bg-amber-500/20 transition"
-                  title="Surligner la sélection"
+                  title={tx`Surligner la sélection`}
                 >
                   <Highlighter className="h-3 w-3" />
-                  <span>Surligner</span>
+                  <span>{tx`Surligner`}</span>
                 </button>
 
                 <button
@@ -1417,7 +1447,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     setTextSelectionMenu(null);
                   }}
                   className="rounded-lg p-1 text-sky-300 hover:bg-sky-500/20 transition"
-                  title="Souligner la sélection"
+                  title={tx`Souligner la sélection`}
                 >
                   <Underline className="h-3.5 w-3.5" />
                 </button>
@@ -1442,7 +1472,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     setTextSelectionMenu(null);
                   }}
                   className="rounded-lg p-1 text-rose-300 hover:bg-rose-500/20 transition"
-                  title="Barrer la sélection"
+                  title={tx`Barrer la sélection`}
                 >
                   <StrikethroughIcon className="h-3.5 w-3.5" />
                 </button>
@@ -1464,7 +1494,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                       height: pinH,
                       color: '#f59e0b',
                       text: `« ${m.text.slice(0, 140)} » — `,
-                      noteAuthor: authorName || 'Vous',
+                      noteAuthor: authorName || tx`Vous`,
                       noteCreatedAt: Date.now(),
                       noteResolved: false,
                       noteReplies: [],
@@ -1473,7 +1503,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     setTextSelectionMenu(null);
                   }}
                   className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-amber-200 hover:bg-amber-500/20 transition"
-                  title="Ajouter une note de relecture sur ce passage"
+                  title={tx`Ajouter une note de relecture sur ce passage`}
                 >
                   <MessageSquare className="h-3 w-3" />
                   <span>Note</span>
@@ -1500,7 +1530,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     setTextSelectionMenu(null);
                   }}
                   className="rounded-lg p-1 text-zinc-300 hover:bg-white/15 transition"
-                  title="Caviarder ce passage"
+                  title={tx`Caviarder ce passage`}
                 >
                   <EyeOff className="h-3.5 w-3.5" />
                 </button>
@@ -1528,7 +1558,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                       sourceLang: translateSourceLang,
                       targetLang: translateTargetLang,
                       translationDisplayMode: 'bilingual-card',
-                      text: 'Traduction en cours…',
+                      text: tx`Traduction en cours…`,
                     });
                     translateTextHybrid(m.text, translateSourceLang, translateTargetLang).then((res) => {
                       onUpdateAnnotation(annId, {
@@ -1538,7 +1568,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     });
                   }}
                   className="rounded-lg p-1 text-sky-300 hover:bg-sky-500/20 transition"
-                  title="Traduire ce passage"
+                  title={tx`Traduire ce passage`}
                 >
                   <Globe className="h-3.5 w-3.5" />
                 </button>
@@ -1555,7 +1585,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                   rel="noreferrer"
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => e.stopPropagation()}
-                  title={`Ouvrir le lien : ${lnk.externalUrl}`}
+                  title={tx`Ouvrir le lien : ${lnk.externalUrl}`}
                   style={{
                     left: `${lnk.x * 100}%`,
                     top: `${lnk.y * 100}%`,
@@ -1573,7 +1603,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     e.stopPropagation();
                     onJumpToSourcePage?.(page.sourceDocId, lnk.targetSourcePageIndex!);
                   }}
-                  title={`Aller à la page ${lnk.targetSourcePageIndex + 1} du document`}
+                  title={tx`Aller à la page ${lnk.targetSourcePageIndex + 1} du document`}
                   style={{
                     left: `${lnk.x * 100}%`,
                     top: `${lnk.y * 100}%`,
@@ -1609,7 +1639,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                       <button
                         type="button"
                         disabled={w.readOnly}
-                        onClick={() => onChangeInlineFormField(w.fieldName, !Boolean(val))}
+                        onClick={() => onChangeInlineFormField(page.sourceDocId, w.fieldName, !Boolean(val))}
                         title={w.tooltip}
                         className={`flex h-full w-full items-center justify-center rounded-[2px] border transition ${
                           val
@@ -1624,7 +1654,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                       <select
                         disabled={w.readOnly}
                         value={String(val ?? '')}
-                        onChange={(e) => onChangeInlineFormField(w.fieldName, e.target.value)}
+                        onChange={(e) => onChangeInlineFormField(page.sourceDocId, w.fieldName, e.target.value)}
                         title={w.tooltip}
                         style={{
                           fontSize: `${Math.max(9, Math.min(14, w.height * canvasCssSize.height * 0.62))}px`,
@@ -1642,7 +1672,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                       <textarea
                         disabled={w.readOnly}
                         value={String(val ?? '')}
-                        onChange={(e) => onChangeInlineFormField(w.fieldName, e.target.value)}
+                        onChange={(e) => onChangeInlineFormField(page.sourceDocId, w.fieldName, e.target.value)}
                         placeholder={w.tooltip}
                         style={{
                           fontSize: `${Math.max(9.5, 11 * zoom)}px`,
@@ -1654,7 +1684,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                         type="text"
                         disabled={w.readOnly}
                         value={String(val ?? '')}
-                        onChange={(e) => onChangeInlineFormField(w.fieldName, e.target.value)}
+                        onChange={(e) => onChangeInlineFormField(page.sourceDocId, w.fieldName, e.target.value)}
                         title={w.tooltip}
                         style={{
                           fontSize: `${Math.max(9, Math.min(16 * zoom, w.height * canvasCssSize.height * 0.66))}px`,
@@ -1701,7 +1731,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     >
                       <div className="flex items-center justify-between border-b border-white/10 pb-1.5 mb-1.5">
                         <span className="font-semibold text-amber-300 truncate">{nc.author}</span>
-                        <span className="text-[10px] text-white/50">Commentaire PDF</span>
+                        <span className="text-[10px] text-white/50">{tx`Commentaire PDF`}</span>
                       </div>
                       <p className="text-[11.5px] leading-relaxed text-white/90 whitespace-pre-wrap">
                         {nc.contents}
@@ -1722,7 +1752,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             height: pinH,
                             color: '#f59e0b',
                             text: nc.contents,
-                            noteAuthor: nc.author || 'Auteur PDF',
+                            noteAuthor: nc.author || tx`Auteur PDF`,
                             noteCreatedAt: Date.now(),
                             noteResolved: false,
                             noteReplies: [],
@@ -1731,7 +1761,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                         }}
                         className="mt-2.5 w-full rounded-lg bg-white/10 py-1 text-[10.5px] font-medium text-[var(--k-accent)] hover:bg-white/15 transition"
                       >
-                        Convertir en fil de note Kaona
+                        {tx`Convertir en fil de note {brandName}`}
                       </button>
                     </div>
                   )}
@@ -1757,7 +1787,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
             return (
               <div
                 key={line.id}
-                title={`Cliquer pour éditer : « ${line.text} » (${line.fontSizePt} pt)`}
+                title={tx`Cliquer pour éditer : « ${line.text} » (${line.fontSizePt} pt)`}
                 onPointerDown={(e) => {
                   if (e.button !== 0) return;
                   e.stopPropagation();
@@ -1995,7 +2025,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                   <div className="flex items-center gap-1">
                     <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--k-accent)] px-1">
                       <Move className="h-3 w-3" />
-                      {ann.isNativeTextEdit ? 'ÉDITION PDF' : ann.type}
+                      {ann.isNativeTextEdit ? tx`ÉDITION PDF` : layerName(language, t, ann.type)}
                     </span>
 
                     {ann.isNativeTextEdit && (
@@ -2003,19 +2033,19 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                         <button
                           type="button"
                           onClick={() => onDeleteAnnotation(ann.id)}
-                          title={`Restaurer le texte natif d’origine : « ${ann.originalText || ''} »`}
+                          title={tx`Restaurer le texte natif d’origine : « ${ann.originalText || ''} »`}
                           className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] bg-white/10 text-white hover:bg-white/20 transition"
                         >
                           <RotateCcw className="h-3 w-3 text-[var(--k-accent)]" />
-                          Original
+                          {tx`Original`}
                         </button>
                         <button
                           type="button"
                           onClick={() => onUpdateAnnotation(ann.id, { text: '' })}
-                          title="Effacer complètement cette ligne du PDF (conserve le fond papier propre)"
+                          title={tx`Effacer complètement cette ligne du PDF (conserve le fond papier propre)`}
                           className="rounded px-1.5 py-0.5 text-[10.5px] bg-white/5 text-white/80 hover:bg-white/15 border border-white/10 transition"
                         >
-                          Vider
+                          {tx`Vider`}
                         </button>
                       </div>
                     )}
@@ -2034,17 +2064,17 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                 fontFamily: e.target.value as PageAnnotation['fontFamily'],
                               })
                             }
-                            title="Police d'écriture"
+                            title={tx`Police d'écriture`}
                             className="rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white border border-white/15 focus:outline-none"
                           >
                             <option value="Inter" className="bg-zinc-900 text-white">
-                              Inter (Sans)
+                              {tx`Inter (Sans)`}
                             </option>
                             <option value="Times" className="bg-zinc-900 text-white">
                               Times (Serif)
                             </option>
                             <option value="Playfair" className="bg-zinc-900 text-white">
-                              Playfair (Titre)
+                              {tx`Playfair (Titre)`}
                             </option>
                             <option value="Courier" className="bg-zinc-900 text-white">
                               Courier (Code)
@@ -2066,7 +2096,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               fontSize: Number(e.target.value) || 14,
                             })
                           }
-                          title="Taille de police (pt)"
+                          title={tx`Taille de police (pt)`}
                           className="w-11 rounded bg-white/10 px-1 py-0.5 text-[11px] text-white border border-white/15"
                         />
 
@@ -2079,7 +2109,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                   fontWeight: ann.fontWeight === 'bold' ? 'normal' : 'bold',
                                 })
                               }
-                              title="Gras (Bold)"
+                              title={tx`Gras (Bold)`}
                               className={`rounded p-1 transition ${
                                 ann.fontWeight === 'bold'
                                   ? 'bg-[var(--k-accent)] text-black'
@@ -2095,7 +2125,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                   fontStyle: ann.fontStyle === 'italic' ? 'normal' : 'italic',
                                 })
                               }
-                              title="Italique"
+                              title={tx`Italique`}
                               className={`rounded p-1 transition ${
                                 ann.fontStyle === 'italic'
                                   ? 'bg-[var(--k-accent)] text-black'
@@ -2111,7 +2141,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                   textUnderline: !ann.textUnderline,
                                 })
                               }
-                              title="Souligné"
+                              title={tx`Souligné`}
                               className={`rounded p-1 transition ${
                                 ann.textUnderline
                                   ? 'bg-[var(--k-accent)] text-black'
@@ -2133,7 +2163,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                       : 'center',
                                 })
                               }
-                              title="Alignement (Gauche / Centré / Droite)"
+                              title={tx`Alignement (Gauche / Centré / Droite)`}
                               className="rounded p-1 text-white/80 hover:bg-white/10 transition"
                             >
                               {ann.textAlign === 'center' ? (
@@ -2153,7 +2183,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                           onChange={(e) =>
                             onUpdateAnnotation(ann.id, { color: e.target.value })
                           }
-                          title="Couleur du texte"
+                          title={tx`Couleur du texte`}
                           className="h-5 w-5 cursor-pointer bg-transparent border-0"
                         />
 
@@ -2168,14 +2198,14 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                     : '#ffffff',
                               })
                             }
-                            title="Fond blanc opaque / Transparent"
+                            title={tx`Fond blanc opaque / Transparent`}
                             className={`rounded px-1.5 py-0.5 text-[10px] border transition ${
                               ann.backgroundColor && ann.backgroundColor !== 'transparent'
                                 ? 'bg-white text-black border-white font-semibold'
                                 : 'bg-white/5 text-white/70 border-white/15'
                             }`}
                           >
-                            Fond
+                            {tx`Fond`}
                           </button>
                         )}
                       </div>
@@ -2190,7 +2220,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                           onChange={(e) =>
                             onUpdateAnnotation(ann.id, { color: e.target.value })
                           }
-                          title="Couleur du surlignage"
+                          title={tx`Couleur du surlignage`}
                           className="h-5 w-5 cursor-pointer bg-transparent border-0"
                         />
 
@@ -2201,7 +2231,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               isTemporary: !ann.isTemporary,
                             })
                           }
-                          title="Basculer entre Surlignage Permanent (gravé dans le PDF) et Surlignage Temporaire (de travail)"
+                          title={tx`Basculer entre Surlignage Permanent (gravé dans le PDF) et Surlignage Temporaire (de travail)`}
                           className={`flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold border transition ${
                             ann.isTemporary
                               ? 'bg-sky-500/20 text-sky-200 border-sky-400/50'
@@ -2211,7 +2241,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                           {ann.isTemporary ? (
                             <>
                               <Clock className="h-3 w-3 text-sky-300" />
-                              Temporaire
+                              {tx`Temporaire`}
                             </>
                           ) : (
                             <>
@@ -2221,7 +2251,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                           )}
                         </button>
 
-                        {ann.snappedText && (
+                        {ann.snappedText && !touchedByRedaction(ann, annotations) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -2229,11 +2259,11 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                 .writeText(ann.snappedText || '')
                                 .catch(() => {});
                             }}
-                            title={`Copier le texte surligné : « ${ann.snappedText} »`}
+                            title={tx`Copier le texte surligné : « ${ann.snappedText} »`}
                             className="flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] bg-white/10 text-white hover:bg-white/20 transition"
                           >
                             <Copy className="h-3 w-3 text-[var(--k-accent)]" />
-                            Copier texte
+                            {tx`Copier texte`}
                           </button>
                         )}
                       </div>
@@ -2259,10 +2289,10 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                   : ann.borderColor,
                             })
                           }
-                          title="Couleur de l’annotation"
+                          title={tx`Couleur de l’annotation`}
                           className="h-5 w-5 cursor-pointer bg-transparent border-0"
                         />
-                        {ann.snappedText && (
+                        {ann.snappedText && !touchedByRedaction(ann, annotations) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -2271,7 +2301,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] bg-white/10 text-white hover:bg-white/20"
                           >
                             <Copy className="h-3 w-3 text-[var(--k-accent)]" />
-                            Copier texte
+                            {tx`Copier texte`}
                           </button>
                         )}
                       </div>
@@ -2288,13 +2318,13 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               measureUnit: e.target.value as NonNullable<PageAnnotation['measureUnit']>,
                             })
                           }
-                          title="Unité de mesure physique"
+                          title={tx`Unité de mesure physique`}
                           className="rounded bg-white/10 px-1.5 py-0.5 text-[10.5px] text-white border border-white/15"
                         >
                           <option value="mm" className="bg-zinc-900 text-white">mm</option>
                           <option value="cm" className="bg-zinc-900 text-white">cm</option>
                           <option value="m" className="bg-zinc-900 text-white">m</option>
-                          <option value="in" className="bg-zinc-900 text-white">pouces (in)</option>
+                          <option value="in" className="bg-zinc-900 text-white">{tx`pouces (in)`}</option>
                         </KaonaSelect>
 
                         <KaonaSelect
@@ -2304,10 +2334,10 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               measureScaleRatio: Number(e.target.value) || 1,
                             })
                           }
-                          title="Échelle du plan (ex: 1:50, 1:100)"
+                          title={tx`Échelle du plan (ex: 1:50, 1:100)`}
                           className="rounded bg-white/10 px-1.5 py-0.5 text-[10.5px] text-white border border-white/15"
                         >
-                          <option value="1" className="bg-zinc-900 text-white">Échelle 1:1</option>
+                          <option value="1" className="bg-zinc-900 text-white">{tx`Échelle 1:1`}</option>
                           <option value="10" className="bg-zinc-900 text-white">1:10</option>
                           <option value="20" className="bg-zinc-900 text-white">1:20</option>
                           <option value="50" className="bg-zinc-900 text-white">1:50</option>
@@ -2322,8 +2352,8 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                           step="any"
                           value={measureCalibrateDraft}
                           onChange={(e) => setMeasureCalibrateDraft(e.target.value)}
-                          placeholder={`Réel (${ann.measureUnit || 'cm'})`}
-                          title="Entrer la longueur réelle connue de ce segment pour calibrer l’échelle automatiquement"
+                          placeholder={tx`Réel (${ann.measureUnit || 'cm'})`}
+                          title={tx`Entrer la longueur réelle connue de ce segment pour calibrer l’échelle automatiquement`}
                           className="w-20 rounded bg-black/40 px-1.5 py-0.5 text-[10.5px] text-sky-200 border border-sky-400/35 focus:outline-none"
                         />
                         {measureCalibrateDraft && Number(measureCalibrateDraft) > 0 && (
@@ -2348,7 +2378,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             }}
                             className="rounded bg-sky-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200 hover:bg-sky-500/35"
                           >
-                            Calibrer
+                            {tx`Calibrer`}
                           </button>
                         )}
                       </div>
@@ -2379,24 +2409,24 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               onUpdateAnnotation(ann.id, { eraserMode: nextMode });
                             }
                           }}
-                          title="Mode de la Gomme Caméléon"
+                          title={tx`Mode de la Gomme Caméléon`}
                           className="rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-emerald-200 border border-emerald-400/35 focus:outline-none"
                         >
                           <option value="chameleon-grain" className="bg-zinc-900 text-white">
-                            Fond & Grain Papier Auto
+                            {tx`Fond & Grain Papier Auto`}
                           </option>
                           <option value="remove-colored-ink" className="bg-zinc-900 text-white">
-                            Retirer Tampon/Stylo (Garder Texte Noir)
+                            {tx`Retirer Tampon/Stylo (Garder Texte Noir)`}
                           </option>
                           <option value="feather-inpaint" className="bg-zinc-900 text-white">
-                            Lissage Doux Sans Couture
+                            {tx`Lissage Doux Sans Couture`}
                           </option>
                         </KaonaSelect>
 
                         <span
                           className="h-4 w-4 rounded border border-white/30 shrink-0"
                           style={{ backgroundColor: ann.backgroundColor || '#ffffff' }}
-                          title={`Teinte papier détectée : ${ann.backgroundColor}`}
+                          title={tx`Teinte papier détectée : ${ann.backgroundColor}`}
                         />
                       </div>
                     )}
@@ -2410,7 +2440,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             const nextLang = e.target.value as TranslationLanguageCode;
                             onUpdateAnnotation(ann.id, {
                               targetLang: nextLang,
-                              text: 'Traduction en cours…',
+                              text: tx`Traduction en cours…`,
                             });
                             translateTextHybrid(
                               ann.sourceText || ann.text || '',
@@ -2423,7 +2453,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               });
                             });
                           }}
-                          title="Langue cible de la traduction"
+                          title={tx`Langue cible de la traduction`}
                           className="rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-sky-200 border border-sky-400/35 focus:outline-none"
                         >
                           {TRANSLATION_LANGUAGES.map((l) => (
@@ -2447,12 +2477,12 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                   : 'bilingual-card',
                             })
                           }
-                          title="Basculer entre le remplacement Sur Place du paragraphe et la Bulle Bilingue (Original + Traduction)"
+                          title={tx`Basculer entre le remplacement Sur Place du paragraphe et la Bulle Bilingue (Original + Traduction)`}
                           className="rounded-lg px-2 py-0.5 text-[11px] font-semibold bg-sky-500/20 text-sky-200 border border-sky-400/40"
                         >
                           {ann.translationDisplayMode === 'bilingual-card'
-                            ? 'Bilingue'
-                            : 'Sur Place'}
+                            ? tx`Bilingue`
+                            : tx`Sur Place`}
                         </button>
 
                         <TypeIcon className="h-3 w-3 text-white/60 ml-0.5" />
@@ -2467,7 +2497,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               fontSize: Number(e.target.value) || 10.5,
                             })
                           }
-                          title="Taille du texte traduit (pt)"
+                          title={tx`Taille du texte traduit (pt)`}
                           className="w-11 rounded bg-white/10 px-1 py-0.5 text-[11px] text-white border border-white/15"
                         />
 
@@ -2478,14 +2508,14 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               isTemporary: !ann.isTemporary,
                             })
                           }
-                          title="Choisir si la traduction est gravée de façon permanente dans le PDF exporté ou temporaire (lecture seule)"
+                          title={tx`Choisir si la traduction est gravée de façon permanente dans le PDF exporté ou temporaire (lecture seule)`}
                           className={`flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold border transition ${
                             ann.isTemporary
                               ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
                               : 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50'
                           }`}
                         >
-                          {ann.isTemporary ? '⏱️ Lecture seule' : 'Gravé PDF'}
+                          {ann.isTemporary ? tx`Lecture seule` : tx`Gravé PDF`}
                         </button>
 
                         <button
@@ -2494,7 +2524,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             navigator.clipboard.writeText(ann.text || '').catch(() => {});
                             onTranslateStatus?.('Traduction copiée dans le presse-papiers !');
                           }}
-                          title="Copier la traduction"
+                          title={tx`Copier la traduction`}
                           className="rounded-lg px-1.5 py-0.5 text-[11px] bg-white/10 text-white hover:bg-white/20"
                         >
                           <Copy className="h-3 w-3 text-sky-300" />
@@ -2526,26 +2556,26 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                   : ann.formFieldOptions,
                             });
                           }}
-                          title="Type de champ PDF interactif (AcroForm)"
+                          title={tx`Type de champ PDF interactif (AcroForm)`}
                           className="rounded bg-blue-500/20 px-1.5 py-0.5 text-[11px] text-blue-200 border border-blue-400/40 focus:outline-none"
                         >
                           <option value="text" className="bg-zinc-900 text-white">
-                            ⌨️ Zone Texte
+                            {tx`Zone Texte`}
                           </option>
                           <option value="multiline" className="bg-zinc-900 text-white">
-                            Paragraphe
+                            {tx`Paragraphe`}
                           </option>
                           <option value="checkbox" className="bg-zinc-900 text-white">
-                            Case à cocher
+                            {tx`Case à cocher`}
                           </option>
                           <option value="dropdown" className="bg-zinc-900 text-white">
-                            ▾ Liste déroulante
+                            {tx`Liste déroulante`}
                           </option>
                           <option value="date" className="bg-zinc-900 text-white">
-                            Champ Date
+                            {tx`Champ Date`}
                           </option>
                           <option value="signature" className="bg-zinc-900 text-white">
-                            Zone Signature
+                            {tx`Zone Signature`}
                           </option>
                         </KaonaSelect>
 
@@ -2556,7 +2586,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             onUpdateAnnotation(ann.id, { formFieldName: e.target.value })
                           }
                           placeholder="nom_champ"
-                          title="Identifiant technique du champ PDF AcroForm"
+                          title={tx`Identifiant technique du champ PDF AcroForm`}
                           className="w-24 rounded bg-white/10 px-1.5 py-0.5 text-[10.5px] font-mono text-white border border-white/15 focus:outline-none"
                         />
 
@@ -2573,7 +2603,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               })
                             }
                             placeholder="Choix 1, Choix 2…"
-                            title="Options de la liste déroulante séparées par une virgule"
+                            title={tx`Options de la liste déroulante séparées par une virgule`}
                             className="w-36 rounded bg-white/10 px-1.5 py-0.5 text-[10.5px] text-white border border-white/15 focus:outline-none"
                           />
                         ) : (
@@ -2586,8 +2616,8 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                   formFieldPlaceholder: e.target.value,
                                 })
                               }
-                              placeholder="Indication…"
-                              title="Texte d’indication ou valeur suggérée"
+                              placeholder={tx`Indication…`}
+                              title={tx`Texte d’indication ou valeur suggérée`}
                               className="w-28 rounded bg-white/10 px-1.5 py-0.5 text-[10.5px] text-white border border-white/15 focus:outline-none"
                             />
                           )
@@ -2600,14 +2630,14 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               formFieldRequired: !ann.formFieldRequired,
                             })
                           }
-                          title="Champ obligatoire (*)"
+                          title={tx`Champ obligatoire (*)`}
                           className={`rounded px-1.5 py-0.5 text-[10px] font-bold border transition ${
                             ann.formFieldRequired
                               ? 'bg-rose-500/25 text-rose-200 border-rose-400/50'
                               : 'bg-white/5 text-white/60 border-white/15'
                           }`}
                         >
-                          * Requis
+                          {tx`* Requis`}
                         </button>
                       </div>
                     )}
@@ -2622,14 +2652,14 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                         onClick={() =>
                           setDecorEditAnnId((prev) => (prev === ann.id ? null : ann.id))
                         }
-                        title="Styles visuels : Arrondi, Flou (Verre dépoli), Marges, Espacement, Ombre & Texture"
+                        title={tx`Styles visuels : Arrondi, Flou (Verre dépoli), Marges, Espacement, Ombre & Texture`}
                         className={`flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] border transition ${
                           decorEditAnnId === ann.id || ann.type === 'blur-card'
-                            ? 'bg-violet-500/25 text-violet-200 border-violet-400/50'
+                            ? 'bg-[rgba(var(--k-accent-rgb),0.18)] text-[var(--k-accent)] border-[rgba(var(--k-accent-rgb),0.5)]'
                             : 'border-transparent text-white/90 hover:bg-white/10'
                         }`}
                       >
-                        <Sparkles className="h-3 w-3 text-violet-300" />
+                        <Sparkles className="h-3 w-3 text-[var(--k-accent)]" />
                         Style
                       </button>
                     )}
@@ -2640,7 +2670,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                       onClick={() =>
                         setLinkEditAnnId((prev) => (prev === ann.id ? null : ann.id))
                       }
-                      title="Ajouter ou modifier un hyperlien cliquable (URL / Email) sur cet élément"
+                      title={tx`Ajouter ou modifier un hyperlien cliquable (URL / Email) sur cet élément`}
                       className={`flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] border transition ${
                         ann.linkUrl || linkEditAnnId === ann.id
                           ? 'bg-sky-500/25 text-sky-200 border-sky-400/50'
@@ -2648,33 +2678,33 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                       }`}
                     >
                       <Link2 className="h-3 w-3 text-sky-400" />
-                      Lien
+                      {tx`Lien`}
                     </button>
 
                     <button
                       type="button"
                       onClick={() => onDuplicateAnnotation(ann.id)}
-                      title="Dupliquer sur cette page (Ctrl+D)"
+                      title={tx`Dupliquer sur cette page (Ctrl+D)`}
                       className="flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] text-white/90 hover:bg-white/10 transition"
                     >
                       <Copy className="h-3 w-3 text-[var(--k-accent)]" />
-                      Cloner
+                      {tx`Cloner`}
                     </button>
 
                     <button
                       type="button"
                       onClick={() => onApplyAnnotationToAllPages(ann.id)}
-                      title="Copier cette signature ou cet élément au même endroit sur TOUTES les pages"
+                      title={tx`Copier cette signature ou cet élément au même endroit sur TOUTES les pages`}
                       className="flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] text-emerald-300 hover:bg-emerald-500/20 transition"
                     >
                       <Layers className="h-3 w-3 text-emerald-400" />
-                      Toutes les pages
+                      {tx`Toutes les pages`}
                     </button>
 
                     <button
                       type="button"
                       onClick={() => onDeleteAnnotation(ann.id)}
-                      title="Supprimer (Suppr)"
+                      title={tx`Supprimer (Suppr)`}
                       className="rounded-lg p-1 text-rose-400 hover:bg-rose-500/20 transition"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -2685,8 +2715,8 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                   {(decorEditAnnId === ann.id || ann.type === 'blur-card') && (
                     <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/10 text-[10.5px]">
                       {(ann.type === 'blur-card' || ann.type === 'image') && (
-                        <label className="flex items-center gap-1 text-violet-200" title="Intensité du flou (px)">
-                          <span>Flou</span>
+                        <label className="flex items-center gap-1 text-[var(--k-accent)]" title={tx`Intensité du flou (px)`}>
+                          <span>{tx`Flou`}</span>
                           <input
                             type="range"
                             min={0}
@@ -2696,7 +2726,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             onChange={(e) =>
                               onUpdateAnnotation(ann.id, { blurRadius: Number(e.target.value) })
                             }
-                            className="w-16 accent-violet-400"
+                            className="w-16 accent-[var(--k-accent)]"
                           />
                           <span className="font-mono text-[10px] w-6">
                             {ann.blurRadius ?? (ann.type === 'blur-card' ? 14 : 0)}
@@ -2704,8 +2734,8 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                         </label>
                       )}
 
-                      <label className="flex items-center gap-1 text-white/80" title="Rayon d’arrondi des angles (pt)">
-                        <span>Arrondi</span>
+                      <label className="flex items-center gap-1 text-white/80" title={tx`Rayon d’arrondi des angles (pt)`}>
+                        <span>{tx`Arrondi`}</span>
                         <input
                           type="number"
                           min={0}
@@ -2722,8 +2752,8 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
 
                       {(ann.type === 'text' || ann.type === 'blur-card') && (
                         <>
-                          <label className="flex items-center gap-1 text-white/80" title="Marge intérieure / Padding (pt)">
-                            <span>Marge</span>
+                          <label className="flex items-center gap-1 text-white/80" title={tx`Marge intérieure / Padding (pt)`}>
+                            <span>{tx`Marge`}</span>
                             <input
                               type="number"
                               min={0}
@@ -2738,8 +2768,8 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             />
                           </label>
 
-                          <label className="flex items-center gap-1 text-white/80" title="Espacement des lettres (px)">
-                            <span>Lettres</span>
+                          <label className="flex items-center gap-1 text-white/80" title={tx`Espacement des lettres (px)`}>
+                            <span>{tx`Lettres`}</span>
                             <input
                               type="number"
                               min={-1}
@@ -2755,8 +2785,8 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             />
                           </label>
 
-                          <label className="flex items-center gap-1 text-white/80" title="Hauteur d’interligne">
-                            <span>Interligne</span>
+                          <label className="flex items-center gap-1 text-white/80" title={tx`Hauteur d’interligne`}>
+                            <span>{tx`Interligne`}</span>
                             <input
                               type="number"
                               min={0.9}
@@ -2788,20 +2818,20 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                 : 'rgba(255, 255, 255, 0.65)',
                             });
                           }}
-                          title="Teinte du verre dépoli"
+                          title={tx`Teinte du verre dépoli`}
                           className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white border border-white/15"
                         >
                           <option value="rgba(255, 255, 255, 0.36)" className="bg-zinc-900 text-white">
-                            Verre Clair
+                            {tx`Verre Clair`}
                           </option>
                           <option value="rgba(15, 23, 42, 0.56)" className="bg-zinc-900 text-white">
-                            Verre Fumé
+                            {tx`Verre Fumé`}
                           </option>
                           <option value="rgba(30, 18, 60, 0.52)" className="bg-zinc-900 text-white">
-                            Verre Violet
+                            {tx`Verre Violet`}
                           </option>
                           <option value="rgba(254, 243, 199, 0.42)" className="bg-zinc-900 text-white">
-                            Verre Ambré
+                            {tx`Verre Ambré`}
                           </option>
                         </KaonaSelect>
                       )}
@@ -2815,11 +2845,11 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                         }
                         className={`rounded px-1.5 py-0.5 text-[10px] border transition ${
                           (ann.shadowIntensity ?? 0) > 0.1
-                            ? 'bg-violet-500/25 text-violet-200 border-violet-400/40'
+                            ? 'bg-[rgba(var(--k-accent-rgb),0.18)] text-[var(--k-accent)] border-[rgba(var(--k-accent-rgb),0.4)]'
                             : 'bg-white/5 text-white/70 border-white/15'
                         }`}
                       >
-                        Ombre
+                        {tx`Ombre`}
                       </button>
 
                       <KaonaSelect
@@ -2829,20 +2859,20 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             textureType: e.target.value as NonNullable<PageAnnotation['textureType']>,
                           })
                         }
-                        title="Texture décorative superposée"
+                        title={tx`Texture décorative superposée`}
                         className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white border border-white/15"
                       >
                         <option value="none" className="bg-zinc-900 text-white">
-                          Sans texture
+                          {tx`Sans texture`}
                         </option>
                         <option value="grain" className="bg-zinc-900 text-white">
-                          Grain fin
+                          {tx`Grain fin`}
                         </option>
                         <option value="linen" className="bg-zinc-900 text-white">
-                          Papier lin
+                          {tx`Papier lin`}
                         </option>
                         <option value="dots" className="bg-zinc-900 text-white">
-                          ⠿ Pointillés
+                          {tx`Pointillés`}
                         </option>
                       </KaonaSelect>
                     </div>
@@ -2858,7 +2888,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                         onChange={(e) =>
                           onUpdateAnnotation(ann.id, { linkUrl: e.target.value })
                         }
-                        placeholder="https://exemple.fr ou mailto:contact@..."
+                        placeholder={tx`https://exemple.fr ou mailto:contact@...`}
                         className="w-56 rounded bg-black/50 px-2 py-0.5 text-[11px] text-sky-200 border border-sky-400/35 focus:outline-none"
                       />
                       {ann.linkUrl && (
@@ -2871,11 +2901,11 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             }
                             target="_blank"
                             rel="noreferrer"
-                            title="Tester le lien"
+                            title={tx`Tester le lien`}
                             className="rounded px-1.5 py-0.5 text-[10px] bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 flex items-center gap-1"
                           >
                             <ExternalLink className="h-2.5 w-2.5" />
-                            Tester
+                            {tx`Tester`}
                           </a>
                           <button
                             type="button"
@@ -2885,7 +2915,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             }}
                             className="rounded px-1.5 py-0.5 text-[10px] text-rose-300 hover:bg-rose-500/20"
                           >
-                            Retirer
+                            {tx`Retirer`}
                           </button>
                         </>
                       )}
@@ -2897,7 +2927,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
               {/* Visual Hyperlink Badge if element has a linkUrl */}
               {ann.linkUrl && ann.linkUrl.trim() && (
                 <div
-                  title={`Lien cliquable dans le PDF : ${ann.linkUrl}`}
+                  title={tx`Lien cliquable dans le PDF : ${ann.linkUrl}`}
                   className="pointer-events-none absolute -bottom-5 right-0 flex items-center gap-1 rounded-full bg-sky-950/90 border border-sky-400/50 px-2 py-0.5 text-[9.5px] font-medium text-sky-200 shadow z-30 max-w-[180px] truncate"
                 >
                   <Link2 className="h-2.5 w-2.5 text-sky-400 shrink-0" />
@@ -2913,7 +2943,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                 ann.imageDataUrl && (
                   <img
                     src={ann.imageDataUrl}
-                    alt={ann.type}
+                    alt={layerName(language, t, ann.type)}
                     draggable={false}
                     style={{
                       borderRadius: ann.borderRadius ? `${ann.borderRadius * zoom}px` : undefined,
@@ -2933,7 +2963,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                 )}
 
               {(ann.type === 'text' || ann.type === 'date') && (
-                <textarea
+                <textarea aria-label={tx`Texte sur la page`}
                   ref={(el) => {
                     if (
                       el &&
@@ -3028,8 +3058,8 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     placeholder={
                       isSelected
                         ? ann.type === 'redact'
-                          ? 'Mention optionnelle (ex: CONFIDENTIEL)...'
-                          : 'Texte de remplacement optionnel...'
+                          ? tx`Mention facultative`
+                          : tx`Texte facultatif`
                         : ''
                     }
                     onChange={(e) => onUpdateAnnotation(ann.id, { text: e.target.value })}
@@ -3067,7 +3097,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                       type="text"
                       value={ann.text || ''}
                       placeholder={
-                        isSelected ? 'Écrire par-dessus (optionnel)…' : ''
+                        isSelected ? tx`Écrire par-dessus (optionnel)…` : ''
                       }
                       onChange={(e) =>
                         onUpdateAnnotation(ann.id, { text: e.target.value })
@@ -3136,7 +3166,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     }}
                     title={
                       ann.sourceText
-                        ? `Texte original : « ${ann.sourceText} »`
+                        ? tx`Texte original : « ${ann.sourceText} »`
                         : undefined
                     }
                     style={{
@@ -3278,7 +3308,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     }}
                     className="h-[80%] w-full border-solid p-1.5 shadow-md"
                   >
-                    <textarea
+                    <textarea aria-label={tx`Texte sur la page`}
                       value={ann.text || ''}
                       onFocus={() => onCommitUndoSnapshot?.()}
                       onChange={(e) => onUpdateAnnotation(ann.id, { text: e.target.value })}
@@ -3377,7 +3407,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     style={{
                       backgroundColor: ann.noteResolved ? '#10b981' : ann.color || '#f59e0b',
                     }}
-                    title={ann.text ? `${ann.noteAuthor || 'Note'}: ${ann.text}` : 'Cliquer pour ouvrir la note'}
+                    title={ann.text ? `${ann.noteAuthor || 'Note'}: ${ann.text}` : tx`Cliquer pour ouvrir la note`}
                     className="flex h-full w-full items-center justify-center rounded-xl border-2 border-white text-[#0b0c10] shadow-lg transition-transform group-hover:scale-105"
                   >
                     {ann.noteResolved ? (
@@ -3408,7 +3438,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                           type="text"
                           value={ann.noteAuthor || ''}
                           onChange={(e) => onUpdateAnnotation(ann.id, { noteAuthor: e.target.value })}
-                          placeholder="Auteur"
+                          placeholder={tx`Auteur`}
                           className="w-28 rounded bg-white/8 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300 border border-white/10 focus:outline-none"
                         />
                         <button
@@ -3423,7 +3453,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                           }`}
                         >
                           <Check className="h-3 w-3" />
-                          {ann.noteResolved ? 'Résolu' : 'Marquer résolu'}
+                          {ann.noteResolved ? tx`Résolu` : tx`Marquer résolu`}
                         </button>
                       </div>
 
@@ -3431,7 +3461,8 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                         rows={3}
                         value={ann.text || ''}
                         onChange={(e) => onUpdateAnnotation(ann.id, { text: e.target.value })}
-                        placeholder="Écrire un commentaire de relecture…"
+                        placeholder={tx`Écrire un commentaire de relecture…`}
+                        autoFocus={!ann.text}
                         className="w-full resize-none rounded-lg border border-white/10 bg-black/40 p-2 text-[11.5px] text-white focus:border-[var(--k-accent)] focus:outline-none"
                       />
 
@@ -3469,7 +3500,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                                 ...(ann.noteReplies || []),
                                 {
                                   id: `rep_${Date.now()}`,
-                                  author: authorName || ann.noteAuthor || 'Vous',
+                                  author: authorName || ann.noteAuthor || tx`Vous`,
                                   text: noteReplyDraft.trim(),
                                   createdAt: Date.now(),
                                 },
@@ -3478,7 +3509,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               setNoteReplyDraft('');
                             }
                           }}
-                          placeholder="Répondre au fil…"
+                          placeholder={tx`Répondre au fil…`}
                           className="flex-1 rounded-lg border border-white/10 bg-black/40 px-2 py-1 text-[11px] text-white focus:border-[var(--k-accent)] focus:outline-none"
                         />
                         <button
@@ -3489,7 +3520,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                               ...(ann.noteReplies || []),
                               {
                                 id: `rep_${Date.now()}`,
-                                author: authorName || ann.noteAuthor || 'Vous',
+                                author: authorName || ann.noteAuthor || tx`Vous`,
                                 text: noteReplyDraft.trim(),
                                 createdAt: Date.now(),
                               },
@@ -3498,7 +3529,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                             setNoteReplyDraft('');
                           }}
                           className="rounded-lg bg-[var(--k-accent)] p-1.5 text-[#0b0c10] hover:opacity-90 transition"
-                          title="Envoyer la réponse"
+                          title={tx`Envoyer la réponse`}
                         >
                           <Send className="h-3 w-3" />
                         </button>
@@ -3562,7 +3593,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                 >
                   <textarea
                     value={ann.text || ''}
-                    placeholder={isSelected ? 'Titre ou légende sur verre dépoli (optionnel)…' : ''}
+                    placeholder={isSelected ? tx`Titre ou légende sur verre dépoli (optionnel)…` : ''}
                     onFocus={() => onCommitUndoSnapshot?.()}
                     onChange={(e) => onUpdateAnnotation(ann.id, { text: e.target.value })}
                     onPointerDown={(e) => {
@@ -3627,12 +3658,12 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                         });
                       }}
                       className="w-full h-full flex items-center justify-center text-blue-700 font-bold"
-                      title="Cliquer pour cocher/décocher par défaut"
+                      title={tx`Cliquer pour cocher/décocher par défaut`}
                     >
                       {ann.text === 'checked' ? <KaonaDrawnCheck className="h-[72%] w-[72%]" animate={false} /> : null}
                     </button>
                   ) : ann.formFieldType === 'dropdown' ? (
-                    <select
+                    <select aria-label={tx`Choix du champ`}
                       value={ann.text || (ann.formFieldOptions?.[0] ?? '')}
                       onPointerDown={(e) => e.stopPropagation()}
                       onChange={(e) => onUpdateAnnotation(ann.id, { text: e.target.value })}
@@ -3655,7 +3686,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                           X
                         </span>
                         <span className="text-[9.5px] italic truncate">
-                          {ann.formFieldPlaceholder || 'Signer ici'}
+                          {ann.formFieldPlaceholder || tx`Signer ici`}
                         </span>
                       </div>
                     </div>
@@ -3665,7 +3696,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                       value={ann.text || ''}
                       placeholder={
                         ann.formFieldPlaceholder ||
-                        (ann.formFieldType === 'date' ? 'JJ/MM/AAAA' : 'Champ remplissable…')
+                        (ann.formFieldType === 'date' ? tx`JJ/MM/AAAA` : tx`Champ remplissable…`)
                       }
                       onPointerDown={(e) => {
                         if (isSelected) e.stopPropagation();
@@ -3857,7 +3888,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                   className="k-btn k-btn--primary py-1 px-2.5 text-[11px]"
                 >
                   <Check className="h-3 w-3" />
-                  Recadrer cette page
+                  {tx`Recadrer cette page`}
                 </button>
 
                 <button
@@ -3866,7 +3897,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                   className="k-btn k-btn--soft py-1 px-2.5 text-[11px]"
                 >
                   <Layers className="h-3 w-3" />
-                  Toutes les pages
+                  {tx`Toutes les pages`}
                 </button>
 
                 {onAutoCropPage && (
@@ -3874,10 +3905,10 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     type="button"
                     onClick={onAutoCropPage}
                     className="k-btn py-1 px-2 text-[11px]"
-                    title="Détecter et rogner automatiquement les marges blanches"
+                    title={tx`Détecter et rogner automatiquement les marges blanches`}
                   >
                     <Sparkles className="h-3 w-3 text-[var(--k-accent)]" />
-                    Auto-Marges
+                    {tx`Auto-Marges`}
                   </button>
                 )}
 
@@ -3886,10 +3917,10 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                     type="button"
                     onClick={() => onApplyCropBox?.(undefined, false)}
                     className="k-btn py-1 px-2 text-[11px] text-rose-300"
-                    title="Réinitialiser le recadrage"
+                    title={tx`Réinitialiser le recadrage`}
                   >
                     <RotateCcw className="h-3 w-3" />
-                    Réinitialiser
+                    {tx`Réinitialiser`}
                   </button>
                 )}
               </div>
@@ -3920,7 +3951,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
               <div className="h-2.5 w-2.5 rounded-full border border-[var(--k-accent)]" />
             </div>
             <div className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-black/80 border border-white/15 px-2.5 py-0.5 text-[10px] font-mono font-bold text-[var(--k-accent)]">
-              Loupe {magnifierZoom}× HD
+              {tx`Loupe`}{' '}{magnifierZoom}× HD
             </div>
           </div>
         )}
@@ -3943,7 +3974,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                 <Pipette className="h-3 w-3" />
                 {hoverHex}
               </div>
-              <div className="text-[9.5px] text-white/65">{hoverRgb} • Cliquer pour inspecter police</div>
+              <div className="text-[9.5px] text-white/65">{hoverRgb}{' '}{tx`• Cliquer pour inspecter police`}</div>
             </div>
           </div>
         )}

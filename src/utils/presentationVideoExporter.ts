@@ -1,3 +1,4 @@
+import { APP_NAME, BRAND_NAME, SUITE_NAME } from '../config/brand.ts';
 import JSZip from 'jszip';
 import type {
   DocumentMetadata,
@@ -13,8 +14,10 @@ import {
   clearPdfjsCache,
   exportWorkspaceToPdfBytes,
   inspectPdfBytes,
-  renderPageToCanvas,
 } from './pdfEngine';
+import { renderShownPage } from './shownPages';
+import { redactionsOf } from './redactedPages';
+import { redactionSafeWorkspace } from './redactionSafeWorkspace';
 import {
   extractEditablePdfTextLinesForPage,
   sampleNativeTextColorsFromCanvas,
@@ -290,17 +293,19 @@ export async function renderSlidesToCanvases(params: {
   const hadInteractiveFields = annotations.some(
     (a) => a.type === 'form-field' && !a.isTemporary
   );
+  const isRedacted = (page: PageDescriptor) => redactionsOf(annotations, page.id).length > 0;
 
   const canvases: HTMLCanvasElement[] = [];
   for (let i = 0; i < compiledPages.length; i++) {
     const c = document.createElement('canvas');
     const origPage = pages[i];
-    await renderPageToCanvas(
+    await renderShownPage(
       tempSrc,
       {
         ...compiledPages[i],
-        pageDecor: hadInteractiveFields ? origPage?.pageDecor : undefined,
+        pageDecor: hadInteractiveFields && origPage && !isRedacted(origPage) ? origPage.pageDecor : undefined,
       },
+      [],
       c,
       dpiScale,
       false
@@ -316,7 +321,7 @@ export async function renderSlidesToCanvases(params: {
 /**
  * Exports any PDF or Apple Keynote (.key) workspace to a genuine OpenXML PowerPoint (.pptx) presentation!
  * - `editable-hybrid`: cleans native PDF text from the decorated background image and emits movable, editable `<p:sp>` text boxes + movable image/signature shapes!
- * - `visual-fidelity`: embeds crisp 2K full-slide backgrounds with optional movable Kaona overlays & speaker notes.
+ * - `visual-fidelity`: embeds crisp 2K full-slide backgrounds with optional movable Kaolu overlays & speaker notes.
  */
 export async function exportWorkspaceToPptxBytes(params: {
   sourceDocs: LoadedSourceDoc[];
@@ -328,16 +333,11 @@ export async function exportWorkspaceToPptxBytes(params: {
   deckState?: PresentationDeckState | null;
   options: PptxExportOptions;
 }): Promise<Uint8Array> {
-  const {
-    sourceDocs,
-    pages,
-    annotations,
-    watermark,
-    metadata,
-    magic,
-    deckState,
-    options,
-  } = params;
+  const { watermark, magic, deckState, options } = params;
+  // Avec un caviardage, les pages viennent du PDF compilé : zones comprises, sans texte dessous.
+  const view = await redactionSafeWorkspace(params);
+  const { sourceDocs, pages, annotations } = view;
+  const metadata = view.metadata ?? params.metadata;
 
   const {
     mode,
@@ -372,7 +372,7 @@ export async function exportWorkspaceToPptxBytes(params: {
     slideEmuH = targetPtH * 12700;
   }
 
-  // In visual-fidelity mode, pre-render full slides with non-text annotations baked in, keeping Kaona text annotations editable if desired
+  // In visual-fidelity mode, pre-render full slides with non-text annotations baked in, keeping Kaolu text annotations editable if desired
   let visualSlideCanvases: HTMLCanvasElement[] = [];
   if (mode === 'visual-fidelity') {
     onProgress?.(10, 'Rendu haute définition des slides…');
@@ -438,16 +438,17 @@ export async function exportWorkspaceToPptxBytes(params: {
     if (mode === 'editable-hybrid' && srcDoc) {
       // 1. Render raw page WITHOUT pageDecor first so we can sample ink/paper colors & erase native text cleanly!
       const rawCanvas = document.createElement('canvas');
-      await renderPageToCanvas(
+      await renderShownPage(
         srcDoc,
         { ...pg, pageDecor: undefined },
+        annotations,
         rawCanvas,
         dpiScale,
         false,
         magic
       );
 
-      const nativeLines = await extractEditablePdfTextLinesForPage(srcDoc, pg);
+      const nativeLines = await extractEditablePdfTextLinesForPage(srcDoc, pg, annotations);
       const rawCtx = rawCanvas.getContext('2d');
 
       interface ExtractedEditableBox {
@@ -610,7 +611,7 @@ export async function exportWorkspaceToPptxBytes(params: {
           shapeXmlItems.push(
             buildPptxTextShapeXml({
               shapeId: nextShapeId++,
-              name: `Zone Kaona ${aIdx + 1}`,
+              name: `Zone ${BRAND_NAME} ${aIdx + 1}`,
               xEmu: ax,
               yEmu: ay,
               wEmu: aw,
@@ -643,7 +644,7 @@ export async function exportWorkspaceToPptxBytes(params: {
         }
       }
     } else {
-      // Visual-Fidelity mode: embed pre-rendered HD slide canvas + movable Kaona text annotations
+      // Visual-Fidelity mode: embed pre-rendered HD slide canvas + movable Kaolu text annotations
       const vCanvas = visualSlideCanvases[i];
       if (vCanvas) {
         const parsedBg = dataUrlToBytesAndExt(vCanvas.toDataURL('image/png'));
@@ -811,9 +812,9 @@ export async function exportWorkspaceToPptxBytes(params: {
     'docProps/core.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-  <dc:title>${xmlEscape(metadata.title || 'Présentation Kaona Files')}</dc:title>
-  <dc:creator>${xmlEscape(metadata.author || 'Kaona Files Studio')}</dc:creator>
-  <cp:lastModifiedBy>Kaona Files v2.0</cp:lastModifiedBy>
+  <dc:title>${xmlEscape(metadata.title || `Présentation ${APP_NAME}`)}</dc:title>
+  <dc:creator>${xmlEscape(metadata.author || `${APP_NAME} Studio`)}</dc:creator>
+  <cp:lastModifiedBy>${APP_NAME} v2.0</cp:lastModifiedBy>
   <dcterms:created xsi:type="dcterms:W3CDTF">${nowIso}</dcterms:created>
   <dcterms:modified xsi:type="dcterms:W3CDTF">${nowIso}</dcterms:modified>
 </cp:coreProperties>`
@@ -823,10 +824,10 @@ export async function exportWorkspaceToPptxBytes(params: {
     'docProps/app.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">
-  <Application>Kaona Files Studio</Application>
+  <Application>${APP_NAME} Studio</Application>
   <Slides>${pages.length}</Slides>
   <Notes>${notesOverrideEntries.length}</Notes>
-  <Company>Kaona</Company>
+  <Company>${BRAND_NAME}</Company>
   <AppVersion>2.0000</AppVersion>
 </Properties>`
   );
@@ -1123,9 +1124,9 @@ function buildNotesSlideXml(noteText: string): string {
 
 function buildThemeXml(): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Kaona Studio Theme">
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="${SUITE_NAME} Theme">
   <a:themeElements>
-    <a:clrScheme name="Kaona">
+    <a:clrScheme name="${BRAND_NAME}">
       <a:dk1><a:srgbClr val="0F172A"/></a:dk1>
       <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
       <a:dk2><a:srgbClr val="1E293B"/></a:dk2>

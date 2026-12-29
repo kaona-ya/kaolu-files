@@ -1,3 +1,4 @@
+import { APP_NAME } from '../config/brand.ts';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
@@ -26,9 +27,23 @@ import {
   clearPdfjsCache,
   exportWorkspaceToPdfBytes,
   inspectPdfBytes,
-  renderPageToCanvas,
 } from '../utils/pdfEngine';
+import { renderShownPage } from '../utils/shownPages';
+import { refusalText } from '../utils/failureText';
+import { useI18n } from '../i18n/I18nContext';
+import { noticeString } from '../i18n/noticeStrings';
+import {
+  canPrintPdfDirectly,
+  preparePdfForPrint,
+  printHost,
+  printPdfBytes,
+  sheetsToPdf,
+} from '../utils/directPrint';
+import { hasNativePrint, printPdfNatively } from '../utils/nativePrint';
 import { KaonaSelect } from './KaonaSelect';
+import { tx } from '../i18n/phrases';
+import { DialogOverlay } from './DialogOverlay';
+import { shortcutLabel } from '../utils/shortcutLabel';
 
 interface PrintPreviewModalProps {
   isOpen: boolean;
@@ -144,6 +159,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   activePageIndex,
   onNotify,
 }) => {
+  const { language } = useI18n();
   const [rangeMode, setRangeMode] = useState<PageRangeMode>('all');
   const [customRange, setCustomRange] = useState<string>(`1-${Math.max(1, pages.length)}`);
   const [scaleMode, setScaleMode] = useState<PrintScaleMode>('fit');
@@ -186,16 +202,19 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     [selectedPageIndices, pages]
   );
 
-  const effectiveOrientation = useMemo<'portrait' | 'landscape'>(() => {
-    if (twoUp) return 'landscape';
-    if (orientation === 'portrait' || orientation === 'landscape') return orientation;
+  const naturalOrientation = useMemo<'portrait' | 'landscape'>(() => {
     const first = selectedPages[0];
     if (!first) return 'portrait';
     const rot = ((first.rotation % 360) + 360) % 360;
     const w = rot === 90 || rot === 270 ? first.height : first.width;
     const h = rot === 90 || rot === 270 ? first.width : first.height;
     return w > h * 1.05 ? 'landscape' : 'portrait';
-  }, [twoUp, orientation, selectedPages]);
+  }, [selectedPages]);
+  const effectiveOrientation = twoUp
+    ? 'landscape'
+    : orientation === 'auto'
+    ? naturalOrientation
+    : orientation;
 
   // Render live sheet previews (capped to first 24 pages for instant snappy feedback)
   useEffect(() => {
@@ -211,13 +230,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       setPreviewLoading(true);
       try {
         const previewSubset = selectedPages.slice(0, 24);
-        const subsetIds = new Set(previewSubset.map((p) => p.id));
         const compiledBytes = await exportWorkspaceToPdfBytes({
           sourceDocs,
           pages: previewSubset,
+          workspacePages: pages,
           annotations: includeAnnotations
-            ? annotations.filter((a) => subsetIds.has(a.pageId))
-            : [],
+            ? annotations
+            : annotations.filter((a) => a.type === 'redact'),
           watermark,
           metadata,
           magic,
@@ -239,7 +258,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         for (const p of inspected.pages) {
           if (cancelled) break;
           const canvas = document.createElement('canvas');
-          await renderPageToCanvas(inspected.sourceDoc, p, canvas, 0.72, false);
+          await renderShownPage(inspected.sourceDoc, p, [], canvas, 0.72, false);
           if (colorMode !== 'normal') {
             applyColorFilterToCanvas(canvas, colorMode);
           }
@@ -265,6 +284,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         }
       } catch (err) {
         console.error('Print preview render failed:', err);
+        const refusal = refusalText(err, language);
+        if (refusal) onNotify(refusal, 'error');
       } finally {
         if (tempSourceDocId) clearPdfjsCache(tempSourceDocId);
         if (!cancelled) setPreviewLoading(false);
@@ -293,19 +314,52 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   const handleTriggerSystemPrint = async () => {
     if (selectedPages.length === 0) {
-      onNotify('Aucune page sélectionnée pour l’impression.', 'error');
+      onNotify(tx`Aucune page sélectionnée pour l’impression.`, 'error');
       return;
     }
     setPrinting(true);
     let tempSourceDocId: string | null = null;
     try {
-      const subsetIds = new Set(selectedPages.map((p) => p.id));
+      const printedIds = new Set(selectedPages.map((p) => p.id));
+      const host = printHost({
+        desktop: Boolean(window.kaonaDesktop?.printPages),
+        phone: hasNativePrint(),
+        protocol: window.location.protocol,
+        pdfViewerEnabled: navigator.pdfViewerEnabled,
+      });
+      const direct = canPrintPdfDirectly({
+        host,
+        colorMode,
+        twoUp,
+        marked:
+          watermark.enabled ||
+          annotations.some(
+            (a) =>
+              printedIds.has(a.pageId) &&
+              !a.isTemporary &&
+              (includeAnnotations || a.type === 'redact')
+          ),
+        orientation,
+        naturalOrientation,
+      });
+      const reportDesktop = (
+        res: { ok: boolean; canceled?: boolean; error?: string },
+        sheetCount: number
+      ) => {
+        if (res.ok) {
+          onNotify(tx`Impression lancée (${sheetCount} feuille(s)).`, 'success');
+          onClose();
+        } else if (!res.canceled && res.error) {
+          onNotify(noticeString(language, 'printStopped', { reason: res.error ?? '' }), 'info');
+        }
+      };
       const compiledBytes = await exportWorkspaceToPdfBytes({
         sourceDocs,
         pages: selectedPages,
+        workspacePages: pages,
         annotations: includeAnnotations
-          ? annotations.filter((a) => subsetIds.has(a.pageId))
-          : [],
+          ? annotations
+          : annotations.filter((a) => a.type === 'redact'),
         watermark,
         metadata,
         magic,
@@ -314,19 +368,42 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           compressionPreset: 'lossless',
           imageQuality: 0.94,
           dpiScale: 2.4,
-          flattenSignatures: true,
+          flattenSignatures: !direct,
           pageNumbering: 'none',
         },
       });
 
+      if (direct) {
+        const pdf = await preparePdfForPrint(compiledBytes, {
+          actualSize: scaleMode === 'actual-100',
+          // The desktop and phone apps handle the number of copies themselves.
+          copies: host === 'extension' ? copies : 1,
+        });
+        if (host === 'phone') {
+          if (await printPdfNatively(pdf.bytes, pdf.title, copies)) onClose();
+          return;
+        }
+        if (host === 'extension' && (await printPdfBytes(pdf.bytes))) {
+          onClose();
+          return;
+        }
+        if (host === 'desktop' && window.kaonaDesktop?.printPdf) {
+          const res = await window.kaonaDesktop.printPdf({ data: pdf.bytes, copies });
+          if (res.code !== 'viewer-unavailable') {
+            reportDesktop(res, selectedPages.length);
+            return;
+          }
+        }
+      }
+
       const inspected = await inspectPdfBytes(compiledBytes, 'kaona_print_job.pdf');
       tempSourceDocId = inspected.sourceDoc.id;
 
-      // High-DPI sheet rendering (~220 DPI for crisp typography & vectors)
+      // Sheets as images (~170 DPI)
       const hiResUrls: string[] = [];
       for (const p of inspected.pages) {
         const canvas = document.createElement('canvas');
-        await renderPageToCanvas(inspected.sourceDoc, p, canvas, 2.35, false);
+        await renderShownPage(inspected.sourceDoc, p, [], canvas, 2.35, false);
         if (colorMode !== 'normal') {
           applyColorFilterToCanvas(canvas, colorMode);
         }
@@ -353,14 +430,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           copies: Math.max(1, Math.min(99, copies)),
           landscape: effectiveOrientation === 'landscape',
           scaleMode,
-          title: metadata.title || 'Kaona Files',
+          title: inspected.metadata.title || APP_NAME,
         });
-        if (res.ok) {
-          onNotify(`Impression lancée (${finalSheets.length} feuille(s)).`, 'success');
-          onClose();
-        } else if (!res.canceled && res.error) {
-          onNotify(`Impression interrompue : ${res.error}`, 'info');
-        }
+        reportDesktop(res, finalSheets.length);
+      } else if (host === 'phone') {
+        const sheets = await sheetsToPdf(finalSheets, effectiveOrientation === 'landscape');
+        const title = inspected.metadata.title || APP_NAME;
+        if (await printPdfNatively(sheets, title, copies)) onClose();
       } else {
         // Web fallback via hidden print iframe
         const iframe = document.createElement('iframe');
@@ -383,7 +459,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             .map((u) => `<div class="sheet"><img src="${u}" /></div>`)
             .join('');
           doc.open();
-          doc.write(`<!DOCTYPE html><html><head><title>${metadata.title || 'Kaona Files'}</title>
+          doc.write(`<!DOCTYPE html><html><head><title>${(inspected.metadata.title || APP_NAME).replace(/[<>&"]/g, '')}</title>
             <style>
               @page { size: ${isLandscape ? 'landscape' : 'portrait'}; margin: 0mm; }
               html, body { margin: 0; padding: 0; background: #fff; }
@@ -402,7 +478,10 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       }
     } catch (err) {
       console.error(err);
-      onNotify("Erreur lors de la préparation de l'impression.", 'error');
+      onNotify(
+        refusalText(err, language) ?? tx`Erreur lors de la préparation de l'impression.`,
+        'error'
+      );
     } finally {
       if (tempSourceDocId) clearPdfjsCache(tempSourceDocId);
       setPrinting(false);
@@ -414,7 +493,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     : selectedPages.length;
 
   return (
-    <div
+    <DialogOverlay onDismiss={onClose} unsaved={printing} data-kept
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
       onClick={onClose}
     >
@@ -430,18 +509,18 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                Aperçu avant impression & Studio d’impression
+                {tx`Aperçu avant impression & Studio d’impression`}
                 <span className="rounded-md bg-white/8 px-1.5 py-0.5 text-[10px] font-mono text-[var(--k-muted)]">
-                  Ctrl+P
+                  {shortcutLabel('Ctrl+P')}
                 </span>
               </h2>
               <p className="text-xs text-[var(--k-muted)]">
-                {selectedPages.length} page(s) sélectionnée(s) • {totalPrintedSheets} feuille(s) à imprimer ({effectiveOrientation === 'landscape' ? 'Paysage' : 'Portrait'})
+                {selectedPages.length}{' '}{tx`page(s) sélectionnée(s) •`}{' '}{totalPrintedSheets}{' '}{tx`feuille(s) à imprimer (`}{effectiveOrientation === 'landscape' ? tx`Paysage` : 'Portrait'})
               </p>
             </div>
           </div>
 
-          <button
+          <button data-dialog-close aria-label={tx`Fermer`}
             type="button"
             onClick={onClose}
             className="rounded-lg p-1.5 text-[var(--k-muted)] hover:bg-white/10 hover:text-white transition"
@@ -457,19 +536,19 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             <div className="mb-3 flex items-center justify-between">
               <span className="text-xs font-medium text-[var(--k-muted)] flex items-center gap-1.5">
                 <FileText className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                Aperçu fidèle des feuilles ({twoUp ? '2 pages par feuille' : scaleMode === 'actual-100' ? 'Échelle réelle 100 %' : 'Ajusté à la feuille'})
+                {tx`Aperçu fidèle des feuilles (`}{twoUp ? tx`2 pages par feuille` : scaleMode === 'actual-100' ? tx`Échelle réelle 100 %` : tx`Ajusté à la feuille`})
               </span>
               {previewLoading && (
                 <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--k-accent)]">
                   <RefreshCw className="h-3 w-3 animate-spin" />
-                  Actualisation de l’aperçu…
+                  {tx`Actualisation de l’aperçu…`}
                 </span>
               )}
             </div>
 
             {selectedPages.length === 0 ? (
               <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-white/10 text-xs text-[var(--k-muted)]">
-                Aucune page ne correspond à la plage saisie.
+                {tx`Aucune page ne correspond à la plage saisie.`}
               </div>
             ) : (
               <div
@@ -500,7 +579,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                               ? ` & ${selectedPageIndices[idx * 2 + 1] + 1}`
                               : ''
                           })`
-                        : `Feuille ${idx + 1} • Page ${(selectedPageIndices[idx] ?? idx) + 1}`}
+                        : tx`Feuille ${idx + 1} • Page ${(selectedPageIndices[idx] ?? idx) + 1}`}
                     </span>
                   </div>
                 ))}
@@ -509,7 +588,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
             {selectedPages.length > 24 && (
               <p className="mt-4 text-center text-[11px] text-[var(--k-dim)]">
-                Aperçu limité aux 24 premières pages pour une fluidité immédiate — les {selectedPages.length} pages seront bien envoyées à l’imprimante.
+                {tx`Aperçu limité aux 24 premières pages pour une fluidité immédiate — les`}{' '}{selectedPages.length}{' '}{tx`pages seront bien envoyées à l’imprimante.`}
               </p>
             )}
           </div>
@@ -519,15 +598,15 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             {/* Pages Range */}
             <div>
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--k-muted)] mb-2">
-                Pages à imprimer
+                {tx`Pages à imprimer`}
               </label>
               <div className="grid grid-cols-2 gap-1.5">
                 {[
-                  { id: 'all', label: `Toutes (${pages.length})` },
-                  { id: 'current', label: `Page active (${activePageIndex + 1})` },
-                  { id: 'odd', label: 'Pages impaires' },
-                  { id: 'even', label: 'Pages paires' },
-                  { id: 'custom', label: 'Plage personnalisée' },
+                  { id: 'all', label: tx`Toutes (${pages.length})` },
+                  { id: 'current', label: tx`Page active (${activePageIndex + 1})` },
+                  { id: 'odd', label: tx`Pages impaires` },
+                  { id: 'even', label: tx`Pages paires` },
+                  { id: 'custom', label: tx`Plage personnalisée` },
                 ].map((opt) => (
                   <button
                     key={opt.id}
@@ -564,7 +643,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 </label>
                 <div className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-black/35 px-2.5 py-1">
                   <Copy className="h-3.5 w-3.5 text-[var(--k-muted)]" />
-                  <input
+                  <input aria-label={tx`Copies`}
                     type="number"
                     min={1}
                     max={99}
@@ -585,9 +664,9 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   onChange={(e) => setOrientation(e.target.value as PrintOrientationMode)}
                   className="w-full rounded-lg border border-white/10 bg-[#141925] px-2.5 py-1.5 text-xs text-white focus:border-[var(--k-accent)] focus:outline-none disabled:opacity-60"
                 >
-                  <option value="auto">Automatique</option>
+                  <option value="auto">{tx`Automatique`}</option>
                   <option value="portrait">Portrait</option>
-                  <option value="landscape">Paysage</option>
+                  <option value="landscape">{tx`Paysage`}</option>
                 </KaonaSelect>
               </div>
             </div>
@@ -595,7 +674,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             {/* Scale Mode */}
             <div>
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--k-muted)] mb-2">
-                Mise à l’échelle
+                {tx`Mise à l’échelle`}
               </label>
               <div className="k-seg k-seg--sm" role="radiogroup">
 <span className="k-seg__th" />
@@ -604,35 +683,35 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   onClick={() => setScaleMode('fit')}
                 >
 <Minimize2 className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-<span className="k-lab"><span>Ajuster</span></span>
+<span className="k-lab"><span>{tx`Ajuster`}</span></span>
 </button>
                 <button role="radio" aria-checked={scaleMode === 'actual-100'}
                   type="button"
                   onClick={() => setScaleMode('actual-100')}
                 >
 <Maximize2 className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-<span className="k-lab"><span>100 % Réel</span></span>
+<span className="k-lab"><span>{tx`100 % Réel`}</span></span>
 </button>
               </div>
               <p className="mt-1 text-[10.5px] text-[var(--k-dim)]">
                 {scaleMode === 'actual-100'
-                  ? 'Idéal pour formulaires Cerfa, plans cotés, patrons et étiquettes d’expédition.'
-                  : 'Adapte proprement la page aux marges physiques de votre imprimante.'}
+                  ? tx`Idéal pour formulaires Cerfa, plans cotés, patrons et étiquettes d’expédition.`
+                  : tx`Adapte proprement la page aux marges physiques de votre imprimante.`}
               </p>
             </div>
 
             {/* Color / Eco-Toner Mode */}
             <div>
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--k-muted)] mb-2">
-                Couleur & Économie d’encre
+                {tx`Couleur & Économie d’encre`}
               </label>
               <div className="grid grid-cols-2 gap-1.5">
                 {(
                   [
-                    { id: 'normal', label: 'Couleur originale' },
-                    { id: 'grayscale', label: 'Niveaux de gris' },
-                    { id: 'eco-ink', label: 'Éco-Toner (-45%)' },
-                    { id: 'scanner-bw', label: 'Noir & Blanc net' },
+                    { id: 'normal', label: tx`Couleur originale` },
+                    { id: 'grayscale', label: tx`Niveaux de gris` },
+                    { id: 'eco-ink', label: tx`Économie d’encre` },
+                    { id: 'scanner-bw', label: tx`Noir & Blanc net` },
                   ] as const
                 ).map((m) => (
                   <button
@@ -658,7 +737,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 onClick={() => setIncludeAnnotations((v) => !v)}
                 className="flex w-full items-center justify-between rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 text-xs text-white hover:bg-white/[0.06] transition"
               >
-                <span className="font-medium">Imprimer annotations & signatures</span>
+                <span className="font-medium">{tx`Imprimer annotations & signatures`}</span>
                 {includeAnnotations ? (
                   <CheckSquare className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
                 ) : (
@@ -673,7 +752,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               >
                 <span className="flex items-center gap-1.5 font-medium">
                   <Columns2 className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                  2 pages par feuille (2-Up)
+                  {tx`2 pages par feuille (2-Up)`}
                 </span>
                 {twoUp ? (
                   <CheckSquare className="h-4 w-4 text-[var(--k-accent)] shrink-0" />
@@ -688,7 +767,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-white/8 bg-white/[0.02] px-5 py-3">
           <span className="text-xs text-[var(--k-muted)]">
-            Le dialogue système vous permettra de choisir l’imprimante finale ou le recto-verso matériel.
+            {tx`Le dialogue système vous permettra de choisir l’imprimante finale ou le recto-verso matériel.`}
           </span>
           <div className="flex items-center gap-2.5">
             <button
@@ -696,7 +775,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               onClick={onClose}
               className="k-btn-ghost px-3.5 py-1.5 text-xs"
             >
-              Annuler
+              {tx`Annuler`}
             </button>
             <button
               type="button"
@@ -707,18 +786,18 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               {printing ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  <span>Préparation haute définition…</span>
+                  <span>{tx`Préparation haute définition…`}</span>
                 </>
               ) : (
                 <>
                   <Printer className="h-3.5 w-3.5" />
-                  <span>Imprimer ({totalPrintedSheets} feuille{totalPrintedSheets > 1 ? 's' : ''})</span>
+                  <span>{tx`Imprimer (`}{totalPrintedSheets}{' '}{tx`feuille`}{totalPrintedSheets > 1 ? 's' : ''})</span>
                 </>
               )}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </DialogOverlay>
   );
 };

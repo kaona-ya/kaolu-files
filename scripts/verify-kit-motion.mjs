@@ -1,4 +1,4 @@
-// Kaona Files, Kit 1.3.0: the app's gestures in a headless Chrome (sound muted), five motion modes.
+// Kaolu Files, Kit 1.3.0: the app's gestures in a headless Chrome (sound muted), five motion modes.
 // For each gesture (real mouse clicks through CDP): normal mode must start an animation, then 2 s after it
 // document.getAnimations() is empty and no requestAnimationFrame ran; guard modes: 0 animation from the start.
 // Console must stay free of errors and warnings. Settings must survive a reload.
@@ -99,8 +99,8 @@ async function clickAt(selectorJs) {
 const byLabel = (l) => `() => document.querySelector('[aria-label="${l}"]')`;
 const byText = (sel, re) => `() => [...document.querySelectorAll('${sel}')].find((b) => ${re}.test(b.textContent.trim()))`;
 const openSettings = byText('button', '/^Settings/');
-const soundToggle = (type) => `() => document.querySelector('[data-sound-type="${type}"] button, [data-sound-type="${type}"] input')`;
-const masterToggle = `() => [...document.querySelectorAll('.k-glass-card')].find((c) => /^Interface sounds/.test(c.innerText.trim()))?.querySelector('button, input')`;
+const soundToggle = (type) => `() => document.querySelector('.ksons__ligne[data-groupe="${type}"] .ktoggle')`;
+const masterToggle = `() => document.querySelector('.ksons__ligne--general .ktoggle')`;
 
 const GESTURES = [
   { id: 'view-list', run: byLabel('List view') },
@@ -161,7 +161,7 @@ await sleep(400);
 await load(false);
 await clickAt(openSettings);
 await sleep(900);
-const persisted = await ev(`({ key: localStorage.getItem('kaona:sons:off'), switchOn: document.querySelector('[data-sound-type="click"] [aria-checked], [data-sound-type="click"] input')?.getAttribute('aria-checked') ?? String(document.querySelector('[data-sound-type="click"] input')?.checked), rows: [...document.querySelectorAll('[data-sound-type]')].map((r) => r.dataset.soundType), kit: [window.KaonaSons?.version, window.KaonaMotion?.version] })`);
+const persisted = await ev(`({ key: localStorage.getItem('kaona:sons:off'), switchOn: document.querySelector('.ksons__ligne[data-groupe="click"] .ktoggle')?.getAttribute('aria-checked') ?? String(document.querySelector('[data-sound-type="click"] input')?.checked), rows: [...document.querySelectorAll('[data-sound-type]')].map((r) => r.dataset.soundType), kit: [window.KaonaSons?.version, window.KaonaMotion?.version] })`);
 console.log('persisted', JSON.stringify(persisted));
 await ev("document.querySelector('[data-testid=sound-types]')?.scrollIntoView({ block: 'center' }); 1");
 await sleep(400);

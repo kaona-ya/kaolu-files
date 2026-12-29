@@ -1,6 +1,8 @@
+import { BRAND_NAME } from '../config/brand.ts';
 import JSZip from 'jszip';
 import { clearPdfjsCache, getPdfjsProxy } from './pdfEngine';
 import { getLocalTesseractWorkerOptions } from './tesseractConfig';
+import { tx } from '../i18n/phrases.ts';
 
 export interface RawInvoiceInputFile {
   id: string;
@@ -49,13 +51,13 @@ export const INVOICE_NAMING_PATTERNS: Array<{
   },
   {
     id: 'ym_vendor_num_ttc',
-    label: 'Année-Mois _ Fournisseur _ N° _ TTC',
+    get label() { return tx`Année-Mois _ Fournisseur _ N° _ TTC`; },
     example: '2026-11_Amazon_FAC-8921_149.90EUR.pdf',
     template: '{ym}_{vendor}_{num}_{ttc}{currency}',
   },
   {
     id: 'category_date_vendor_ttc',
-    label: 'Catégorie _ Date _ Fournisseur _ TTC',
+    get label() { return tx`Catégorie _ Date _ Fournisseur _ TTC`; },
     example: 'Logiciels_2026-11-12_OVHcloud_23.99EUR.pdf',
     template: '{category}_{date}_{vendor}_{ttc}{currency}',
   },
@@ -773,11 +775,11 @@ export async function buildRenamedInvoicesZipBytes(
 
   const activeRecords = records.filter((r) => r.selected);
   zip.file(
-    'Recapitulatif_Comptable_Kaona.csv',
+    `Recapitulatif_Comptable_${BRAND_NAME}.csv`,
     buildAccountingCsvBytes(activeRecords, patternId)
   );
   zip.file(
-    'Recapitulatif_Comptable_Kaona.xls',
+    `Recapitulatif_Comptable_${BRAND_NAME}.xls`,
     buildAccountingExcelSpreadsheetBytes(activeRecords, patternId)
   );
 

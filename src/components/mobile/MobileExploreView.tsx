@@ -18,9 +18,9 @@ export const MobileExploreView: React.FC<MobileExploreViewProps> = ({ sourcesSlo
 
   return (
     <div className="w-full max-w-2xl mx-auto px-3.5 py-2 space-y-3.5 select-none">
+      {/* The title lives in the header held at the top of the tab */}
       <div className="px-1">
-        <h1 className="text-[22px] font-bold tracking-[-0.02em] text-white">{m('exploreTitle')}</h1>
-        <p className="text-[12.5px] text-[var(--k-muted)] leading-snug mt-0.5">
+        <p className="text-[12.5px] text-[var(--k-muted)] leading-snug">
           {sourcesSlot ? (platform === 'android' ? m('exploreSubAndroid') : m('exploreSubIos')) : m('exploreWebOnly')}
         </p>
       </div>

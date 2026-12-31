@@ -23,6 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describeTarget, isDryRun, missingTokenMessage, resolvePublishTarget, resolveSshUpload, resolveUpdatesToken, sharedTokenWarning } from './publish-endpoint.mjs';
 import { APP_FILE_NAME, APP_NAME } from './brand.mjs';
+import { checkShippedAddresses } from './shipped-addresses.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Local settings (ignored by git): KAONA_API_URL and the like.
@@ -135,6 +136,12 @@ if (process.env.KAONA_UPLOAD_VIA && !['ssh', 'direct'].includes(process.env.KAON
 }
 for (const item of items) {
   item.via = process.env.KAONA_UPLOAD_VIA || (fs.statSync(item.localPath).size > DIRECT_LIMIT ? 'ssh' : 'direct');
+}
+try {
+  await checkShippedAddresses(TARGET.readBase, APP);
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
 }
 let SSH = null;
 if (dryRun) {

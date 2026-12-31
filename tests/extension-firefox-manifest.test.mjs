@@ -9,7 +9,11 @@ test('Firefox reçoit un script de fond, le manifeste d’origine ne change pas'
   const before = structuredClone(source);
   const built = firefoxManifest(source);
   assert.deepEqual(built.background, { scripts: ['background.js'] });
-  assert.equal(built.browser_specific_settings.gecko.strict_min_version, '127.0');
+  assert.equal(built.browser_specific_settings.gecko.strict_min_version, '140.0');
+  assert.deepEqual(built.browser_specific_settings.gecko.data_collection_permissions, {
+    required: ['none'],
+    optional: ['technicalAndInteraction', 'personallyIdentifyingInfo', 'websiteContent'],
+  });
   assert.deepEqual(source, before);
   assert.deepEqual(source.background, { service_worker: 'background.js' });
 });

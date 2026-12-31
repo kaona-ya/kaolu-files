@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { AlertCircle, CaseSensitive, Image as ImageIcon, ListOrdered, Loader2, Music, Save, Tags, Wand2, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { FileToolFrame, useDeskPage } from '../desk/pageHost';
 import { tagString, type TagStringKey } from '../i18n/tagStrings';
 import type { AudioTagField, AudioTagInfo } from '../types/pdf';
 import {
@@ -43,6 +43,7 @@ type CoverEdit = { kind: 'replace'; data: Uint8Array; url: string } | { kind: 'r
 
 export const TagEditorModal: React.FC<TagEditorModalProps> = ({ paths, onClose, onSaved, showToast }) => {
   const { language } = useI18n();
+  const page = useDeskPage();
   const T = useCallback(
     (key: TagStringKey, vars?: Record<string, string | number>) => tagString(language, key, vars),
     [language]
@@ -87,7 +88,7 @@ export const TagEditorModal: React.FC<TagEditorModalProps> = ({ paths, onClose, 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !progress) onClose();
+      if (!page && e.key === 'Escape' && !progress) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -201,15 +202,15 @@ export const TagEditorModal: React.FC<TagEditorModalProps> = ({ paths, onClose, 
 
   const coverPreview = coverEdit?.kind === 'replace' ? coverEdit.url : coverEdit?.kind === 'remove' ? null : focusCover;
 
-  return createPortal(
-    <div className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-6" role="dialog" aria-modal="true" aria-label={T('title')}>
+  return (
+    <FileToolFrame aria-label={T('title')}>
       <div className="k-glass w-full max-w-[1180px] h-[min(820px,92vh)] rounded-2xl border border-white/10 bg-[#0d1018] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="flex items-center gap-3 px-5 py-3 border-b border-white/8">
           <Tags className="h-4 w-4 text-[var(--k-accent)]" />
           <div className="text-sm font-semibold text-white">{T('title')}</div>
           <div className="text-xs text-white/45">{T('files', { count: paths.length })} · {T('onlyFormats')}</div>
-          <button type="button" onClick={onClose} disabled={Boolean(progress)} className="ml-auto k-btn k-btn k-btn--icon--ghost p-1.5" aria-label={T('close')} title={T('close')}>
+          <button type="button" data-dialog-close onClick={onClose} disabled={Boolean(progress)} className="ml-auto k-btn k-btn k-btn--icon--ghost p-1.5" aria-label={T('close')} title={T('close')}>
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -357,7 +358,6 @@ export const TagEditorModal: React.FC<TagEditorModalProps> = ({ paths, onClose, 
           </button>
         </div>
       </div>
-    </div>,
-    document.body
+    </FileToolFrame>
   );
 };

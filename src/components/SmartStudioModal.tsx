@@ -677,7 +677,7 @@ export const SmartStudioModal: React.FC<SmartStudioModalProps> = ({
             </button>
           </div>
 
-          <div className="k-seg k-seg--sm" role="radiogroup">
+          <div data-tool-tabs className="k-seg k-seg--sm" role="radiogroup">
 <span className="k-seg__th" />
             <button
               type="button"

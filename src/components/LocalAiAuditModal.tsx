@@ -27,6 +27,7 @@ import {
   type LocalDocumentAuditReport,
   type LocalLlmEndpointInfo,
 } from '../utils/pdfLocalAuditEngine';
+import { askToShare } from '../utils/dataConsent';
 import { useI18n } from '../i18n/I18nContext';
 import { KaonaSelect } from './KaonaSelect';
 import { redactionSafeWorkspace } from '../utils/redactionSafeWorkspace';
@@ -117,6 +118,7 @@ export const LocalAiAuditModal: React.FC<LocalAiAuditModalProps> = ({
   const askLocalLlm = async (presetPrompt?: string) => {
     const q = (presetPrompt ?? llmPrompt).trim();
     if (!q || !report || !llmInfo.available) return;
+    if (!(await askToShare('websiteContent'))) return;
     setIsLlmThinking(true);
     setLlmError(null);
     try {

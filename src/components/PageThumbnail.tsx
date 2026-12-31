@@ -12,6 +12,7 @@ import type { LoadedSourceDoc, MagicEnhancementConfig, PageAnnotation, PageDescr
 import { redactionsKey } from '../utils/redactedPages';
 import { renderShownPage } from '../utils/shownPages';
 import { useI18n } from '../i18n/I18nContext';
+import { deskText } from '../desk/deskStrings';
 import { viewerString } from '../i18n/viewerStrings';
 import { tx } from '../i18n/phrases';
 
@@ -27,6 +28,8 @@ interface PageThumbnailProps {
   annotations: PageAnnotation[];
   annotationCount: number;
   compact?: boolean;
+  /** Only the page and its number; the actions are in the menu of the right click. */
+  slim?: boolean;
   onSelect: () => void;
   onToggleCheck?: () => void;
   onClone: () => void;
@@ -48,6 +51,7 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
   annotations,
   annotationCount,
   compact = true,
+  slim = false,
   onSelect,
   onToggleCheck,
   onClone,
@@ -114,6 +118,28 @@ export const PageThumbnail: React.FC<PageThumbnailProps> = ({
     magic,
     compact,
   ]);
+
+  if (slim)
+    return (
+      <div ref={cardRef} className="desk-tn" onContextMenu={onContextMenu}>
+        <button type="button" aria-current={isActive || undefined} aria-label={viewerString(language, 'pageN', { n: index + 1 })} onClick={onSelect}>
+          <span className="desk-tn__sheet">
+            <canvas ref={canvasRef} />
+          </span>
+          <span className="desk-tn__n">
+            {index + 1}
+            {annotationCount > 0 && <i title={tx`${annotationCount} élément(s) sur cette page`} />}
+          </span>
+        </button>
+        <span className="desk-tn__acts">
+          <button type="button" onClick={onMoveUp} disabled={index === 0} title={deskText(language, 'moveUp')}><ArrowUp size={13} /></button>
+          <button type="button" onClick={onMoveDown} disabled={index === total - 1} title={deskText(language, 'moveDown')}><ArrowDown size={13} /></button>
+          <button type="button" onClick={onRotate} title={t('sidebar.rotate')}><RotateCw size={13} /></button>
+          <button type="button" onClick={onClone} title={t('inspector.duplicate')}><Copy size={13} /></button>
+          <button type="button" onClick={onDelete} disabled={total <= 1} title={t('sidebar.delete')}><Trash2 size={13} /></button>
+        </span>
+      </div>
+    );
 
   return (
     <div

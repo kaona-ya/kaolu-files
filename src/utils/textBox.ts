@@ -20,6 +20,11 @@ export function annotationFont(ann: TextStyle, size: number): string {
   return `${ann.fontStyle === 'italic' ? 'italic ' : ''}${ann.fontWeight === 'bold' ? '700' : '500'} ${size}px ${family}`;
 }
 
+/** Charge la police qui porte les lettres de `text` : un dessin sur un canvas ne l'attend pas. */
+export async function loadFontFor(font: string, text: string): Promise<void> {
+  await document.fonts?.load(font, text).catch(() => []);
+}
+
 /** Marge de chaque côté du texte, en points, et le bord des lettres qui dépasse de leur largeur. */
 export const TEXT_PAD = 4;
 const EDGE = 3;
@@ -47,7 +52,7 @@ export async function measuredTextBox(
   page: PageDescriptor,
   style: TextStyle & { fontSize: number; lineHeight?: number; maxWidth: number }
 ): Promise<{ text: string; width: number; height: number }> {
-  await document.fonts?.load(annotationFont(style, style.fontSize), text).catch(() => []);
+  await loadFontFor(annotationFont(style, style.fontSize), text);
   const ctx = document.createElement('canvas').getContext('2d')!;
   return textBox(text, viewSize(page), style, (line, size) => {
     ctx.font = annotationFont(style, size);

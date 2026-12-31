@@ -73,7 +73,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
     includeGuillocheWaves: true,
     includeBottomLegalBanner: true,
     generateCoverSummaryPage: false,
-    dossierTitle: docTitle || 'Dossier Justificatif Protégé',
+    dossierTitle: docTitle || tx`Dossier Justificatif Protégé`,
     targetMaxSizeMb: 2,
   }));
 
@@ -117,7 +117,7 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
       incoming.push({
         id: `piece_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
         fileName: f.name,
-        pieceLabel: cleanLabel || `Pièce justificative ${pieces.length + i + 1}`,
+        pieceLabel: cleanLabel || tx`Pièce justificative ${pieces.length + i + 1}`,
         bytes: buf,
         mimeOrExt: f.type || f.name.split('.').pop() || 'pdf',
       });
@@ -152,13 +152,13 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
         onProgress: setProgressMsg,
       });
 
-      const safeTitle = (config.dossierTitle || 'Document-Protege')
+      const safeTitle = (config.dossierTitle || tx`Document-Protege`)
         .replace(/[^a-zA-Z0-9À-ÿ_-]+/g, '-')
         .replace(/^-|-$/g, '');
-      const outName = `${safeTitle}-AntiUsurpation.pdf`;
+      const outName = tx`${safeTitle}-AntiUsurpation.pdf`;
 
       if (action === 'open-tab') {
-        onOpenGeneratedPdfInWorkspace(res.pdfBytes, `${config.dossierTitle || 'Document'} (Protégé)`);
+        onOpenGeneratedPdfInWorkspace(res.pdfBytes, tx`${config.dossierTitle || 'Document'} (Protégé)`);
         onNotify(
           tx`Filigrane anti-usurpation appliqué (${res.pageCount} p. • ${formatBytes(
             res.pdfBytes.byteLength
@@ -432,9 +432,9 @@ export const AntiUsurpationModal: React.FC<AntiUsurpationModalProps> = ({
                   { val: null, label: tx`Aucune limite` },
                   { val: 1, label: tx`≤ 1 Mo (Strict)` },
                   { val: 2, label: tx`≤ 2 Mo (la plupart des sites)` },
-                  { val: 4, label: '≤ 4 Mo' },
+                  { val: 4, label: tx`≤ ${4} Mo` },
                   { val: 5, label: tx`≤ 5 Mo (Dossier complet)` },
-                  { val: 10, label: '≤ 10 Mo' },
+                  { val: 10, label: tx`≤ ${10} Mo` },
                 ].map((opt) => (
                   <button
                     key={String(opt.val)}

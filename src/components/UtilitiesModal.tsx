@@ -370,7 +370,7 @@ export const UtilitiesModal: React.FC<UtilitiesModalProps> = ({
       >
         {/* Header Navigation Tabs */}
         <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-white/10 shrink-0">
-          <div className="k-seg k-seg--sm" role="radiogroup">
+          <div data-tool-tabs className="k-seg k-seg--sm" role="radiogroup">
 <span className="k-seg__th" />
             <button
               type="button"

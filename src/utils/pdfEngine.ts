@@ -35,7 +35,7 @@ import { isMarkedRedacted, markRedacted, withRedactedMark } from './redactedMark
 import { isRedactedName } from './redactedSave';
 import { assertStillCovered } from './coveredMemory';
 import { assertZonesInPlace, onBarePage } from './pagePlacement';
-import { annotationFont } from './textBox';
+import { annotationFont, loadFontFor } from './textBox';
 import { fillEmptyPages, markLayers, writeLayers } from './pdfLayers';
 import { hasTypedValues, withTypedValues } from './typedFormValues';
 import {
@@ -1067,6 +1067,7 @@ async function rasterizeAnnotationToPng(
       ctx.restore();
     }
     const fSize = (ann.fontSize || 15) * scale;
+    await loadFontFor(annotationFont(ann, fSize), ann.text || '');
     ctx.font = annotationFont(ann, fSize);
     if (ann.letterSpacing && 'letterSpacing' in ctx) {
       (ctx as unknown as { letterSpacing: string }).letterSpacing = `${ann.letterSpacing * scale}px`;
@@ -1291,6 +1292,7 @@ async function rasterizeAnnotationToPng(
       ).formatted;
 
     const fSize = 10 * scale;
+    await loadFontFor(`700 ${fSize}px 'JetBrains Mono', monospace`, labelText);
     ctx.font = `700 ${fSize}px 'JetBrains Mono', monospace`;
     const tw = ctx.measureText(labelText).width;
     const pillW = tw + 11 * scale;
@@ -3033,7 +3035,7 @@ export async function generateSampleContractPdf(): Promise<Uint8Array> {
       color: rgb(0.2, 0.25, 0.32),
     });
     const refField = form.createTextField('Reference_Dossier');
-    refField.setText('KAONA-2026-001');
+    refField.setText('KAOLU-2026-001');
     refField.addToPage(p3, {
       x: 445,
       y: 344,

@@ -1,3 +1,4 @@
+import { getLocalTesseractWorkerOptions } from '../utils/tesseractConfig';
 import React, { useState } from 'react';
 import {
   Pin,
@@ -41,8 +42,7 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
 
   const copySnippetImage = async (snip: PinnedSnippetItem) => {
     try {
-      const resp = await fetch(snip.dataUrl);
-      const blob = await resp.blob();
+      const blob = new Blob([dataUrlBytes(snip.dataUrl)], { type: 'image/png' });
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
       setCopiedId(`${snip.id}_img`);
       setTimeout(() => setCopiedId(null), 1800);
@@ -65,8 +65,13 @@ export const PinnedSnippetsDock: React.FC<PinnedSnippetsDockProps> = ({
     setOcrBusyId(snip.id);
     try {
       const Tesseract = await import('tesseract.js');
-      const res = await Tesseract.recognize(snip.dataUrl, 'fra+eng');
-      const txt = (res.data?.text || '').trim();
+      const worker = await Tesseract.createWorker('fra+eng', 1, getLocalTesseractWorkerOptions());
+      let txt: string;
+      try {
+        txt = ((await worker.recognize(snip.dataUrl)).data?.text || '').trim();
+      } finally {
+        await worker.terminate();
+      }
       if (txt) {
         onUpdateSnippet(snip.id, { extractedText: txt });
         await navigator.clipboard.writeText(txt);

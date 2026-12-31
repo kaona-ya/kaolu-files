@@ -39,37 +39,37 @@ export const ANTI_USURPATION_PRESETS: AntiUsurpationPreset[] = [
     id: 'rental',
     get label() { return tx`Dossier Location Immobilière`; },
     get recipientPlaceholder() { return tx`Ex : agence immobilière / propriétaire`; },
-    defaultPurpose: 'Dossier de candidature location uniquement',
+    get defaultPurpose() { return tx`Dossier de candidature location uniquement`; },
   },
   {
     id: 'bank-loan',
     get label() { return tx`Banque / Crédit / Assurance`; },
     get recipientPlaceholder() { return tx`Ex : votre banque / un courtier`; },
-    defaultPurpose: 'Étude de dossier bancaire ou assurance uniquement',
+    get defaultPurpose() { return tx`Étude de dossier bancaire ou assurance uniquement`; },
   },
   {
     id: 'employment',
     get label() { return tx`Embauche / RH / Freelance`; },
     get recipientPlaceholder() { return tx`Ex : service RH de l’entreprise`; },
-    defaultPurpose: 'Constitution du dossier administratif RH uniquement',
+    get defaultPurpose() { return tx`Constitution du dossier administratif RH uniquement`; },
   },
   {
     id: 'administration',
     get label() { return tx`Administration / Mutuelle / École`; },
     get recipientPlaceholder() { return tx`Ex : préfecture / université`; },
-    defaultPurpose: 'Justificatif administratif strictement personnel',
+    get defaultPurpose() { return tx`Justificatif administratif strictement personnel`; },
   },
   {
     id: 'vehicle',
     get label() { return tx`Achat / Vente Véhicule`; },
     get recipientPlaceholder() { return tx`Ex : concessionnaire / acheteur`; },
-    defaultPurpose: 'Transaction véhicule uniquement — reproduction interdite',
+    get defaultPurpose() { return tx`Transaction véhicule uniquement — reproduction interdite`; },
   },
   {
     id: 'custom',
     get label() { return tx`Motif personnalisé`; },
     get recipientPlaceholder() { return tx`Nom précis du destinataire autorisé`; },
-    defaultPurpose: 'Toute autre utilisation est strictement interdite',
+    get defaultPurpose() { return tx`Toute autre utilisation est strictement interdite`; },
   },
 ];
 
@@ -128,14 +128,14 @@ export function buildAntiUsurpationStatement(cfg: AntiUsurpationConfig): {
   primaryLine: string;
   secondaryLine: string;
 } {
-  const recipientClean = cfg.recipient.trim() || 'DESTINATAIRE AUTORISÉ UNIQUEMENT';
+  const recipientClean = cfg.recipient.trim() || tx`DESTINATAIRE AUTORISÉ UNIQUEMENT`;
   const dateClean = cfg.dateStr.trim() || new Date().toLocaleDateString('fr-FR');
   const purposeClean =
-    cfg.purpose.trim() || 'Toute autre utilisation ou reproduction est interdite';
+    cfg.purpose.trim() || tx`Toute autre utilisation ou reproduction est interdite`;
 
   return {
-    primaryLine: `DOCUMENT EXCLUSIVEMENT DESTINÉ À : ${recipientClean.toUpperCase()} — LE ${dateClean}`,
-    secondaryLine: `${purposeClean} • Copie protégée contre l'usurpation d'identité`,
+    primaryLine: tx`DOCUMENT EXCLUSIVEMENT DESTINÉ À : ${recipientClean.toUpperCase()} — LE ${dateClean}`,
+    secondaryLine: tx`${purposeClean} • Copie protégée contre l'usurpation d'identité`,
   };
 }
 
@@ -561,7 +561,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
       }
     }
     pieceSummaryEntries.push({
-      label: config.dossierTitle || sourceDocs[0]?.name || 'Document principal',
+      label: config.dossierTitle || sourceDocs[0]?.name || tx`Document principal`,
       startPage,
       pagesCount: Math.max(1, runningPageNumber - startPage),
     });
@@ -631,7 +631,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
 
           const a4Page = masterPdf.addPage([pageW, pageH]);
           a4Page.drawText(
-            sanitizePdfWinAnsi(`Pièce ${idx + 1} — ${piece.pieceLabel}`),
+            sanitizePdfWinAnsi(tx`Pièce ${idx + 1} — ${piece.pieceLabel}`),
             {
               x: margin,
               y: pageH - 22,
@@ -675,7 +675,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
       color: rgb(cr, cg, cb),
     });
     coverPage.drawText(
-      sanitizePdfWinAnsi((config.dossierTitle || 'DOSSIER DE PIÈCES JUSTIFICATIVES').toUpperCase()),
+      sanitizePdfWinAnsi((config.dossierTitle || tx`DOSSIER DE PIÈCES JUSTIFICATIVES`).toUpperCase()),
       {
         x: 44,
         y: 786,
@@ -686,7 +686,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
     );
     coverPage.drawText(
       sanitizePdfWinAnsi(
-        `Destinataire autorisé : ${config.recipient || 'Usage strictement encadré'} • Date : ${
+        tx`Destinataire autorisé : ${config.recipient || tx`Usage strictement encadré`} • Date : ${
           config.dateStr || new Date().toLocaleDateString('fr-FR')
         }`
       ),
@@ -700,7 +700,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
     );
     if (config.applicantName.trim()) {
       coverPage.drawText(
-        sanitizePdfWinAnsi(`Titulaire du dossier : ${config.applicantName.trim()}`),
+        sanitizePdfWinAnsi(tx`Titulaire du dossier : ${config.applicantName.trim()}`),
         {
           x: 44,
           y: 740,
@@ -722,7 +722,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
       borderWidth: 1,
     });
     coverPage.drawText(
-      sanitizePdfWinAnsi('MENTION DE PROTECTION CONTRE L’USURPATION D’IDENTITÉ'),
+      sanitizePdfWinAnsi(tx`MENTION DE PROTECTION CONTRE L’USURPATION D’IDENTITÉ`),
       {
         x: 58,
         y: 672,
@@ -748,7 +748,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
     });
 
     // Table of Contents of Pieces
-    coverPage.drawText(sanitizePdfWinAnsi('SOMMAIRE DES PIÈCES JOINTES'), {
+    coverPage.drawText(sanitizePdfWinAnsi(tx`SOMMAIRE DES PIÈCES JOINTES`), {
       x: 44,
       y: 590,
       size: 11,
@@ -789,7 +789,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
 
     coverPage.drawText(
       sanitizePdfWinAnsi(
-        `Généré localement hors-ligne avec ${APP_NAME} — Aucune pièce transmise sur Internet.`
+        tx`Généré localement hors-ligne avec ${APP_NAME} — Aucune pièce transmise sur Internet.`
       ),
       {
         x: 44,
@@ -804,7 +804,7 @@ export async function buildAntiUsurpationDossierPdf(options: {
   onProgress?.(tx`Pose du filigrane…`);
   await stampAntiUsurpationOnPdfDoc(masterPdf, config, Boolean(coverPage));
 
-  masterPdf.setTitle(config.dossierTitle || 'Dossier Justificatif Protégé');
+  masterPdf.setTitle(config.dossierTitle || tx`Dossier Justificatif Protégé`);
   masterPdf.setSubject(buildAntiUsurpationStatement(config).primaryLine);
   masterPdf.setProducer(`${APP_NAME} Anti-Usurpation Studio (100% Offline)`);
 

@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { loadServices, cleanUrl } = require('../electron/services.cjs');
@@ -12,7 +14,7 @@ const none = '/nonexistent/services.json';
 
 test('without any value everything is empty: the features stay off', () => {
   assert.deepEqual(loadServices({ env: {}, file: none }), {
-    api: '', site: '', approvePage: '', downloadsUrl: '', bugRelay: '',
+    api: '', updateSources: [], site: '', approvePage: '', downloadsUrl: '', bugRelay: '',
   });
 });
 
@@ -26,9 +28,29 @@ test('values from the environment, derived addresses built from the site', () =>
     file: none,
   });
   assert.equal(s.api, 'https://api.example.com');
+  assert.deepEqual(s.updateSources, ['https://api.example.com']);
   assert.equal(s.approvePage, 'www.example.com/id/approve');
   assert.equal(s.downloadsUrl, 'https://www.example.com/downloads#kaona-files');
   assert.equal(s.bugRelay, 'https://relay.example.com/api/bug-report');
+});
+
+test('updates: the server and the address of its files, each once; nothing without a server', () => {
+  const sources = (env) => loadServices({ env, file: none }).updateSources;
+  const api = 'https://api.example.com';
+  assert.deepEqual(sources({ KAONA_API: api, KAONA_UPDATE_FILES_URL: 'https://files.example.com/' }), [api, 'https://files.example.com']);
+  assert.deepEqual(sources({ KAONA_API: api, KAONA_UPDATE_FILES_URL: `${api}/` }), [api]);
+  assert.deepEqual(sources({ KAONA_API: api, KAONA_UPDATE_FILES_URL: 'http://files.example.com' }), [api]);
+  assert.deepEqual(sources({ KAONA_UPDATE_FILES_URL: 'https://files.example.com' }), []);
+});
+
+test('the build stops when the address of the update files is missing', () => {
+  const script = fileURLToPath(new URL('../scripts/write-services-config.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [script], {
+    env: { ...process.env, KAONA_API: 'https://api.example.com', KAONA_UPDATE_FILES_URL: '' },
+    encoding: 'utf8',
+  });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /KAONA_UPDATE_FILES_URL/);
 });
 
 test('an unusable address is dropped, never widened', () => {

@@ -25,6 +25,8 @@ const ALLOWED = {
   'utils/invoiceAccountingEngine.ts': { text: 1, draw: 1 },
   'utils/mediaCompressor.ts': { text: 1, draw: 2 },
   'components/FormsAndSignersModal.tsx': { draw: 2 },
+  // Aperçu du PDF que Protéger vient de fabriquer, zones caviardées déjà appliquées.
+  'desk/pdfPreview.ts': { draw: 1 },
 };
 const CALLS = {
   render: /(?<!function )\brenderPageToCanvas\s*\(/g,

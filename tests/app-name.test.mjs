@@ -38,6 +38,8 @@ test('files that cannot read the brand config carry the same name', () => {
   assert.equal(pkg.build.deb.packageName, brand.appSlug);
   assert.ok(read('capacitor.config.ts').includes(`appName: '${name}'`));
   assert.ok(read('index.html').includes(`<title>${name}</title>`));
+  // Taskbar and Task Manager show the file description: the name alone.
+  assert.match(nsis, /FileDescription: APP_NAME,/);
   assert.equal(JSON.parse(read('public/manifest.webmanifest')).name, name);
   assert.match(read('ios/App/App/Info.plist'), new RegExp(`<key>CFBundleDisplayName</key>\\s*<string>${name}</string>`));
   assert.ok(read('ios/App/App/fr.lproj/InfoPlist.strings').includes(`"CFBundleDisplayName" = "${name}";`));

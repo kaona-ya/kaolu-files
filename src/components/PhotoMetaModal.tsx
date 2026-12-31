@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { AlertCircle, CheckCircle2, Image as ImageIcon, Loader2, MapPinOff, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { FileToolFrame, useDeskPage } from '../desk/pageHost';
 import { photoMetaErrorKey, photoMetaString, type PhotoMetaStringKey } from '../i18n/photoMetaStrings';
 import type { PhotoMetadataReport } from '../types/pdf';
 
@@ -50,6 +50,7 @@ function formatExifDate(s: string, locale: string): string {
 
 export const PhotoMetaModal: React.FC<PhotoMetaModalProps> = ({ paths, onClose, onDone, showToast }) => {
   const { language, localeBcp47 } = useI18n();
+  const page = useDeskPage();
   const P = useCallback(
     (key: PhotoMetaStringKey, vars?: Record<string, string | number>) => photoMetaString(language, key, vars),
     [language]
@@ -86,7 +87,7 @@ export const PhotoMetaModal: React.FC<PhotoMetaModalProps> = ({ paths, onClose, 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !progress) onClose();
+      if (!page && e.key === 'Escape' && !progress) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -129,8 +130,8 @@ export const PhotoMetaModal: React.FC<PhotoMetaModalProps> = ({ paths, onClose, 
     </span>
   );
 
-  return createPortal(
-    <div className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-6" role="dialog" aria-modal="true" aria-label={P('title')}>
+  return (
+    <FileToolFrame aria-label={P('title')}>
       <div className="k-glass w-full max-w-[1180px] h-[min(820px,92vh)] rounded-2xl border border-white/10 bg-[#0d1018] flex flex-col overflow-hidden">
         <div className="flex items-center gap-3 px-5 py-3 border-b border-white/8">
           <MapPinOff className="h-4 w-4 text-[var(--k-accent)]" />
@@ -139,7 +140,7 @@ export const PhotoMetaModal: React.FC<PhotoMetaModalProps> = ({ paths, onClose, 
             {P('items', { count: paths.length })} · {P('onlyFormats')}
             {infos && <span className={withLocation ? 'text-amber-200/90' : ''}> · {P('withLocation', { count: withLocation })}</span>}
           </div>
-          <button type="button" onClick={onClose} disabled={Boolean(progress)} className="ml-auto k-btn k-btn k-btn--icon--ghost p-1.5" aria-label={P('close')} title={P('close')}>
+          <button type="button" data-dialog-close onClick={onClose} disabled={Boolean(progress)} className="ml-auto k-btn k-btn k-btn--icon--ghost p-1.5" aria-label={P('close')} title={P('close')}>
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -259,7 +260,6 @@ export const PhotoMetaModal: React.FC<PhotoMetaModalProps> = ({ paths, onClose, 
           </button>
         </div>
       </div>
-    </div>,
-    document.body
+    </FileToolFrame>
   );
 };

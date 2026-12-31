@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { AlertCircle, Archive, File as FileIcon, Folder, Loader2, Lock, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { FileToolFrame, useDeskPage } from '../desk/pageHost';
 import { zipErrorKey, zipString, type ZipStringKey } from '../i18n/zipStrings';
 import { safetyString } from '../i18n/safetyStrings';
 import type { ZipEntryInfo } from '../types/pdf';
@@ -18,6 +18,7 @@ const extOf = (n: string) => (n.includes('.') ? n.split('.').pop()!.toLowerCase(
 export const ArchiveModal: React.FC<Props> = (props) => {
   const { mode, onClose, onDone, showToast } = props;
   const { language, localeBcp47 } = useI18n();
+  const page = useDeskPage();
   const Z = useCallback((key: ZipStringKey, vars?: Record<string, string | number>) => zipString(language, key, vars), [language]);
   const api = window.kaonaDesktop?.library;
   const [entries, setEntries] = useState<ZipEntryInfo[] | null>(null);
@@ -42,7 +43,7 @@ export const ArchiveModal: React.FC<Props> = (props) => {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !progress) onClose();
+      if (!page && e.key === 'Escape' && !progress) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -111,8 +112,8 @@ export const ArchiveModal: React.FC<Props> = (props) => {
   const progressText = progress ? (mode === 'create' ? Z('creating', { done: formatBytes(progress.done), total: formatBytes(progress.total) }) : `${progress.done} / ${progress.total}`) : '';
   const skippedMap = new Map(skipped.map((s) => [s.name, s.error]));
 
-  return createPortal(
-    <div className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-6" role="dialog" aria-modal="true" aria-label={mode === 'view' ? baseName(props.archivePath) : Z('compress')}>
+  return (
+    <FileToolFrame aria-label={mode === 'view' ? baseName(props.archivePath) : Z('compress')}>
       <div className={`k-glass w-full ${mode === 'view' ? 'max-w-[980px] h-[min(780px,92vh)]' : 'max-w-[460px]'} rounded-2xl border border-white/10 bg-[#0d1018] flex flex-col overflow-hidden`}>
         <div className="flex items-center gap-3 px-5 py-3 border-b border-white/8">
           <Archive className="h-4 w-4 text-[var(--k-accent)]" />
@@ -120,7 +121,7 @@ export const ArchiveModal: React.FC<Props> = (props) => {
           {mode === 'view' && entries && (
             <div className="text-xs text-white/45 shrink-0">{Z('entries', { count: entries.length, size: formatBytes(total) })}</div>
           )}
-          <button type="button" onClick={onClose} disabled={Boolean(progress)} className="ml-auto k-btn k-btn k-btn--icon--ghost p-1.5" aria-label={Z('close')} title={Z('close')}>
+          <button type="button" data-dialog-close onClick={onClose} disabled={Boolean(progress)} className="ml-auto k-btn k-btn k-btn--icon--ghost p-1.5" aria-label={Z('close')} title={Z('close')}>
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -235,7 +236,6 @@ export const ArchiveModal: React.FC<Props> = (props) => {
           </>
         )}
       </div>
-    </div>,
-    document.body
+    </FileToolFrame>
   );
 };

@@ -1,1 +1,3 @@
 *.sh text eol=lf
+vendor/kaolu-ui/** -text
+vendor/kaolu-ui/**/*.png binary

@@ -20,9 +20,9 @@
   <img src="docs/screenshots/editor.webp" alt="Un contrat de démonstration ouvert dans l'éditeur, avec les pages à gauche et le panneau de signature à droite" width="100%">
 </p>
 
-| Accueil : ouvrir, fusionner, scanner | OCR et export Markdown |
+| Accueil : ouvrir, créer, reprendre un fichier récent | Tous les outils |
 | --- | --- |
-| ![Écran d'accueil avec les outils rapides](docs/screenshots/home.webp) | ![Outil d'OCR et d'export en Markdown, texte brut ou JSON](docs/screenshots/markdown.webp) |
+| ![Écran d'accueil avec les fichiers récents](docs/screenshots/home.webp) | ![Page qui réunit tous les outils](docs/screenshots/tools.webp) |
 | **Compression des PDF, photos et vidéos** | |
 | ![Compresseur de PDF, photos et vidéos](docs/screenshots/compress.webp) | |
 
@@ -38,7 +38,8 @@
 - **Reconnaître le texte** d'un scan (OCR en français et en anglais) et l'exporter en Markdown, texte ou JSON.
 - **Alléger** les PDF, les photos et les vidéos, en retirant la position GPS et les métadonnées.
 - **Ranger ses fichiers** sur ordinateur : explorateur, recherche par nom, doublons, renommage par lot, place occupée sur le disque.
-- **Tout garder sur l'appareil** : aucun document n'est envoyé à un serveur.
+- **Envoyer** sur le réseau local, vers une autre copie de l'application ou un téléphone par QR code, et poser des fichiers de côté dans la petite fenêtre Drop Shelf.
+- **Tout garder sur l'appareil** : aucun document n'est envoyé à un serveur du développeur.
 
 ## Installer
 
@@ -87,6 +88,7 @@ Signaler une faille : [SECURITY.md](SECURITY.md). Contribuer : [CONTRIBUTING.md]
 - OCR scans (French and English) and export to Markdown, text or JSON.
 - Compress PDFs, photos and videos, and strip location and metadata.
 - Manage files on desktop: explorer, name search, duplicates, batch rename, disk usage.
+- Send files over the local network, to another copy of the app or to a phone with a QR code, and set files aside in the small Drop Shelf window.
 
 Downloads: [kaolu.lucasmoreau.fr/kaolu-files](https://kaolu.lucasmoreau.fr/kaolu-files). To build from source: `npm ci`, then `npm run electron:dev`.
 

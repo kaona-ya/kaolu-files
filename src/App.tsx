@@ -2,12 +2,14 @@ import { APP_NAME, APP_NAME_CAPS, APP_WORD, BRAND_NAME, BRAND_SLUG } from './con
 import { afterStartup, UPDATE_CHECK_AFTER_MS } from './utils/afterStartup';
 import { SERVICES } from './config/services';
 import { extractPastedFiles } from './utils/targetSize';
+import { createPortal } from 'react-dom';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
   confirmWork,
   placePill, playKaonaFilesSound, playKaonaSound, setupKaonaSoundListeners, showKaonaToast } from './utils/kaonaKit';
 import {
+  Minus,
   PenTool,
   Type,
   Calendar,
@@ -107,12 +109,23 @@ import {
   Loader2,
   ScanLine,
   House,
+  Inbox,
   PanelLeft,
   Files as FilesIcon,
   Share as ShareIcon,
   FolderInput,
   Star as StarIcon,
   CircleCheck,
+  Fingerprint,
+  Repeat,
+  Send,
+  Tag,
+  Book,
+  Image as ImageIcon,
+  FolderArchive,
+  PencilLine,
+  FileCog,
+  type LucideIcon,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import {
@@ -120,7 +133,7 @@ import {
   scanDocumentPages,
   type ScannedPage,
 } from './utils/documentScanner';
-import { ScanCaptureFx } from './components/ScanCaptureFx';
+import { ScanBloomFx } from './components/ScanBloomFx';
 import {
   DEFAULT_APPEARANCE_PREFS,
   PAGE_VISUAL_THEMES,
@@ -224,7 +237,7 @@ import {
 } from './components/mobile/LibrarySelectionSheets';
 import { mobileString } from './i18n/mobileStrings';
 import { nativeTabBar } from './utils/nativeTabBar';
-import { canShareFiles, saveFile, shareFiles } from './utils/fileOutput';
+import { canShareFiles, dataUrlBytes, saveFile, shareFiles } from './utils/fileOutput';
 import { installEdgeSwipeBack, useBackHandler } from './utils/edgeSwipeBack';
 import { nextFavoriteState, shareFileName } from './utils/librarySelection';
 import { MobileExploreView } from './components/mobile/MobileExploreView';
@@ -247,7 +260,31 @@ import { DocDetailsPanel } from './components/shell/DocDetailsPanel';
 import { ShellNavItem, ShellNavGroup } from './components/shell/ShellNav';
 import { shellString } from './i18n/shellStrings';
 import { leaveString, unsavedQuitQuestion, unsavedTabQuestion } from './i18n/leaveStrings';
-import { LibraryExplorer } from './components/LibraryExplorer';
+import { LibraryExplorer, type ExplorerTool } from './components/LibraryExplorer';
+import { AllToolsPage } from './desk/AllToolsPage';
+import { DiskPage } from './desk/DiskPage';
+import { OcrPage } from './desk/OcrPage';
+import { DuplicatesPage } from './desk/DuplicatesPage';
+import { FreeSpacePage } from './desk/FreeSpacePage';
+import { ConvertPage } from './desk/ConvertPage';
+import { DeskSidebar, type DeskNavGroup } from './desk/DeskSidebar';
+import { DESK_TOOLS, keep, readPins, type DeskBasePage, type DeskEntry, type DeskIcon, type DeskToolDef } from './desk/deskModel';
+import { deskText, type DeskKey } from './desk/deskStrings';
+import { FileToolPage, type FileToolId, type FileToolRequest } from './desk/FileToolPage';
+import { HomePage, type HomeRecent } from './desk/HomePage';
+import { MergePage } from './desk/MergePage';
+import { CompressPage } from './desk/CompressPage';
+import type { FilesRequest } from './desk/filesRequest';
+import { ProtectPage } from './desk/ProtectPage';
+import { DocHeader, DocListHead, DocPanel } from './desk/DocScreen';
+import { Seg } from './desk/parts';
+import { RenamePage } from './desk/RenamePage';
+import { SettingsPage } from './desk/SettingsPage';
+import { StartPage } from './desk/StartPage';
+import { SendPage, type SendTab } from './desk/SendPage';
+import { resolveAppearanceTokens } from './utils/appearanceEngine';
+import { isOwnDrag, SHELF_WAITS_MS, shelfLook, shelfOnDrag, useSharing } from './desk/sharing';
+import { AsPage, leavePage, type DeskPagePlace } from './desk/pageHost';
 import { libraryString } from './i18n/libraryStrings';
 import { diskString } from './i18n/diskStrings';
 import { dupString } from './i18n/dupStrings';
@@ -293,6 +330,19 @@ import { noticeString } from './i18n/noticeStrings';
 import { documentFileBase, shortFileName } from './utils/documentFileName';
 
 // ─── LAZY LOADED MODALS (Loaded on-demand to optimize bundle size & memory) ───
+/** Tools without an entry in the tool catalogue. */
+const DESK_ICONS: Record<string, LucideIcon> = {
+  organize: LayoutGrid,
+  stamps: Stamp,
+  properties: FileCog,
+  fingerprint: Fingerprint,
+  rename: PencilLine,
+  tags: Tag,
+  books: Book,
+  photo: ImageIcon,
+  zip: FolderArchive,
+};
+
 const SignatureModal = React.lazy(() =>
   import('./components/SignatureModal').then((m) => ({ default: m.SignatureModal }))
 );
@@ -435,6 +485,7 @@ import {
 import { fileFingerprint } from './utils/fileFingerprint';
 import { sealUi } from './i18n/sealStrings';
 import type { GeneratedTemplateResult } from './utils/templateLibraryEngine';
+import { askToShare } from './utils/dataConsent';
 import type { LocalAuditFinding } from './utils/pdfLocalAuditEngine';
 import { useI18n } from './i18n/I18nContext';
 import { getLanguageMeta, SUPPORTED_LANGUAGES } from './i18n/translations';
@@ -774,32 +825,29 @@ export default function App() {
   // Desktop window shell (three islands, foldable sidebar, details panel): every platform except
   // the native iOS / Android apps, which keep their own layout.
   const desktopShell = !Capacitor.isNativePlatform();
-  const windowControlsStyle = useMemo(() => resolveWindowControlsStyle(), []);
-  const [shellSideW, setShellSideW] = useState<number>(() =>
-    readStoredWidth('kaona:shell:sideW', DEFAULT_LEFT_SIDE_WIDTH, 220, 360)
-  );
-  const changeShellSideW = (next: number) => {
-    setShellSideW(next);
-    storeWidth('kaona:shell:sideW', next);
-  };
-  const [sidebarRail, setSidebarRail] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('kaona:shell:rail') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const toggleSidebarRail = useCallback(() => {
-    setSidebarRail((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('kaona:shell:rail', next ? '1' : '0');
-      } catch {
-        // Preference only.
-      }
-      return next;
-    });
+  // On a computer: the sidebar and one page at a time, tools included. Narrow windows keep the phone layout.
+  const deskLayout = desktopShell && !isMobileViewport;
+  const [deskPage, setDeskPage] = useState<DeskBasePage>('home');
+  const [deskToolHost, setDeskToolHost] = useState<HTMLDivElement | null>(null);
+  const [deskToolId, setDeskToolId] = useState<string | null>(null);
+  const [deskFolder, setDeskFolder] = useState<string | null>(null);
+  const [deskFiles, setDeskFiles] = useState<FileToolRequest | null>(null);
+  const [deskHanded, setDeskHanded] = useState<(FilesRequest & { page: DeskBasePage }) | null>(null);
+  const [deskStart, setDeskStart] = useState('');
+  const [deskConvert, setDeskConvert] = useState<{ paths: string[]; nonce: number }>({ paths: [], nonce: 0 });
+  const [libraryNonce, setLibraryNonce] = useState(0);
+  const [sendTab, setSendTab] = useState<SendTab>('near');
+  const [deskPins, setDeskPins] = useState(readPins);
+  const [narrowDesk, setNarrowDesk] = useState(() => typeof window !== 'undefined' && window.innerWidth < 1040);
+  useEffect(() => {
+    const onSize = () => setNarrowDesk(window.innerWidth < 1040);
+    window.addEventListener('resize', onSize);
+    return () => window.removeEventListener('resize', onSize);
   }, []);
+  /** Tool waiting for the document that the file picker will open. */
+  const pendingDeskTool = useRef<string | null>(null);
+  const windowControlsStyle = useMemo(() => resolveWindowControlsStyle(), []);
+  const [deskSide, setDeskSide] = useState<{ width: number; rail: boolean }>({ width: 256, rail: false });
   // The Windows window is transparent and rounded by the page; square again once maximized.
   const roundWindow =
     desktopShell && Boolean(window.kaonaDesktop?.isDesktop) && /Windows/i.test(navigator.userAgent) && !winState.isMaximized && !winState.isFullScreen;
@@ -811,20 +859,6 @@ export default function App() {
   }, [roundWindow]);
   const [selectedRecentId, setSelectedRecentId] = useState<string | null>(null);
   useTooltipLayer(desktopShell);
-  // Ctrl+B (Cmd+B on a Mac) folds the sidebar into its icon rail, except while typing
-  const shellSidebarShown = desktopShell && (pages.length === 0 || activeStudioModule === 'library');
-  useEffect(() => {
-    if (!shellSidebarShown) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'b') return;
-      const el = e.target as HTMLElement | null;
-      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
-      e.preventDefault();
-      toggleSidebarRail();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [shellSidebarShown, toggleSidebarRail]);
   const [libraryPane, setLibraryPane] = useState<'files' | 'tools'>(() => {
     try {
       return localStorage.getItem('kaona:library:pane') === 'tools' ? 'tools' : 'files';
@@ -832,23 +866,21 @@ export default function App() {
       return 'files';
     }
   });
+  const openDeskPageRef = useRef<(page: DeskBasePage) => void>(() => {});
   const selectLibraryPane = useCallback((pane: 'files' | 'tools') => {
+    if (deskLayout) {
+      openDeskPageRef.current(pane === 'files' ? 'files' : 'home');
+      return;
+    }
     setLibraryPane(pane);
     try {
       localStorage.setItem('kaona:library:pane', pane);
     } catch {
       // Preference only.
     }
-  }, []);
-  // Clean-up entries of the sidebar and of the Tools page: each opens its function in the Files pane.
-  const [cleanupLaunch, setCleanupLaunch] = useState<{ action: 'disk' | 'duplicates' | 'free'; nonce: number } | null>(null);
-  const launchCleanup = useCallback(
-    (action: 'disk' | 'duplicates' | 'free') => {
-      selectLibraryPane('files');
-      setCleanupLaunch({ action, nonce: Date.now() });
-    },
-    [selectLibraryPane]
-  );
+  }, [deskLayout]);
+  // Clean-up entries of the command palette and of the Tools page.
+  const launchCleanup = useCallback((action: 'disk' | 'duplicates' | 'free') => openDeskPageRef.current(action === 'duplicates' ? 'dup' : action), []);
   const [tabs, setTabs] = useState<WorkspaceTabItem[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>('');
   const [recentDocs, setRecentDocs] = useState<RecentDocumentEntry[]>(() => {
@@ -1620,6 +1652,18 @@ export default function App() {
         },
         ...filtered,
       ].slice(0, 12);
+      try {
+        localStorage.setItem(RECENT_DOCS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleForgetRecentDoc = useCallback((id: string) => {
+    setRecentDocs((prev) => {
+      const next = prev.filter((r) => r.id !== id);
       try {
         localStorage.setItem(RECENT_DOCS_STORAGE_KEY, JSON.stringify(next));
       } catch {
@@ -3408,6 +3452,7 @@ export default function App() {
 
   const handleHandoffCurrentDocToDesktop = useCallback(async () => {
     if (sourceDocs.length === 0 || isHandoffToDesktopBusy) return;
+    if (!(await askToShare('websiteContent'))) return;
     setIsHandoffToDesktopBusy(true);
     try {
       const primary = sourceDocs[0];
@@ -5248,7 +5293,7 @@ export default function App() {
     const currentPage = pages[activePageIndex];
     if (!currentPage) return;
     try {
-      const auditUuid = `KAONA-${Date.now().toString(36).toUpperCase()}`;
+      const auditUuid = `KAOLU-${Date.now().toString(36).toUpperCase()}`;
       const badgeDataUrl = await renderCryptoSealCartoucheDataUrl(
         cryptoSeal,
         await printedFingerprint(),
@@ -5963,27 +6008,30 @@ export default function App() {
   const handleReceiveQrScanPhoto = useCallback(
     async (dataUrl: string, scanTarget: 'scan-modal' | 'append-page') => {
       try {
-        const resp = await fetch(dataUrl);
-        const blob = await resp.blob();
         const fileName = `Scan-Mobile-A4-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.jpg`;
-        const file = new File([blob], fileName, { type: blob.type || 'image/jpeg' });
+        const file = new File([dataUrlBytes(dataUrl)], fileName, { type: dataUrl.slice(5, dataUrl.indexOf(';')) || 'image/jpeg' });
         const dt = new DataTransfer();
         dt.items.add(file);
+        // On the computer the tool waits for the document: opening one closes the tool already shown.
+        if (deskLayout && scanTarget === 'scan-modal') pendingDeskTool.current = 'straighten';
         await handleFilesSelected(dt.files, pages.length > 0 ? 'merge' : 'new-tab');
         setQrBridgeOpen(false);
-        if (scanTarget === 'scan-modal') {
+        if (!deskLayout && scanTarget === 'scan-modal') {
           setSmartStudioTab('smartphone-scan');
           setSmartStudioOpen(true);
         }
         showToast(
           noticeString(language, 'mobileScan')
         );
+        return true;
       } catch (err) {
+        pendingDeskTool.current = null;
         console.error('QR scan receive failed:', err);
         showToast(tx`Erreur lors de la réception de la photo mobile`);
+        return false;
       }
     },
-    [handleFilesSelected, pages.length, language, showToast]
+    [deskLayout, handleFilesSelected, pages.length, language, showToast]
   );
 
   const handleReceiveQrQuickNote = useCallback(
@@ -6513,14 +6561,14 @@ export default function App() {
         } else if (e.key === 'F5') {
           e.preventDefault();
           setPresentationStageOpen(true);
-        } else if (e.key === '?') {
+        } else if (e.key === '?' && !deskLayout) {
           e.preventDefault();
           setShortcutsOpen((v) => !v);
         }
       } else if (e.key === 'F5' && !anyModalOpen && pages.length > 0) {
         e.preventDefault();
         setPresentationStageOpen(true);
-      } else if (e.key === '?' && !isInput && !anyModalOpen) {
+      } else if (e.key === '?' && !deskLayout && !isInput && !anyModalOpen) {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
       }
@@ -6549,6 +6597,7 @@ export default function App() {
       window.removeEventListener('blur', onBlur);
     };
   }, [
+    deskLayout,
     commandPaletteOpen,
     settingsModalOpen,
     sigModalOpen,
@@ -7805,6 +7854,306 @@ export default function App() {
     );
   }, [commandPaletteActions]);
 
+  // ── The window on a computer: one page at a time ──
+  const D = (key: DeskKey) => deskText(language, key);
+  const D2 = (key: DeskKey, vars: Record<string, string>) => deskText(language, key, vars);
+  const utilityPages: Record<UtilityTab, string[]> = {
+    converter: ['images', 'booklet'],
+    'ocr-md': ['pageText', 'markdown'],
+    'magic-scan': ['clean'],
+    security: ['password', 'strip'],
+    qrcode: ['qr'],
+    stamps: ['stamps'],
+    watermark: ['watermark'],
+    metadata: ['properties'],
+  };
+  const studioPages: Record<SmartStudioTab, string[]> = {
+    'smartphone-scan': ['straighten'],
+    'fonts-colors': ['fonts'],
+    tables: ['tables'],
+    'facturx-files': ['einvoice', 'attachments'],
+    'recto-verso': ['idCard'],
+    'smart-split': ['split'],
+  };
+  const enterprisePages: Record<EnterpriseTab, string[]> = { 'crypto-seal': ['certificate', 'seal'], forms: ['fill'], 'legal-bates': ['numbers'] };
+  // Each tool that opens as a page: the pages it can be, and how it closes.
+  const deskWindows: Array<{ ids: string[]; open: boolean; close: () => void }> = [
+    {
+      ids: [settingsInitialSection === 'export' ? 'export' : 'settings'],
+      open: settingsModalOpen,
+      close: () => {
+        setSettingsModalOpen(false);
+        setSettingsInitialSection(undefined);
+      },
+    },
+    { ids: ['organize'], open: organizerOpen, close: () => setOrganizerOpen(false) },
+    { ids: ['compare'], open: compareModalOpen, close: () => setCompareModalOpen(false) },
+    { ids: utilityPages[utilityTab], open: utilitiesOpen, close: () => setUtilitiesOpen(false) },
+    { ids: enterprisePages[enterpriseTab], open: enterpriseModalOpen, close: () => setEnterpriseModalOpen(false) },
+    { ids: studioPages[smartStudioTab], open: smartStudioOpen, close: () => setSmartStudioOpen(false) },
+    { ids: ['batch'], open: batchStudioOpen, close: () => setBatchStudioOpen(false) },
+    { ids: ['check'], open: aiAuditOpen, close: () => setAiAuditOpen(false) },
+    { ids: ['word'], open: officeExportOpen, close: () => setOfficeExportOpen(false) },
+    { ids: ['slides'], open: presentationDecorOpen, close: () => setPresentationDecorOpen(false) },
+    { ids: ['initials'], open: autoParapheurOpen, close: () => setAutoParapheurOpen(false) },
+    { ids: [formsSignersTab === 'acroform' ? 'form' : 'signers'], open: formsSignersOpen, close: () => setFormsSignersOpen(false) },
+    { ids: ['slidesOut'], open: presExportOpen, close: () => setPresExportOpen(false) },
+    { ids: ['templates'], open: templateGalleryOpen, close: () => setTemplateGalleryOpen(false) },
+    { ids: ['hide'], open: autoRedactOpen, close: () => setAutoRedactOpen(false) },
+    { ids: ['print'], open: printModalOpen, close: () => setPrintModalOpen(false) },
+    { ids: ['invoices'], open: invoiceAccountingOpen, close: () => setInvoiceAccountingOpen(false) },
+  ];
+  const shownWindow = deskLayout ? deskWindows.find((w) => w.open) : undefined;
+  const shownToolId = shownWindow ? (deskToolId && shownWindow.ids.includes(deskToolId) ? deskToolId : shownWindow.ids[0]) : null;
+  const documentShown = pages.length > 0 && activeStudioModule !== 'library';
+  const closeDeskTools = () => deskWindows.forEach((w) => w.open && w.close());
+
+  // A tool that opens takes the place of the one shown.
+  const openWindows = deskWindows.map((w, i) => (w.open ? i : -1)).filter((i) => i >= 0);
+  const openBefore = useRef<number[]>([]);
+  useEffect(() => {
+    const fresh = openWindows.find((i) => !openBefore.current.includes(i));
+    openBefore.current = openWindows;
+    if (!deskLayout) return;
+    if (openWindows.length === 0) setDeskToolId(null);
+    if (fresh !== undefined && openWindows.length > 1) deskWindows.forEach((w, i) => i !== fresh && w.open && w.close());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openWindows.join(), deskLayout]);
+  // Opening another document leaves the tool shown.
+  const documentBefore = useRef(activeTabId);
+  useEffect(() => {
+    const changed = documentBefore.current !== activeTabId;
+    documentBefore.current = activeTabId;
+    if (deskLayout && changed && activeTabId) closeDeskTools();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTabId]);
+
+  const openDeskPage = (page: DeskBasePage, before?: () => void) =>
+    leavePage(() => {
+      closeDeskTools();
+      pendingDeskTool.current = null;
+      before?.();
+      setActiveStudioModule('library');
+      setDeskPage(page);
+    });
+  openDeskPageRef.current = (page) => openDeskPage(page);
+  // Sending has a page of its own: the two windows that others open lead to it.
+  useEffect(() => {
+    if (!deskLayout || (!lanTransferOpen && !qrBridgeOpen)) return;
+    const tab: SendTab = qrBridgeOpen ? 'phone' : 'near';
+    setLanTransferOpen(false);
+    setQrBridgeOpen(false);
+    openDeskPage('send', () => setSendTab(tab));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deskLayout, lanTransferOpen, qrBridgeOpen]);
+  useEffect(() => {
+    if (!deskLayout || (!antiUsurpationOpen && !mediaCompressorOpen)) return;
+    const page = antiUsurpationOpen ? 'protect' : 'compress';
+    setAntiUsurpationOpen(false);
+    setMediaCompressorOpen(false);
+    openDeskPage(page);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deskLayout, antiUsurpationOpen, mediaCompressorOpen]);
+  useEffect(() => {
+    if (!deskLayout || !searchableOcrOpen) return;
+    setSearchableOcrOpen(false);
+    openDeskPage('ocr');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deskLayout, searchableOcrOpen]);
+  /** Files chosen in Files: the tool's page gets them, by path or as copies. */
+  const takeToTool = async (tool: ExplorerTool, entries: FileToolRequest['entries'], existingByDir?: Map<string, string[]>) => {
+    if (tool === 'convert') return openDeskPage('convert', () => setDeskConvert((c) => ({ paths: entries.map((e) => e.path), nonce: c.nonce + 1 })));
+    if (tool !== 'merge' && tool !== 'compress' && tool !== 'protect' && tool !== 'send') return openFileTool(tool, entries, existingByDir);
+    if (tool === 'send') {
+      await window.kaonaDesktop?.sharing?.sendFromFiles(entries.map((e) => e.path));
+      return openDeskPage('send', () => setSendTab((tab) => (tab === 'phone' ? 'near' : tab)));
+    }
+    const files: File[] = [];
+    for (const entry of entries) {
+      const read = await window.kaonaDesktop?.library?.readFile?.(entry.path);
+      if (read?.ok && read.bytes) files.push(new File([read.bytes as BlobPart], read.name ?? entry.name));
+      else showToast(D2(read?.error === 'too-large' ? 'tooHeavy' : 'badFile', { name: entry.name }));
+    }
+    if (files.length > 0) openDeskPage(tool, () => setDeskHanded({ page: tool, files, nonce: Date.now() }));
+  };
+
+  // The right-click menu of the computer and the Drop Shelf lead to a page, with their files.
+  const takeAsked = async () => {
+    const api = window.kaonaDesktop?.sharing;
+    const asked = await api?.takeTool();
+    if (!api || !asked) return;
+    if (asked.tool === 'send') return openDeskPage('send', () => setSendTab((tab) => (tab === 'phone' ? 'near' : tab)));
+    if (asked.tool === 'convert') return openDeskPage('convert', () => setDeskConvert((c) => ({ paths: asked.files.map((f) => f.path), nonce: c.nonce + 1 })));
+    if (asked.tool === 'shelf') return;
+    const page = asked.tool;
+    const files: File[] = [];
+    for (const f of asked.files) {
+      const read = await api.readHanded(f.id);
+      if (read.ok && read.bytes) files.push(new File([read.bytes as BlobPart], read.name ?? f.name));
+      else showToast(D2(read.error === 'too-large' ? 'tooHeavy' : 'badFile', { name: f.name }));
+    }
+    if (files.length > 0) openDeskPage(page, () => setDeskHanded({ page, files, nonce: Date.now() }));
+  };
+  const takeAskedRef = useRef(takeAsked);
+  takeAskedRef.current = takeAsked;
+  useEffect(() => {
+    if (!deskLayout) return;
+    void takeAskedRef.current();
+    return window.kaonaDesktop?.sharing?.onTool(() => void takeAskedRef.current());
+  }, [deskLayout]);
+
+  // Files dragged over the window: the shelf comes, and leaves again if nothing was put on it.
+  useEffect(() => {
+    const api = window.kaonaDesktop?.sharing;
+    if (!api || !deskLayout || !shelfOnDrag()) return;
+    if (isDraggingExternalFiles) {
+      void api.dragging(true);
+      return;
+    }
+    const timer = window.setTimeout(() => void api.dragging(false), SHELF_WAITS_MS);
+    return () => window.clearTimeout(timer);
+  }, [deskLayout, isDraggingExternalFiles]);
+
+  const waiting = useSharing();
+  useEffect(() => {
+    if (desktopShell) void window.kaonaDesktop?.sharing?.setShelfLook(shelfLook(resolveAppearanceTokens(theme, appearancePrefs).bgHex));
+  }, [theme, appearancePrefs]);
+
+  const pickDocument = () => (tabs.length > 0 ? openNewTabInputRef : openFileInputRef).current?.click();
+  const deskPlain: Record<string, () => void> = {
+    organize: () => setOrganizerOpen(true),
+    stamps: () => {
+      setUtilityTab('stamps');
+      setUtilitiesOpen(true);
+    },
+    properties: () => {
+      setUtilityTab('metadata');
+      setUtilitiesOpen(true);
+    },
+  };
+  const deskAction = (def: DeskToolDef): (() => void) | undefined => (def.catalog ? toolsCatalog.find((c) => c.id === def.catalog)?.onRun : deskPlain[def.id]);
+  const openFileTool = (id: FileToolId, entries: FileToolRequest['entries'] = [], existingByDir?: Map<string, string[]>) =>
+    openDeskPage('filetool', () => setDeskFiles({ id, entries, existingByDir, nonce: Date.now() }));
+  const runDeskTool = (def: DeskToolDef) => {
+    if (def.files) {
+      openFileTool(def.id as FileToolId);
+      return;
+    }
+    if (def.needsDoc && pages.length === 0) {
+      openDeskPage('start', () => setDeskStart(def.id));
+      return;
+    }
+    leavePage(() => {
+      closeDeskTools();
+      setDeskToolId(def.id);
+      if (def.needsDoc) setActiveStudioModule('develop');
+      deskAction(def)?.();
+    });
+  };
+  const pickForTool = (id: string) => {
+    pendingDeskTool.current = id;
+    const input = openFileInputRef.current;
+    input?.addEventListener('cancel', () => (pendingDeskTool.current = null), { once: true });
+    input?.click();
+  };
+  // The document asked for by a tool is open: the tool starts.
+  useEffect(() => {
+    const def = pages.length > 0 ? DESK_TOOLS.find((x) => x.id === pendingDeskTool.current) : undefined;
+    if (!def) return;
+    const timer = window.setTimeout(() => {
+      pendingDeskTool.current = null;
+      runDeskTool(def);
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pages.length, activeTabId]);
+
+  const deskEntries = new Map<string, DeskEntry>();
+  if (deskLayout) {
+    const add = (id: string, icon: DeskIcon, name: string, note: string, run: () => void) => deskEntries.set(id, { id, icon, name, note, run });
+    add('open', FolderOpen, D('tOpen'), D('nOpen'), () => leavePage(pickDocument));
+    add('blank', FilePlus2, D('tBlank'), D('nBlank'), () => leavePage(() => void handleCreateBlankTab()));
+    if (hasQrBridge) add('phone', Smartphone, D('tPhone'), D('nPhone'), () => openDeskPage('send', () => setSendTab('phone')));
+    add('home', House, shellString(language, 'home'), D('homeSub'), () => openDeskPage('home'));
+    if (hasDesktopLibrary) add('files', FolderOpen, libraryString(language, 'tabFiles'), D('nFiles'), () => openDeskPage('files'));
+    add('all', LayoutGrid, D('allTools'), D('searchTools'), () => openDeskPage('all'));
+    add('merge', FilesIcon, D('merge'), D('nMerge'), () => openDeskPage('merge'));
+    add('compress', Minimize2, D('compress'), D('nCompress'), () => openDeskPage('compress'));
+    if (hasDesktopLibrary) add('convert', Repeat, D('convert'), D('nConvert'), () => openDeskPage('convert', () => setDeskConvert((c) => ({ paths: [], nonce: c.nonce + 1 }))));
+    add('protect', ShieldCheck, D('protect'), D('nProtect'), () => openDeskPage('protect'));
+    if (window.kaonaDesktop?.sharing) add('shelf', Inbox, 'Drop Shelf', D('nShelf'), () => void window.kaonaDesktop?.sharing?.toggleShelf());
+    if (hasLanTransfer || hasQrBridge) add('send', Send, D('send'), D('nSend'), () => openDeskPage('send'));
+    if (hasDesktopLibrary) {
+      add('disk', PieChart, diskString(language, 'button'), D('nDisk'), () => openDeskPage('disk', () => setDeskFolder(null)));
+      add('dup', Copy, dupString(language, 'button'), D('nDup'), () => openDeskPage('dup', () => setDeskFolder(null)));
+      add('free', Sparkles, cleanupString(language, 'button'), D('nFree'), () => openDeskPage('free'));
+    }
+    for (const def of DESK_TOOLS) {
+      if (def.files ? !hasDesktopLibrary : !deskAction(def)) continue;
+      const icon = toolsCatalog.find((c) => c.id === def.catalog)?.icon ?? DESK_ICONS[def.id];
+      add(def.id, icon, D(def.name), D(def.note), () => runDeskTool(def));
+    }
+  }
+  const deskNav: DeskNavGroup[] = !deskLayout
+    ? []
+    : [
+        { label: shellString(language, 'groupLibrary'), items: ['home', 'files', 'shelf'] },
+        { label: shellString(language, 'groupTools'), items: ['all', 'merge', 'compress', 'convert', 'protect', 'send', ...deskPins] },
+        { label: shellString(language, 'groupCleanup'), items: ['disk', 'dup', 'free'] },
+      ]
+        .map((g) => ({
+          label: g.label,
+          items: g.items.flatMap((id) => {
+            const entry = deskEntries.get(id);
+            return entry ? [{ ...entry, pinned: deskPins.includes(id), count: id === 'shelf' ? waiting.shelf.count : undefined }] : [];
+          }),
+        }))
+        .filter((g) => g.items.length > 0);
+  const pinDeskTool = (id: string) => {
+    const next = deskPins.includes(id) ? deskPins.filter((x) => x !== id) : [...deskPins, id];
+    setDeskPins(next);
+    keep('pins', next);
+  };
+  const deskPageId = shownToolId ?? (documentShown ? activeTabId : deskPage === 'filetool' ? (deskFiles?.id ?? 'all') : deskPage === 'start' ? deskStart : deskPage);
+  const deskNavIds = new Set(deskNav.flatMap((g) => g.items.map((x) => x.id)));
+  const deskActive =
+    deskPageId === 'settings' || deskPageId === activeTabId || deskNavIds.has(deskPageId) ? deskPageId : documentShown ? activeTabId : deskPageId === 'library' ? 'home' : 'all';
+
+  let deskToolPlace: DeskPagePlace | null = null;
+  if (shownToolId && deskToolHost) {
+    const entry = deskEntries.get(shownToolId);
+    const inNav = shownToolId === 'settings';
+    deskToolPlace = {
+      host: deskToolHost,
+      title: entry?.name ?? (shownToolId === 'export' ? t('export.exportNow') : D('settings')),
+      note: entry?.note,
+      back: inNav ? undefined : { label: D('back'), onClick: () => leavePage(closeDeskTools) },
+    };
+  }
+
+  const deskRecents: HomeRecent[] = !deskLayout
+    ? []
+    : recentDocs.map((r) => {
+        const kept = libraryEntries.find((e) => (r.filePath ? e.filePath === r.filePath : e.name === r.name));
+        return {
+          id: r.id,
+          name: r.name,
+          ext: r.ext,
+          when: r.lastOpenedAt,
+          cover: kept?.coverDataUrl,
+          favorite: kept?.isFavorite,
+          open: () => leavePage(() => void handleReopenRecentDoc(r)),
+          toggleFavorite: kept ? () => void handleToggleLibraryFavorite(kept.id, !kept.isFavorite) : undefined,
+          remove: () => handleForgetRecentDoc(r.id),
+        };
+      });
+  const deskDocuments = tabs.map((tb) => ({ id: tb.id, name: tb.title || 'Document', dirty: tb.id === activeTabId ? activeTabIsDirty : Boolean(tb.isDirty) }));
+  // From the palette too, a page with unfinished work asks before it is left. Settings choices stay on the page.
+  const deskPaletteActions = deskLayout
+    ? commandPaletteActions.map((a) => (a.id.startsWith('set-') ? a : { ...a, onExecute: () => leavePage(a.onExecute) }))
+    : commandPaletteActions;
+
+
   const filteredToolsCatalog = useMemo(() => {
     const q = toolsFilterQuery.trim().toLowerCase();
     if (!q) return toolsCatalog;
@@ -7812,6 +8161,494 @@ export default function App() {
       `${item.title} ${item.desc} ${item.keywords}`.toLowerCase().includes(q)
     );
   }, [toolsCatalog, toolsFilterQuery]);
+
+  /** Exports from a button, which shows the work and how it ended. */
+  const exportFrom = (btn: HTMLButtonElement) => {
+    if (btn.dataset.kaonaBusy) return;
+    void confirmWork(btn, async (c) => {
+      const outcome = await handleExportNow();
+      if (outcome === 'failed') throw new Error('export');
+      if (outcome === 'not-written') c?.reset();
+    }, {
+      busy: t('export.exporting'),
+      done: t('motion.exported'),
+      fail: t('motion.failed'),
+      // handleExportNow plays "done" itself (also used by the keyboard shortcut)
+      sound: false,
+    }).catch(() => {});
+  };
+  const twoPageRow = spreadTwoPageMode && !continuousScrollMode;
+  // Pages, outline and notes: a panel of their own on the phone, a narrow column of the document on a computer.
+  const leftPanel = !zenMode && !leftSidebarCollapsed && (
+            <aside
+              style={{
+                width: isMobileViewport ? 'min(286px, 86vw)' : deskLayout ? undefined : `${leftSideWidth}px`,
+                paddingTop: isMobileViewport
+                  ? 'calc(var(--k-safe-top, 0px) + 10px)'
+                  : undefined,
+                paddingBottom: isMobileViewport
+                  ? 'calc(var(--k-safe-bottom, 0px) + 1rem)'
+                  : undefined,
+              }}
+              data-list={leftSidebarMode}
+              className={deskLayout ? 'desk-pl' : "k-glass-side k-side--doc max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:bg-[#0b0d14]/96 relative border-r flex flex-col shrink-0 md:pt-2"}
+            >
+              {!deskLayout && (
+                <>
+              {/* Kaolu Brand Header + Collapse Left Panel Button */}
+              <div className="flex items-center justify-between px-3.5 pt-1 pb-3">
+                <div className="brand px-1 pb-0">
+                  <img
+                    src="./app-icon.png"
+                    alt=""
+                    className="brand__logo pointer-events-none"
+                  />
+                  <span>
+                    {BRAND_NAME} <span className="brand__light">{APP_WORD}</span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLeftSidebarCollapsed(true)}
+                  className="rounded-lg p-1 text-[var(--k-dim)] hover:text-white hover:bg-white/10 transition"
+                  title={tx`Masquer le panneau gauche ([)`}
+                >
+                  <PanelLeftClose className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {/* Primary Open & Merge Buttons */}
+              <div className="px-3 pb-3 space-y-1.5 border-b border-white/8">
+                <button
+                  type="button"
+                  onClick={() => openNewTabInputRef.current?.click()}
+                  className="k-btn k-btn k-btn--icon--soft w-full justify-start py-2 px-3"
+                  title={t('welcome.openFileDesc')}
+                >
+                  <FolderOpen className="h-4 w-4" />
+                  <span className="truncate">{t('sidebar.open')}…</span>
+                  <ShortcutKeys value="Ctrl+O" className="ms-auto" />
+                </button>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => mergeFileInputRef.current?.click()}
+                    className="k-btn text-xs py-1.5"
+                    title={t('welcome.mergeDesc')}
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    <span className="truncate">{t('sidebar.merge')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrganizerOpen(true)}
+                    className="k-btn text-xs py-1.5"
+                    title="Visual Page Organizer"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    <span className="truncate">
+                      {t('sidebar.grid')} ({pages.length})
+                    </span>
+                  </button>
+                </div>
+              </div>
+                </>
+              )}
+
+              {/* 3-Tab Toggle Header: Pages | Bookmarks | Review Notes */}
+              <div className="px-3 pt-2 pb-1.5 space-y-1.5">
+                {deskLayout ? (
+                  <DocListHead
+                    language={language}
+                    value={leftSidebarMode}
+                    counts={{ pages: pages.length, bookmarks: bookmarks.length, notes: reviewAnnotations.length }}
+                    onChange={(id) => {
+                      setLeftSidebarMode(id);
+                      // The column has two widths: the page is fitted again once it has the new one.
+                      requestAnimationFrame(() => requestAnimationFrame(() => fitPageToViewport(true)));
+                    }}
+                    onGrid={() => setOrganizerOpen(true)}
+                    onBlank={() => handleInsertBlankPage(activePageIndex)}
+                    onMerge={() => mergeFileInputRef.current?.click()}
+                    onCopyAll={handleCloneEntireDocument}
+                  />
+                ) : (
+                <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-black/30 p-0.5 border border-white/8">
+                  <button
+                    type="button"
+                    onClick={() => setLeftSidebarMode('pages')}
+                    className={`rounded-md py-1 px-1 text-[10.5px] font-medium transition truncate ${
+                      leftSidebarMode === 'pages'
+                        ? 'bg-white/10 text-[var(--k-fg)]'
+                        : 'text-[var(--k-dim)] hover:text-white'
+                    }`}
+                  >
+                    {V('pagesTab', { count: pages.length })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLeftSidebarMode('bookmarks')}
+                    className={`rounded-md py-1 px-1 text-[10.5px] font-medium transition truncate ${
+                      leftSidebarMode === 'bookmarks'
+                        ? 'bg-white/10 text-[var(--k-fg)]'
+                        : 'text-[var(--k-dim)] hover:text-white'
+                    }`}
+                    title={t('sidebar.bookmarks')}
+                  >
+                    {t('side.outline', { count: bookmarks.length })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLeftSidebarMode('notes')}
+                    className={`rounded-md py-1 px-1 text-[10.5px] font-medium transition truncate ${
+                      leftSidebarMode === 'notes'
+                        ? 'bg-white/10 text-[var(--k-fg)]'
+                        : 'text-[var(--k-dim)] hover:text-white'
+                    }`}
+                    title={tx`Notes Post-it, surlignages et commentaires de relecture`}
+                  >
+                    {V('notesTab', { count: reviewAnnotations.length })}
+                  </button>
+                </div>
+                )}
+
+                {leftSidebarMode === 'pages' ? !deskLayout && (
+                  <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleClonePage(activePageIndex)}
+                      title={`${t('sidebar.clone')} (${shortcutLabel('Ctrl+D')})`}
+                      className="k-btn py-1 px-2 text-[11px] justify-center"
+                    >
+                      + {t('sidebar.clone')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInsertBlankPage(activePageIndex)}
+                      className="k-btn py-1 px-2 text-[11px] justify-center"
+                    >
+                      {t('sidebar.blankPage')}
+                    </button>
+                  </div>
+                ) : leftSidebarMode === 'bookmarks' ? (
+                  <div className="flex items-center justify-between px-0.5 pt-0.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-widest text-[var(--k-dim)]">
+                      {t('sidebar.bookmarks')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const label = `${t('sidebar.bookmarks')} P.${activePageIndex + 1}`;
+                        setCustomBookmarks((prev) => [
+                          ...prev,
+                          {
+                            id: `bm_custom_${Date.now()}`,
+                            title: label,
+                            pageIndex: activePageIndex,
+                            level: 0,
+                            isCustom: true,
+                          },
+                        ]);
+                      }}
+                      className="k-btn py-0.5 px-2 text-[11px]"
+                    >
+                      + P.{activePageIndex + 1}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-1 px-0.5 pt-0.5">
+                    <label className="flex items-center gap-1.5 text-[10.5px] text-[var(--k-muted)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={notesOnlyUnresolved}
+                        onChange={(e) => setNotesOnlyUnresolved(e.target.checked)}
+                        className="h-3 w-3 accent-[var(--k-accent)]"
+                      />
+                      <span>{tx`Non résolues`}</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleExportReviewSheetMarkdown}
+                      disabled={reviewAnnotations.length === 0}
+                      className="k-btn py-0.5 px-2 text-[10.5px]"
+                      title={tx`Exporter toutes les notes et surlignages en fiche Markdown (.md)`}
+                    >
+                      {tx`Exporter .md`}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Scrollable Page Thumbnails OR Clickable Bookmarks OR Review Notes */}
+              <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-2">
+                {leftSidebarMode === 'pages' ? (
+                  pages.map((p, idx) => {
+                    const srcDoc = sourceDocs.find((s) => s.id === p.sourceDocId);
+                    const annCount = annotations.filter((a) => a.pageId === p.id).length;
+                    return (
+                      <PageThumbnail
+                        key={p.id}
+                        index={idx}
+                        total={pages.length}
+                        page={p}
+                        sourceDoc={srcDoc}
+                        magic={magic}
+                        isActive={idx === activePageIndex}
+                        annotations={annotations}
+                        annotationCount={annCount}
+                        compact={true}
+                        slim={deskLayout}
+                        onSelect={() => {
+                          navigateToPage(idx);
+                        }}
+                        onClone={() => handleClonePage(idx)}
+                        onRotate={() => handleRotatePage(idx)}
+                        onDelete={() => handleDeletePage(idx)}
+                        onMoveUp={() => idx > 0 && handleMovePage(idx, idx - 1)}
+                        onMoveDown={() =>
+                          idx < pages.length - 1 && handleMovePage(idx, idx + 1)
+                        }
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setContextMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            kind: 'thumbnail',
+                            pageIdx: idx,
+                          });
+                        }}
+                      />
+                    );
+                  })
+                ) : leftSidebarMode === 'bookmarks' ? (
+                  bookmarks.length === 0 ? (
+                    <div className="k-glass-card p-3.5 text-center text-xs text-[var(--k-dim)] space-y-2">
+                      <p>{t('sidebar.noBookmarks')}</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomBookmarks((prev) => [
+                            ...prev,
+                            {
+                              id: `bm_custom_${Date.now()}`,
+                              title: `${t('sidebar.bookmarks')} — P.${activePageIndex + 1}`,
+                              pageIndex: activePageIndex,
+                              level: 0,
+                              isCustom: true,
+                            },
+                          ]);
+                        }}
+                        className="k-btn k-btn--soft w-full text-[11px] py-1.5 justify-center"
+                      >
+                        + P.{activePageIndex + 1}
+                      </button>
+                    </div>
+                  ) : (
+                    bookmarks.map((bm) => {
+                      const isCurrent = bm.pageIndex === activePageIndex;
+                      return (
+                        <div
+                          key={bm.id}
+                          onClick={() => {
+                            navigateToPage(bm.pageIndex);
+                          }}
+                          style={{ marginInlineStart: `${bm.level * 10}px` }}
+                          className={`k-glass-card group flex items-center justify-between px-3 py-2 text-xs cursor-pointer transition ${
+                            isCurrent
+                              ? 'border-[var(--k-accent)] bg-[rgba(var(--k-accent-rgb),0.15)]'
+                              : 'hover:border-white/20'
+                          }`}
+                        >
+                          <div className="truncate pr-2">
+                            <span
+                              className={`font-medium ${
+                                isCurrent
+                                  ? 'text-[var(--k-accent)] font-semibold'
+                                  : 'text-white/90'
+                              }`}
+                            >
+                              {bm.title}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-mono text-[var(--k-muted)]">
+                              P.{bm.pageIndex + 1}
+                            </span>
+                            {bm.isCustom && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setCustomBookmarks((prev) =>
+                                    prev.filter((x) => x.id !== bm.id)
+                                  );
+                                }}
+                                className="opacity-0 group-hover:opacity-100 text-rose-400 hover:text-rose-300 p-0.5"
+                              >
+                                <XIcon className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )
+                ) : (
+                  (() => {
+                    const visibleNotes = reviewAnnotations.filter(
+                      ({ ann }) => !notesOnlyUnresolved || !ann.noteResolved
+                    );
+                    if (visibleNotes.length === 0) {
+                      return (
+                        <div className="k-glass-card p-3.5 text-center text-xs text-[var(--k-dim)] space-y-2">
+                          <p>{tx`Aucune note ou surlignage sur ce document.`}</p>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTool('sticky-note')}
+                            className="k-btn k-btn--soft w-full text-[11px] py-1.5 justify-center"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
+                            <span>{tx`Poser une Note (N)`}</span>
+                          </button>
+                        </div>
+                      );
+                    }
+                    return visibleNotes.map(({ ann, pageIndex }) => {
+                      const isSel = ann.id === selectedAnnotationId;
+                      const label =
+                        ann.type === 'sticky-note'
+                          ? ann.noteResolved
+                            ? tx`Résolue`
+                            : 'Note'
+                          : ann.type === 'highlight'
+                          ? tx`Surligné`
+                          : ann.type === 'underline'
+                          ? tx`Souligné`
+                          : ann.type === 'strikethrough'
+                          ? tx`Barré`
+                          : tx`Légende`;
+                      return (
+                        <div
+                          key={ann.id}
+                          onClick={() => {
+                            navigateToPage(pageIndex);
+                            setSelectedAnnotationId(ann.id);
+                          }}
+                          className={`k-glass-card p-2.5 text-xs cursor-pointer transition space-y-1 ${
+                            isSel
+                              ? 'border-[var(--k-accent)] bg-[rgba(var(--k-accent-rgb),0.14)]'
+                              : 'hover:border-white/20'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--k-accent)]">
+                              {label}
+                            </span>
+                            <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-mono text-[var(--k-muted)]">
+                              P.{pageIndex + 1}
+                            </span>
+                          </div>
+                          <p className="text-[11.5px] text-white/85 line-clamp-2 leading-snug">
+                            {touchedByRedaction(ann, annotations)
+                              ? safetyString(language, 'coveredPassage')
+                              : (ann.text || ann.snappedText || tx`(Zone annotée)`).trim()}
+                          </p>
+                          {(ann.noteAuthor || (ann.noteReplies && ann.noteReplies.length > 0)) && (
+                            <div className="flex items-center justify-between text-[10px] text-[var(--k-dim)] pt-0.5">
+                              <span className="truncate">{ann.noteAuthor || ''}</span>
+                              {ann.noteReplies && ann.noteReplies.length > 0 && (
+                                <span>{ann.noteReplies.length}{' '}{tx`rép.`}</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    });
+                  })()
+                )}
+              </div>
+
+              {!deskLayout && (
+                <>
+              {/* Bottom Sidebar Footer */}
+              <div className="p-3 border-t border-white/8 space-y-1.5 bg-black/20">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleCloneEntireDocument}
+                    className="k-btn text-[11px] py-1.5 px-2 justify-center"
+                    title={`${t('sidebar.clone')} PDF (2×)`}
+                  >
+                    <Copy className="h-3 w-3 text-[var(--k-accent)] shrink-0" />
+                    <span className="truncate">2× PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeTabId) handleCloseTab(activeTabId);
+                    }}
+                    className="k-btn k-btn--ghost text-[11px] py-1.5 px-2 justify-center"
+                    title={t('tabs.closeTab')}
+                  >
+                    <XIcon className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{t('sidebar.home')}</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsInitialSection('app');
+                      setSettingsModalOpen(true);
+                    }}
+                    className={`k-btn flex-1 min-w-0 justify-start py-2 px-3 text-xs ${
+                      settingsModalOpen ? 'is-active' : ''
+                    }`}
+                    title={`${t('app.settings')} (${shortcutLabel('Ctrl+,')})`}
+                  >
+                    <Settings className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{t('app.settings')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBugReportOpen(true)}
+                    className="k-btn k-btn--icon py-2 px-2.5 text-xs shrink-0 text-white/75 hover:text-amber-200"
+                    title={t('bugReport.title')}
+                    aria-label={t('bugReport.title')}
+                  >
+                    <Bug className="h-3.5 w-3.5 shrink-0" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Sidebar Resize Handle */}
+              <div
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  const startX = e.clientX;
+                  const startW = leftSideWidth;
+                  const onMove = (ev: PointerEvent) => {
+                    setLeftSideWidth(
+                      Math.max(200, Math.min(360, startW + (ev.clientX - startX)))
+                    );
+                  };
+                  const onUp = () => {
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', onUp);
+                  };
+                  window.addEventListener('pointermove', onMove);
+                  window.addEventListener('pointerup', onUp);
+                }}
+                onDoubleClick={() => setLeftSideWidth(DEFAULT_LEFT_SIDE_WIDTH)}
+                className="absolute top-0 bottom-0 -right-1 w-2 cursor-col-resize hover:bg-[var(--k-accent)]/40 transition z-20"
+              />
+                </>
+              )}
+            </aside>
+          );
 
   return (
     <div
@@ -7822,7 +8659,7 @@ export default function App() {
         ) {
           return;
         }
-        if (e.dataTransfer.types.includes('Files')) {
+        if (e.dataTransfer.types.includes('Files') && !isOwnDrag()) {
           e.preventDefault();
           externalDragDepthRef.current += 1;
           setIsDraggingExternalFiles(true);
@@ -7862,7 +8699,7 @@ export default function App() {
         e.preventDefault();
         externalDragDepthRef.current = 0;
         setIsDraggingExternalFiles(false);
-        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0 && !isOwnDrag()) {
           handleFilesSelected(e.dataTransfer.files, 'replace');
         }
       }}
@@ -7995,7 +8832,7 @@ export default function App() {
                 </>
               )}
             </div>
-          ) : desktopShell && pages.length === 0 ? null : (
+          ) : deskLayout || (desktopShell && pages.length === 0) ? null : (
             <>
               <span>{pages.length > 0 ? metadata.title || APP_NAME : t('app.untitled')}</span>
               {pages.length > 0 && (
@@ -8203,153 +9040,204 @@ export default function App() {
         </div>
       )}
 
-      {/* WELCOME HUB WHEN NO DOCUMENT IS OPEN OR WHEN LIBRARY TAB IS ACTIVE */}
-      {pages.length === 0 || activeStudioModule === 'library' ? (
-        <div
-          className={`relative z-10 flex-1 min-h-0 flex overflow-hidden${
-            desktopShell
-              ? ` k-gshell${sidebarRail ? ' is-rail' : ''}${
-                  hasDesktopLibrary && libraryPane === 'files' ? ' is-files' : ''
-                }`
-              : ''
-          }`}
-        >
-          {desktopShell ? (
-          <aside
-            className="hidden md:flex k-island k-side"
-            aria-label={APP_NAME}
-            style={{ '--k-side-w': `${shellSideW}px` } as React.CSSProperties}
-          >
-            {!sidebarRail && (
-              <EdgeGrip
-                edge="end"
-                width={shellSideW}
-                min={220}
-                max={360}
-                initial={DEFAULT_LEFT_SIDE_WIDTH}
-                onChange={changeShellSideW}
-              />
-            )}
-            {!sidebarRail && (
-              <div className="brand k-side__brand">
-                <img src="./app-icon.png" alt="" className="brand__logo pointer-events-none" />
-                <span>
-                  {BRAND_NAME} <span className="brand__light">{APP_WORD}</span>
-                </span>
-              </div>
-            )}
-
-            {pages.length > 0 && (
-              <ShellNavItem
-                icon={FileText}
-                label={metadata.title || 'Document'}
-                rail={sidebarRail}
-                onClick={() => setActiveStudioModule('develop')}
-              />
-            )}
-
-            <button
-              type="button"
-              onClick={() => openFileInputRef.current?.click()}
-              data-k-cmd="file-open"
-              className="k-liquid k-liquid--accent k-cta"
-              aria-label={sidebarRail ? t('sidebar.open') : undefined}
-              data-k-tip={sidebarRail ? t('sidebar.open') : t('welcome.openFileDesc')}
-              data-k-tip-side={sidebarRail ? 'end' : undefined}
-              data-k-tip-kbd={sidebarRail ? 'Ctrl O' : undefined}
-            >
-              <FolderOpen aria-hidden="true" />
-              <span className="k-nav__l k-lab">{t('sidebar.open')}</span>
-              <ShortcutKeys value="Ctrl O" className="k-nav__kbd" />
-            </button>
-
-            <nav className="k-nav">
-              <ShellNavGroup label={shellString(language, 'groupLibrary')}>
-                <ShellNavItem
-                  icon={House}
-                  label={shellString(language, 'home')}
-                  rail={sidebarRail}
-                  active={!(hasDesktopLibrary && libraryPane === 'files')}
-                  ariaCurrent={!(hasDesktopLibrary && libraryPane === 'files')}
-                  onClick={() => selectLibraryPane('tools')}
-                  cmd="nav-home"
-                />
-                {hasDesktopLibrary && (
-                  <ShellNavItem
-                    icon={FolderOpen}
-                    label={libraryString(language, 'tabFiles')}
-                    rail={sidebarRail}
-                    active={libraryPane === 'files'}
-                    ariaCurrent={libraryPane === 'files'}
-                    onClick={() => selectLibraryPane('files')}
-                    cmd="nav-files"
-                  />
-                )}
-              </ShellNavGroup>
-              {hasDesktopLibrary && (
-                <ShellNavGroup label={shellString(language, 'groupCleanup')}>
-                  <ShellNavItem icon={PieChart} label={diskString(language, 'button')} rail={sidebarRail} onClick={() => launchCleanup('disk')} cmd="clean-disk-map" />
-                  <ShellNavItem icon={Copy} label={dupString(language, 'button')} rail={sidebarRail} onClick={() => launchCleanup('duplicates')} cmd="clean-duplicates" />
-                  <ShellNavItem icon={Sparkles} label={cleanupString(language, 'button')} rail={sidebarRail} onClick={() => launchCleanup('free')} cmd="clean-free-space" />
-                </ShellNavGroup>
-              )}
-              <ShellNavGroup label={shellString(language, 'groupTools')}>
-                <ShellNavItem icon={FilePlus2} label={t('welcome.newBlank')} rail={sidebarRail} onClick={handleCreateBlankTab} cmd="file-new-blank" />
-                <ShellNavItem icon={FilesIcon} label={t('welcome.merge')} rail={sidebarRail} onClick={() => mergeFileInputRef.current?.click()} cmd="file-merge" />
-                <ShellNavItem
-                  icon={ScanText}
-                  label={t('welcome.scanA4')}
-                  rail={sidebarRail}
-                  cmd="tool-scan-a4"
-                  onClick={() => {
-                    setSmartStudioTab('smartphone-scan');
-                    setSmartStudioOpen(true);
-                  }}
-                />
-                <ShellNavItem icon={ShieldAlert} label={t('welcome.idWatermark')} rail={sidebarRail} onClick={() => setAntiUsurpationOpen(true)} cmd="tool-anti-usurpation" />
-                <ShellNavItem icon={Minimize2} label={t('mediaComp.shortTitle')} rail={sidebarRail} onClick={() => setMediaCompressorOpen(true)} cmd="tool-media-compress" />
-              </ShellNavGroup>
-            </nav>
-
-            <div className="k-side__foot">
-              <ShellNavItem
-                icon={Settings}
-                label={t('app.settings')}
-                rail={sidebarRail}
-                active={settingsModalOpen}
-                cmd="app-settings"
-                onClick={() => {
+      {/* ON A COMPUTER: SIDEBAR, THEN THE DOCUMENT OR ONE PAGE. ELSEWHERE THESE BOXES ARE NOT THERE. */}
+      <div className={deskLayout ? 'desk' : 'contents'} style={{ '--desk-side-w': `${deskSide.width}px` } as React.CSSProperties}>
+        {deskLayout && !zenMode && (
+          <DeskSidebar
+            language={language}
+            active={deskActive}
+            groups={deskNav}
+            documents={deskDocuments}
+            onDocument={(id) =>
+              leavePage(() => {
+                closeDeskTools();
+                handleSwitchTab(id);
+              })
+            }
+            onCloseDocument={(id) => handleCloseTab(id)}
+            onOpen={() => leavePage(pickDocument)}
+            onSettings={() =>
+              leavePage(() => {
+                closeDeskTools();
+                setSettingsInitialSection('app');
+                setSettingsModalOpen(true);
+              })
+            }
+            onQuit={window.kaonaDesktop ? () => handleOutsideCloseRequest(true) : undefined}
+            onUnpin={pinDeskTool}
+            onEditShortcuts={() => setShortcutsOpen(true)}
+            onLayout={setDeskSide}
+            rail={deskSide.rail || narrowDesk}
+            updateReady={Boolean(updateCheckResult?.available)}
+          />
+        )}
+        <div className={deskLayout ? `desk__main${shownWindow ? ' has-tool' : ''}` : 'contents'}>
+          <div className={deskLayout ? 'desk__base' : 'contents'}>
+      {deskLayout && !documentShown ? (
+        <>
+          {deskPage === 'files' && hasDesktopLibrary ? (
+            <LibraryExplorer
+              onOpenPath={handleOpenLibraryPath}
+              onOpenPayload={handleOpenLibraryPayload}
+              onTool={(tool, entries, existingByDir) => void takeToTool(tool, entries, existingByDir)}
+              onFolderTool={(tool, folder) => openDeskPage(tool, () => setDeskFolder(folder))}
+              reloadNonce={libraryNonce}
+              showToast={showToast}
+            />
+          ) : deskPage === 'all' ? (
+            <AllToolsPage language={language} entries={deskEntries} pins={deskPins} onPin={pinDeskTool} />
+          ) : deskPage === 'merge' ? (
+            <MergePage language={language} asked={deskHanded?.page === 'merge' ? deskHanded : null} onOpenPdf={handleOpenGeneratedPdfInNewTab} onSaveBytes={saveThenTell} showToast={showToast} />
+          ) : deskPage === 'ocr' ? (
+            <OcrPage
+              language={language}
+              asked={deskHanded?.page === 'ocr' ? deskHanded : null}
+              sourceDocs={sourceDocs}
+              pages={pages}
+              annotations={annotations}
+              activePageIndex={activePageIndex}
+              scans={scannedPageIndices}
+              docTitle={outputTitle}
+              onApply={(docs, words, count) => {
+                handleApplySearchableDocs(docs, words, count);
+                setActiveStudioModule('develop');
+              }}
+              onSaveBytes={saveThenTell}
+              showToast={showToast}
+            />
+          ) : deskPage === 'compress' ? (
+            <CompressPage language={language} asked={deskHanded?.page === 'compress' ? deskHanded : null} onOpenPdf={handleOpenGeneratedPdfInNewTab} onSaveBytes={saveThenTell} showToast={showToast} />
+          ) : deskPage === 'protect' ? (
+            <ProtectPage
+              language={language}
+              asked={deskHanded?.page === 'protect' ? deskHanded : null}
+              sourceDocs={sourceDocs}
+              pages={pages}
+              annotations={annotations}
+              docTitle={outputTitle}
+              applicantName={cryptoSeal.signerFullName || ''}
+              onHideParts={() => deskEntries.get('hide')?.run()}
+              onOpenPdf={handleOpenGeneratedPdfInNewTab}
+              onSaveBytes={saveThenTell}
+              showToast={showToast}
+            />
+          ) : deskPage === 'convert' && hasDesktopLibrary ? (
+            <ConvertPage language={language} asked={deskConvert} onChanged={() => setLibraryNonce((n) => n + 1)} showToast={showToast} />
+          ) : deskPage === 'send' ? (
+            <SendPage
+              language={language}
+              tab={sendTab}
+              onTab={setSendTab}
+              showToast={showToast}
+              near={
+                hasLanTransfer ? (
+                  <Suspense fallback={null}>
+                    <LanTransferModal isOpen onClose={() => openDeskPage('home')} />
+                  </Suspense>
+                ) : undefined
+              }
+              phone={
+                hasQrBridge ? (
+                  <Suspense fallback={null}>
+                    <WirelessQrBridgeModal
+                      isOpen
+                      onClose={() => openDeskPage('home')}
+                      onReceiveSignature={handleReceiveQrSignature}
+                      onReceiveScanPhoto={handleReceiveQrScanPhoto}
+                      onRemoteNavigate={(dir) => {
+                        if (pages.length === 0) return;
+                        navigateToPage(dir === 'next' ? activePageIndex + 1 : activePageIndex - 1);
+                      }}
+                      onReceiveQuickNote={handleReceiveQrQuickNote}
+                    />
+                  </Suspense>
+                ) : undefined
+              }
+            />
+          ) : deskPage === 'disk' && hasDesktopLibrary ? (
+            <DiskPage language={language} asked={deskFolder} onDone={() => setLibraryNonce((n) => n + 1)} onFree={() => openDeskPage('free')} showToast={showToast} />
+          ) : deskPage === 'dup' && hasDesktopLibrary ? (
+            <DuplicatesPage language={language} asked={deskFolder} onDone={() => setLibraryNonce((n) => n + 1)} showToast={showToast} />
+          ) : deskPage === 'free' && hasDesktopLibrary ? (
+            <FreeSpacePage language={language} showToast={showToast} />
+          ) : deskPage === 'filetool' && deskFiles?.id === 'rename' ? (
+            <RenamePage key={deskFiles.nonce} language={language} asked={deskFiles.entries} existingByDir={deskFiles.existingByDir} onChanged={() => setLibraryNonce((n) => n + 1)} showToast={showToast} />
+          ) : deskPage === 'filetool' && deskFiles && deskEntries.get(deskFiles.id) ? (
+            <FileToolPage
+              key={deskFiles.nonce}
+              language={language}
+              request={deskFiles}
+              tool={deskEntries.get(deskFiles.id)!}
+              onLeave={() => openDeskPage('files')}
+              onChanged={() => setLibraryNonce((n) => n + 1)}
+              showToast={showToast}
+            />
+          ) : deskPage === 'start' && deskEntries.get(deskStart) ? (
+            <StartPage language={language} tool={deskEntries.get(deskStart)!} onBack={() => openDeskPage('all')} onPick={() => pickForTool(deskStart)} />
+          ) : deskPage === 'library' ? (
+            <div className="ku-main desk-library" data-testid="desk-library">
+              <WelcomeHub
+                recentDocs={recentDocs}
+                libraryEntries={libraryEntries}
+                onOpenFile={pickDocument}
+                onCreateBlankPdf={handleCreateBlankTab}
+                onMergeFiles={() => openDeskPage('merge')}
+                hideQuickTools
+                sourcesSlot={folderSourcesAvailable ? <SourcesPanel onOpenFile={handleOpenSourceFile} showToast={showToast} /> : undefined}
+                onOpenSmartphoneScan={() => deskEntries.get('straighten')?.run()}
+                onOpenMarkdownStudio={() => deskEntries.get('markdown')?.run()}
+                onLoadDemoContract={handleLoadSampleContract}
+                onReopenRecent={handleReopenRecentDoc}
+                onReopenLibraryEntry={handleReopenLibraryEntry}
+                onToggleLibraryFavorite={handleToggleLibraryFavorite}
+                onRemoveLibraryEntry={handleRemoveLibraryEntry}
+                onClearRecents={handleClearRecentDocs}
+                onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+                onOpenLanguageSettings={() => {
                   setSettingsInitialSection('app');
                   setSettingsModalOpen(true);
                 }}
+                desktopShell
+                selectedRecentId={selectedRecent?.id ?? null}
+                onSelectRecent={(entry) => setSelectedRecentId(entry.id)}
               />
-              <div className="k-side__tools">
-              <button
-                type="button"
-                onClick={() => setBugReportOpen(true)}
-                className="k-aura k-aura--sm k-aura--icon k-aura--ghost"
-                aria-label={t('bugReport.title')}
-                data-k-tip={t('bugReport.title')}
-                data-k-tip-side={sidebarRail ? 'end' : undefined}
-              >
-                <Bug aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={toggleSidebarRail}
-                className="k-aura k-aura--sm k-aura--icon k-aura--ghost k-fold"
-                aria-label={shellString(language, sidebarRail ? 'expand' : 'collapse')}
-                aria-expanded={!sidebarRail}
-                data-k-tip={shellString(language, sidebarRail ? 'expand' : 'collapse')}
-                data-k-tip-kbd="Ctrl B"
-                data-k-tip-side={sidebarRail ? 'end' : undefined}
-              >
-                <PanelLeft aria-hidden="true" />
-              </button>
-              </div>
+              {selectedRecent && (
+                <DocDetailsPanel
+                  entry={selectedRecent}
+                  coverDataUrl={selectedRecentCover}
+                  language={language}
+                  localeBcp47={localeBcp47}
+                  onOpen={(entry) => void handleReopenRecentDoc(entry)}
+                  onSign={(entry) => {
+                    void handleReopenRecentDoc(entry).then(() => {
+                      setSigModalCategory('signature');
+                      setSigModalOpen(true);
+                    });
+                  }}
+                  onCompress={() => setMediaCompressorOpen(true)}
+                />
+              )}
             </div>
-          </aside>
           ) : (
+            <HomePage
+              language={language}
+              locale={localeBcp47}
+              title={shellString(language, 'home')}
+              entries={deskEntries}
+              recents={deskRecents}
+              onClearRecents={handleClearRecentDocs}
+              onSeeAll={() => openDeskPage('library')}
+              session={
+                resumableSessionInfo
+                  ? { title: resumableSessionInfo.tabTitles.join(' · '), onResume: () => void handleResumeSavedSession(), onDismiss: () => void handleDismissSavedSession() }
+                  : null
+              }
+            />
+          )}
+        </>
+      ) : pages.length === 0 || activeStudioModule === 'library' ? (
+        <div className="relative z-10 flex-1 min-h-0 flex overflow-hidden">
+          {!desktopShell && (
           <aside className="hidden md:flex k-glass-side border-r w-[var(--k-side-w)] flex-col shrink-0 pt-2">
             <div className="px-3.5 pt-1 pb-2">
               <div className="brand px-1 pb-2">
@@ -8472,17 +9360,8 @@ export default function App() {
                 ? undefined
                 : { paddingTop: 'calc(var(--k-safe-top, 0px) + var(--k-winbar-h, 0px) + 4px)' }
             }
-            className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden${desktopShell ? ' k-island k-main' : ''}`}
+            className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
           >
-            {desktopShell && sidebarRail && (
-              <div className="brand k-main__brand">
-                <img src="./app-icon.png" alt="" className="brand__logo pointer-events-none" />
-                <span>
-                  {BRAND_NAME} <span className="brand__light">{APP_WORD}</span>
-                </span>
-              </div>
-            )}
-
             {/* Native iOS / Android top bar: the suite wordmark (.brand), Settings live in the tab bar */}
             <div className={`k-mbar ${mobileTabsShown ? 'hidden' : 'flex md:hidden'} items-center justify-between shrink-0`}>
               <div className="brand brand--bar">
@@ -8525,11 +9404,6 @@ export default function App() {
               </div>
             )}
 
-            {hasDesktopLibrary && libraryPane === 'files' ? (
-              <div className={`hidden md:flex flex-1 min-h-0${desktopShell ? '' : ' border-t border-white/8'}`}>
-                <LibraryExplorer onOpenPath={handleOpenLibraryPath} onOpenPayload={handleOpenLibraryPayload} showToast={showToast} launch={cleanupLaunch} />
-              </div>
-            ) : null}
 
             <div
               ref={mobileScrollRef}
@@ -8714,26 +9588,9 @@ export default function App() {
             )}
           </div>
 
-          {/* Home: the recent document picked in the list. The Files explorer has its own preview. */}
-          {desktopShell && !isMobileViewport && !(hasDesktopLibrary && libraryPane === 'files') && selectedRecent && (
-            <DocDetailsPanel
-              entry={selectedRecent}
-              coverDataUrl={selectedRecentCover}
-              language={language}
-              localeBcp47={localeBcp47}
-              onOpen={(entry) => void handleReopenRecentDoc(entry)}
-              onSign={(entry) => {
-                void handleReopenRecentDoc(entry).then(() => {
-                  setSigModalCategory('signature');
-                  setSigModalOpen(true);
-                });
-              }}
-              onCompress={() => setMediaCompressorOpen(true)}
-            />
-          )}
         </div>
       ) : (
-        <div className="relative z-10 flex-1 min-h-0 flex overflow-hidden">
+        <div className={deskLayout ? `desk-page desk-docpage${!zenMode && !rightSidebarCollapsed ? ' has-aside' : ''}` : 'relative z-10 flex-1 min-h-0 flex overflow-hidden'} data-testid={deskLayout ? 'desk-document' : undefined}>
           {/* Mobile Drawer Backdrop when Left or Right Sidebar is opened on phone */}
           {isMobileViewport && !zenMode && (!leftSidebarCollapsed || !rightSidebarCollapsed) && (
             <div
@@ -8745,459 +9602,18 @@ export default function App() {
             />
           )}
 
-          {/* LEFT GLASS SIDEBAR: COLLAPSIBLE ([) + PAGES | BOOKMARKS | REVIEW NOTES */}
-          {!zenMode && !leftSidebarCollapsed && (
-            <aside
-              style={{
-                width: isMobileViewport ? 'min(286px, 86vw)' : `${leftSideWidth}px`,
-                paddingTop: isMobileViewport
-                  ? 'calc(var(--k-safe-top, 0px) + 10px)'
-                  : undefined,
-                paddingBottom: isMobileViewport
-                  ? 'calc(var(--k-safe-bottom, 0px) + 1rem)'
-                  : undefined,
-              }}
-              className="k-glass-side k-side--doc max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:bg-[#0b0d14]/96 relative border-r flex flex-col shrink-0 md:pt-2"
-            >
-              {/* Kaolu Brand Header + Collapse Left Panel Button */}
-              <div className="flex items-center justify-between px-3.5 pt-1 pb-3">
-                <div className="brand px-1 pb-0">
-                  <img
-                    src="./app-icon.png"
-                    alt=""
-                    className="brand__logo pointer-events-none"
-                  />
-                  <span>
-                    {BRAND_NAME} <span className="brand__light">{APP_WORD}</span>
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setLeftSidebarCollapsed(true)}
-                  className="rounded-lg p-1 text-[var(--k-dim)] hover:text-white hover:bg-white/10 transition"
-                  title={tx`Masquer le panneau gauche ([)`}
-                >
-                  <PanelLeftClose className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              {/* Primary Open & Merge Buttons */}
-              <div className="px-3 pb-3 space-y-1.5 border-b border-white/8">
-                <button
-                  type="button"
-                  onClick={() => openNewTabInputRef.current?.click()}
-                  className="k-btn k-btn k-btn--icon--soft w-full justify-start py-2 px-3"
-                  title={t('welcome.openFileDesc')}
-                >
-                  <FolderOpen className="h-4 w-4" />
-                  <span className="truncate">{t('sidebar.open')}…</span>
-                  <ShortcutKeys value="Ctrl+O" className="ms-auto" />
-                </button>
-
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => mergeFileInputRef.current?.click()}
-                    className="k-btn text-xs py-1.5"
-                    title={t('welcome.mergeDesc')}
-                  >
-                    <FilePlus2 className="h-3.5 w-3.5" />
-                    <span className="truncate">{t('sidebar.merge')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setOrganizerOpen(true)}
-                    className="k-btn text-xs py-1.5"
-                    title="Visual Page Organizer"
-                  >
-                    <LayoutGrid className="h-3.5 w-3.5" />
-                    <span className="truncate">
-                      {t('sidebar.grid')} ({pages.length})
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {/* 3-Tab Toggle Header: Pages | Bookmarks | Review Notes */}
-              <div className="px-3 pt-2 pb-1.5 space-y-1.5">
-                <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-black/30 p-0.5 border border-white/8">
-                  <button
-                    type="button"
-                    onClick={() => setLeftSidebarMode('pages')}
-                    className={`rounded-md py-1 px-1 text-[10.5px] font-medium transition truncate ${
-                      leftSidebarMode === 'pages'
-                        ? 'bg-white/10 text-[var(--k-fg)]'
-                        : 'text-[var(--k-dim)] hover:text-white'
-                    }`}
-                  >
-                    {V('pagesTab', { count: pages.length })}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLeftSidebarMode('bookmarks')}
-                    className={`rounded-md py-1 px-1 text-[10.5px] font-medium transition truncate ${
-                      leftSidebarMode === 'bookmarks'
-                        ? 'bg-white/10 text-[var(--k-fg)]'
-                        : 'text-[var(--k-dim)] hover:text-white'
-                    }`}
-                    title={t('sidebar.bookmarks')}
-                  >
-                    {t('side.outline', { count: bookmarks.length })}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLeftSidebarMode('notes')}
-                    className={`rounded-md py-1 px-1 text-[10.5px] font-medium transition truncate ${
-                      leftSidebarMode === 'notes'
-                        ? 'bg-white/10 text-[var(--k-fg)]'
-                        : 'text-[var(--k-dim)] hover:text-white'
-                    }`}
-                    title={tx`Notes Post-it, surlignages et commentaires de relecture`}
-                  >
-                    {V('notesTab', { count: reviewAnnotations.length })}
-                  </button>
-                </div>
-
-                {leftSidebarMode === 'pages' ? (
-                  <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => handleClonePage(activePageIndex)}
-                      title={`${t('sidebar.clone')} (${shortcutLabel('Ctrl+D')})`}
-                      className="k-btn py-1 px-2 text-[11px] justify-center"
-                    >
-                      + {t('sidebar.clone')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleInsertBlankPage(activePageIndex)}
-                      className="k-btn py-1 px-2 text-[11px] justify-center"
-                    >
-                      {t('sidebar.blankPage')}
-                    </button>
-                  </div>
-                ) : leftSidebarMode === 'bookmarks' ? (
-                  <div className="flex items-center justify-between px-0.5 pt-0.5">
-                    <span className="text-[10px] font-semibold uppercase tracking-widest text-[var(--k-dim)]">
-                      {t('sidebar.bookmarks')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const label = `${t('sidebar.bookmarks')} P.${activePageIndex + 1}`;
-                        setCustomBookmarks((prev) => [
-                          ...prev,
-                          {
-                            id: `bm_custom_${Date.now()}`,
-                            title: label,
-                            pageIndex: activePageIndex,
-                            level: 0,
-                            isCustom: true,
-                          },
-                        ]);
-                      }}
-                      className="k-btn py-0.5 px-2 text-[11px]"
-                    >
-                      + P.{activePageIndex + 1}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between gap-1 px-0.5 pt-0.5">
-                    <label className="flex items-center gap-1.5 text-[10.5px] text-[var(--k-muted)] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={notesOnlyUnresolved}
-                        onChange={(e) => setNotesOnlyUnresolved(e.target.checked)}
-                        className="h-3 w-3 accent-[var(--k-accent)]"
-                      />
-                      <span>{tx`Non résolues`}</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handleExportReviewSheetMarkdown}
-                      disabled={reviewAnnotations.length === 0}
-                      className="k-btn py-0.5 px-2 text-[10.5px]"
-                      title={tx`Exporter toutes les notes et surlignages en fiche Markdown (.md)`}
-                    >
-                      {tx`Exporter .md`}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Scrollable Page Thumbnails OR Clickable Bookmarks OR Review Notes */}
-              <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-2">
-                {leftSidebarMode === 'pages' ? (
-                  pages.map((p, idx) => {
-                    const srcDoc = sourceDocs.find((s) => s.id === p.sourceDocId);
-                    const annCount = annotations.filter((a) => a.pageId === p.id).length;
-                    return (
-                      <PageThumbnail
-                        key={p.id}
-                        index={idx}
-                        total={pages.length}
-                        page={p}
-                        sourceDoc={srcDoc}
-                        magic={magic}
-                        isActive={idx === activePageIndex}
-                        annotations={annotations}
-                        annotationCount={annCount}
-                        compact={true}
-                        onSelect={() => {
-                          navigateToPage(idx);
-                        }}
-                        onClone={() => handleClonePage(idx)}
-                        onRotate={() => handleRotatePage(idx)}
-                        onDelete={() => handleDeletePage(idx)}
-                        onMoveUp={() => idx > 0 && handleMovePage(idx, idx - 1)}
-                        onMoveDown={() =>
-                          idx < pages.length - 1 && handleMovePage(idx, idx + 1)
-                        }
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setContextMenu({
-                            x: e.clientX,
-                            y: e.clientY,
-                            kind: 'thumbnail',
-                            pageIdx: idx,
-                          });
-                        }}
-                      />
-                    );
-                  })
-                ) : leftSidebarMode === 'bookmarks' ? (
-                  bookmarks.length === 0 ? (
-                    <div className="k-glass-card p-3.5 text-center text-xs text-[var(--k-dim)] space-y-2">
-                      <p>{t('sidebar.noBookmarks')}</p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCustomBookmarks((prev) => [
-                            ...prev,
-                            {
-                              id: `bm_custom_${Date.now()}`,
-                              title: `${t('sidebar.bookmarks')} — P.${activePageIndex + 1}`,
-                              pageIndex: activePageIndex,
-                              level: 0,
-                              isCustom: true,
-                            },
-                          ]);
-                        }}
-                        className="k-btn k-btn--soft w-full text-[11px] py-1.5 justify-center"
-                      >
-                        + P.{activePageIndex + 1}
-                      </button>
-                    </div>
-                  ) : (
-                    bookmarks.map((bm) => {
-                      const isCurrent = bm.pageIndex === activePageIndex;
-                      return (
-                        <div
-                          key={bm.id}
-                          onClick={() => {
-                            navigateToPage(bm.pageIndex);
-                          }}
-                          style={{ marginInlineStart: `${bm.level * 10}px` }}
-                          className={`k-glass-card group flex items-center justify-between px-3 py-2 text-xs cursor-pointer transition ${
-                            isCurrent
-                              ? 'border-[var(--k-accent)] bg-[rgba(var(--k-accent-rgb),0.15)]'
-                              : 'hover:border-white/20'
-                          }`}
-                        >
-                          <div className="truncate pr-2">
-                            <span
-                              className={`font-medium ${
-                                isCurrent
-                                  ? 'text-[var(--k-accent)] font-semibold'
-                                  : 'text-white/90'
-                              }`}
-                            >
-                              {bm.title}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-mono text-[var(--k-muted)]">
-                              P.{bm.pageIndex + 1}
-                            </span>
-                            {bm.isCustom && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setCustomBookmarks((prev) =>
-                                    prev.filter((x) => x.id !== bm.id)
-                                  );
-                                }}
-                                className="opacity-0 group-hover:opacity-100 text-rose-400 hover:text-rose-300 p-0.5"
-                              >
-                                <XIcon className="h-3 w-3" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )
-                ) : (
-                  (() => {
-                    const visibleNotes = reviewAnnotations.filter(
-                      ({ ann }) => !notesOnlyUnresolved || !ann.noteResolved
-                    );
-                    if (visibleNotes.length === 0) {
-                      return (
-                        <div className="k-glass-card p-3.5 text-center text-xs text-[var(--k-dim)] space-y-2">
-                          <p>{tx`Aucune note ou surlignage sur ce document.`}</p>
-                          <button
-                            type="button"
-                            onClick={() => setActiveTool('sticky-note')}
-                            className="k-btn k-btn--soft w-full text-[11px] py-1.5 justify-center"
-                          >
-                            <MessageSquare className="h-3.5 w-3.5" />
-                            <span>{tx`Poser une Note (N)`}</span>
-                          </button>
-                        </div>
-                      );
-                    }
-                    return visibleNotes.map(({ ann, pageIndex }) => {
-                      const isSel = ann.id === selectedAnnotationId;
-                      const label =
-                        ann.type === 'sticky-note'
-                          ? ann.noteResolved
-                            ? tx`Résolue`
-                            : 'Note'
-                          : ann.type === 'highlight'
-                          ? tx`Surligné`
-                          : ann.type === 'underline'
-                          ? tx`Souligné`
-                          : ann.type === 'strikethrough'
-                          ? tx`Barré`
-                          : tx`Légende`;
-                      return (
-                        <div
-                          key={ann.id}
-                          onClick={() => {
-                            navigateToPage(pageIndex);
-                            setSelectedAnnotationId(ann.id);
-                          }}
-                          className={`k-glass-card p-2.5 text-xs cursor-pointer transition space-y-1 ${
-                            isSel
-                              ? 'border-[var(--k-accent)] bg-[rgba(var(--k-accent-rgb),0.14)]'
-                              : 'hover:border-white/20'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--k-accent)]">
-                              {label}
-                            </span>
-                            <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-mono text-[var(--k-muted)]">
-                              P.{pageIndex + 1}
-                            </span>
-                          </div>
-                          <p className="text-[11.5px] text-white/85 line-clamp-2 leading-snug">
-                            {touchedByRedaction(ann, annotations)
-                              ? safetyString(language, 'coveredPassage')
-                              : (ann.text || ann.snappedText || tx`(Zone annotée)`).trim()}
-                          </p>
-                          {(ann.noteAuthor || (ann.noteReplies && ann.noteReplies.length > 0)) && (
-                            <div className="flex items-center justify-between text-[10px] text-[var(--k-dim)] pt-0.5">
-                              <span className="truncate">{ann.noteAuthor || ''}</span>
-                              {ann.noteReplies && ann.noteReplies.length > 0 && (
-                                <span>{ann.noteReplies.length}{' '}{tx`rép.`}</span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    });
-                  })()
-                )}
-              </div>
-
-              {/* Bottom Sidebar Footer */}
-              <div className="p-3 border-t border-white/8 space-y-1.5 bg-black/20">
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={handleCloneEntireDocument}
-                    className="k-btn text-[11px] py-1.5 px-2 justify-center"
-                    title={`${t('sidebar.clone')} PDF (2×)`}
-                  >
-                    <Copy className="h-3 w-3 text-[var(--k-accent)] shrink-0" />
-                    <span className="truncate">2× PDF</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (activeTabId) handleCloseTab(activeTabId);
-                    }}
-                    className="k-btn k-btn--ghost text-[11px] py-1.5 px-2 justify-center"
-                    title={t('tabs.closeTab')}
-                  >
-                    <XIcon className="h-3 w-3 shrink-0" />
-                    <span className="truncate">{t('sidebar.home')}</span>
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSettingsInitialSection('app');
-                      setSettingsModalOpen(true);
-                    }}
-                    className={`k-btn flex-1 min-w-0 justify-start py-2 px-3 text-xs ${
-                      settingsModalOpen ? 'is-active' : ''
-                    }`}
-                    title={`${t('app.settings')} (${shortcutLabel('Ctrl+,')})`}
-                  >
-                    <Settings className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{t('app.settings')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBugReportOpen(true)}
-                    className="k-btn k-btn--icon py-2 px-2.5 text-xs shrink-0 text-white/75 hover:text-amber-200"
-                    title={t('bugReport.title')}
-                    aria-label={t('bugReport.title')}
-                  >
-                    <Bug className="h-3.5 w-3.5 shrink-0" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Sidebar Resize Handle */}
-              <div
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  const startX = e.clientX;
-                  const startW = leftSideWidth;
-                  const onMove = (ev: PointerEvent) => {
-                    setLeftSideWidth(
-                      Math.max(200, Math.min(360, startW + (ev.clientX - startX)))
-                    );
-                  };
-                  const onUp = () => {
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', onUp);
-                  };
-                  window.addEventListener('pointermove', onMove);
-                  window.addEventListener('pointerup', onUp);
-                }}
-                onDoubleClick={() => setLeftSideWidth(DEFAULT_LEFT_SIDE_WIDTH)}
-                className="absolute top-0 bottom-0 -right-1 w-2 cursor-col-resize hover:bg-[var(--k-accent)]/40 transition z-20"
-              />
-            </aside>
-          )}
+          {!deskLayout && leftPanel}
 
           {/* CENTER COLUMN: DECLUTTERED TAB BAR + 4-MODE THEMATIC TOOLBAR + PDF/EBOOK WORKSPACE */}
           <div
             style={{
               paddingTop: zenMode
                 ? 'calc(var(--k-safe-top, 0px) + 6px)'
+                : deskLayout
+                ? undefined
                 : 'calc(var(--k-safe-top, 0px) + var(--k-winbar-h, 0px) + 6px)',
             }}
-            className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden"
+            className={deskLayout ? 'ku-main desk-page__main' : 'flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden'}
           >
             {/* MULTI-TAB BAR (DESKTOP) / NATIVE UNCLUTTERED READER HEADER (MOBILE) */}
             {!zenMode && (
@@ -9287,7 +9703,42 @@ export default function App() {
                   </div>
                 </div>
 
+                {deskLayout && (
+                  <DocHeader
+                    language={language}
+                    name={tabs.find((tb) => tb.id === activeTabId)?.title || metadata.title || 'Document'}
+                    place={activeOriginFilePath}
+                    dirty={activeTabIsDirty}
+                    canUndo={undoStack.length > 0}
+                    canRedo={redoStack.length > 0}
+                    exporting={isExporting}
+                    exportShown={!rightSidebarCollapsed && rightInspectorTab === 'export'}
+                    listShown={!leftSidebarCollapsed}
+                    panelShown={!rightSidebarCollapsed}
+                    where={spreadTwoPageMode && activeSpreadRow.length === 2 ? `${activeSpreadRow[0] + 1}-${activeSpreadRow[1] + 1}` : String(activePageIndex + 1)}
+                    pages={pages.length}
+                    atStart={twoPageRow ? activeSpreadRowIdx <= 0 : activePageIndex === 0}
+                    atEnd={twoPageRow ? activeSpreadRowIdx >= spreadRows.length - 1 : activePageIndex >= pages.length - 1}
+                    onTurn={(by) => {
+                      const row = spreadRows[activeSpreadRowIdx + by];
+                      if (!twoPageRow) turnToPage(activePageIndex + by);
+                      else if (row) turnToPage(row[0]);
+                    }}
+                    onUndo={handleUndo}
+                    onRedo={handleRedo}
+                    onSave={() => void handleSaveInPlaceOrPrompt()}
+                    onPrint={() => void handleOpenPrintPreview()}
+                    onExport={() => {
+                      const shown = !rightSidebarCollapsed && rightInspectorTab === 'export';
+                      setRightInspectorTab(shown ? 'sign' : 'export');
+                      setRightSidebarCollapsed(false);
+                    }}
+                    onList={() => setLeftSidebarCollapsed((v) => !v)}
+                    onPanel={() => setRightSidebarCollapsed((v) => !v)}
+                  />
+                )}
                 {/* DESKTOP ROW 1: TABS (LEFT) + UNDO/REDO, PAGE, ZOOM & ACTIONS (RIGHT). Without room for all, the last actions go to a second line. */}
+                {!deskLayout && (
                 <div className="hidden md:flex flex-wrap items-center justify-end gap-x-1.5 gap-y-1 mx-4 mt-0.5 mb-1.5 shrink-0">
                   {/* Desktop Multi-Tab Bar (kit 1.2.0 pill slides between Library and the open documents) */}
                   <div ref={studioTabsRef} className="k-pill-soft flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 min-w-0 grow basis-[180px]">
@@ -9816,7 +10267,7 @@ export default function App() {
                   </button>
                 </div>
               </div>
-
+                )}
               {/* Compact Mobile Multi-Tab Switcher Strip (only shown when > 1 document is open on < 768px) */}
               {tabs.length > 1 && (
                 <div className="flex md:hidden items-center gap-1.5 mx-3 mb-1.5 overflow-x-auto no-scrollbar shrink-0">
@@ -9862,9 +10313,21 @@ export default function App() {
 
             {/* DESKTOP ROW 2: SINGLE-LINE THEMATIC STUDIO TOOLBAR (HIDDEN ON MOBILE — MOBILE USES BOTTOM SHEETS) */}
             {!zenMode && (
-              <div className="hidden md:flex k-glass-bar mx-4 mb-2 px-2.5 py-1 rounded-xl border items-center gap-1 shrink-0 min-w-0 flex-wrap">
+              <div className={deskLayout ? 'desk-dt' : "hidden md:flex k-glass-bar mx-4 mb-2 px-2.5 py-1 rounded-xl border items-center gap-1 shrink-0 min-w-0 flex-wrap"}>
                 <div className="flex flex-wrap items-center gap-1 min-w-0">
-                  {/* 4 Thematic Mode Pills */}
+                  {deskLayout ? (
+                    <Seg
+                      label={deskText(language, 'modes')}
+                      value={toolbarCategory}
+                      options={(['read', 'annotate', 'sign', 'edit'] as const).map((id) => ({ id, label: t(`mode.${id}`) }))}
+                      onChange={(id) => {
+                        setToolbarCategory(id);
+                        // The tool of another mode is put down: its button is no longer there.
+                        if (activeTool !== 'pan') setActiveTool('select');
+                        if (rightInspectorTab === 'export') setRightInspectorTab('sign');
+                      }}
+                    />
+                  ) : (
                   <div className="flex items-center rounded-lg bg-black/35 p-0.5 border border-white/10 mr-1">
                     {(
                       [
@@ -9891,6 +10354,7 @@ export default function App() {
                       );
                     })}
                   </div>
+                  )}
 
                   {/* Always-accessible Select (V) */}
                   <button
@@ -9925,7 +10389,7 @@ export default function App() {
                       <div className="h-3.5 w-px bg-white/10 mx-0.5" />
 
                       {/* View Layout Switcher: Continu | 1 Page | Livre 2-Pages */}
-                      {pages.length > 1 && (
+                      {!deskLayout && pages.length > 1 && (
                         <div className="flex items-center rounded-lg bg-black/30 p-0.5 border border-white/8">
                           <button
                             type="button"
@@ -9973,7 +10437,7 @@ export default function App() {
                         </div>
                       )}
 
-                      {spreadTwoPageMode && pages.length > 2 && (
+                      {!deskLayout && spreadTwoPageMode && pages.length > 2 && (
                         <>
                           <button
                             type="button"
@@ -10001,6 +10465,7 @@ export default function App() {
                       <div className="h-3.5 w-px bg-white/10 mx-0.5" />
 
                       {/* Reading Comfort / Visual Theme Picker */}
+                      {!deskLayout && (
                       <button
                         type="button"
                         onClick={() => setThemeMenuOpen((v) => !v)}
@@ -10021,6 +10486,7 @@ export default function App() {
                           )}
                         </span>
                       </button>
+                      )}
 
                       <button
                         type="button"
@@ -10100,6 +10566,18 @@ export default function App() {
                           </span>
                         )}
                       </button>
+                      {deskLayout && (
+                        <>
+                          <button type="button" onClick={() => setVoiceReaderOpen((v) => !v)} className={`k-toolbtn ${voiceReaderOpen ? 'is-active' : ''}`} title={t('app.voiceReader')}>
+                            <Volume2 className="h-3.5 w-3.5" />
+                            <span>{t('app.voiceReader')}</span>
+                          </button>
+                          <button type="button" onClick={() => setZenMode(true)} className="k-toolbtn" title={`${deskText(language, 'fullScreen')} (F11)`}>
+                            <Maximize2 className="h-3.5 w-3.5" />
+                            <span>{deskText(language, 'fullScreen')}</span>
+                          </button>
+                        </>
+                      )}
                     </>
                   )}
 
@@ -10184,7 +10662,7 @@ export default function App() {
                         <span>{t('tool.pen')}</span>
                       </button>
 
-                      {activeTool === 'freehand' && (
+                      {!deskLayout && activeTool === 'freehand' && (
                         <div className="flex items-center gap-1.5 bg-black/35 px-2 py-0.5 rounded-lg border border-white/10">
                           <input aria-label={tx`Couleur du stylo`}
                             type="color"
@@ -10282,6 +10760,8 @@ export default function App() {
                         <span>{t('tool.translate')}</span>
                       </button>
 
+                      {!deskLayout && (
+                        <>
                       <button
                         type="button"
                         onClick={() =>
@@ -10297,6 +10777,9 @@ export default function App() {
                         <Pin className="h-3.5 w-3.5" />
                         <span>{V('excerpt')}</span>
                       </button>
+                        </>
+                      )}
+
                     </>
                   )}
 
@@ -10413,6 +10896,8 @@ export default function App() {
                         <span>{t('tool.stamp')}</span>
                       </button>
 
+                      {!deskLayout && (
+                        <>
                       <div className="h-3.5 w-px bg-white/10 mx-0.5" />
 
                       <button
@@ -10462,6 +10947,9 @@ export default function App() {
                         <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
                         <span>{t('welcome.idWatermark')}</span>
                       </button>
+                        </>
+                      )}
+
                     </>
                   )}
 
@@ -10502,6 +10990,8 @@ export default function App() {
                         <span>{t('tool.text')}</span>
                       </button>
 
+                      {!deskLayout && (
+                        <>
                       <button
                         type="button"
                         onClick={() => insertImageInputRef.current?.click()}
@@ -10511,6 +11001,9 @@ export default function App() {
                         <Upload className="h-3.5 w-3.5" />
                         <span>Image</span>
                       </button>
+                        </>
+                      )}
+
 
                       <button
                         type="button"
@@ -10630,6 +11123,8 @@ export default function App() {
                         <Pipette className="h-3.5 w-3.5" />
                       </button>
 
+                      {!deskLayout && (
+                        <>
                       <label
                         className={`k-toolbtn cursor-pointer select-none ${
                           magic.ultraReadableBw ? 'is-active' : ''
@@ -10651,9 +11146,25 @@ export default function App() {
                         />
                         <span>B&amp;W</span>
                       </label>
+                        </>
+                      )}
+
                     </>
                   )}
                 </div>
+                {deskLayout && (
+                  <div className="desk-dt__end">
+                    <button type="button" className="k-toolbtn" onClick={() => setZoom((z) => Math.max(0.25, +(z - 0.15).toFixed(2)))} title={tx`Dézoomer (Ctrl+-)`}>
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" className="desk-dt__n" onClick={handleFitWidth} title={`${t('view.fitWidth')} (${shortcutLabel('Ctrl+0')})`}>
+                      {Math.round(zoom * 100)} %
+                    </button>
+                    <button type="button" className="k-toolbtn" onClick={() => setZoom((z) => Math.min(3.0, +(z + 0.15).toFixed(2)))} title={tx`Zoomer (Ctrl++)`}>
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -10794,8 +11305,8 @@ export default function App() {
               )}
 
           {/* CONTEXTUAL INTERACTIVE TOOL HINT BANNER (DESKTOP ONLY) */}
-          {!zenMode && (activeToolHintText || activeTool === 'signature') && (
-            <div className="hidden md:flex mx-4 mb-2 px-3 py-1.5 rounded-xl border border-[var(--k-accent)]/30 bg-[rgba(var(--k-accent-rgb),0.08)] items-center justify-between gap-2 text-xs shrink-0">
+          {!zenMode && (activeToolHintText || activeTool === 'signature') && (!deskLayout || activeTool !== 'select') && (
+            <div className={deskLayout ? 'desk-hint' : 'hidden md:flex mx-4 mb-2 px-3 py-1.5 rounded-xl border border-[var(--k-accent)]/30 bg-[rgba(var(--k-accent-rgb),0.08)] items-center justify-between gap-2 text-xs shrink-0'}>
               <div className="flex items-center gap-2 min-w-0">
                 <span className="h-1.5 w-1.5 rounded-full bg-[var(--k-accent)] shrink-0" />
                 <span className="text-white/90 truncate">
@@ -11519,6 +12030,7 @@ export default function App() {
 
           {/* CENTER PDF CANVAS VIEWPORT + OPTIONAL SPLIT VIEW PANE */}
           <div className="flex-1 flex min-h-0 overflow-hidden">
+          {deskLayout && leftPanel}
           <main
             ref={mainViewportRef}
             onTouchStart={(e) => {
@@ -12263,7 +12775,102 @@ export default function App() {
         </div>
 
         {/* RIGHT GLASS INSPECTOR SIDEBAR (COLLAPSIBLE VIA ']', HIDDEN IN ZEN MODE) */}
-        {!zenMode && !rightSidebarCollapsed && (
+        {deskLayout && !zenMode && !rightSidebarCollapsed && (
+          <DocPanel
+            language={language}
+            mode={toolbarCategory}
+            exporting={rightInspectorTab === 'export'}
+            page={activePageIndex + 1}
+            pages={pages.length}
+            size={sourceDocs.length === 1 ? formatBytes(sourceDocs[0].bytes.byteLength) : ''}
+            signed={Boolean(signatureVerification?.isSigned)}
+            layout={spreadTwoPageMode ? 'two' : continuousScrollMode ? 'scroll' : 'one'}
+            onLayout={(id) => {
+              setSpreadTwoPageMode(id === 'two');
+              if (id !== 'two') setContinuousScrollMode(id === 'scroll');
+            }}
+            coverAlone={coverPageSolo}
+            onCoverAlone={setCoverPageSolo}
+            spreadScroll={continuousScrollMode}
+            onSpreadScroll={setContinuousScrollMode}
+            theme={readingComfortMode}
+            onTheme={handleSelectVisualTheme}
+            marker={highlightColor}
+            onMarker={setHighlightColor}
+            pen={{ color: freehandColor, width: freehandStrokeWidth }}
+            onPen={(pen) => {
+              setFreehandColor(pen.color);
+              setFreehandStrokeWidth(pen.width);
+            }}
+            signatures={vault}
+            onPlaceSignature={(sig) => {
+              setPendingSignature(sig);
+              const small = sig.category === 'initials';
+              placeAnnotationOnActivePage(sig.category, small ? 0.78 : 0.32, visibleMiddleOfActivePage() ?? (small ? 0.84 : 0.76), { imageDataUrl: sig.dataUrl, signatureId: sig.id });
+            }}
+            onNewSignature={(how) => {
+              setSigModalCategory('signature');
+              setSigModalMode(how);
+              setSigModalOpen(true);
+            }}
+            onFromPhone={hasQrBridge ? () => setQrBridgeOpen(true) : undefined}
+            details={
+              <AutofillVaultPanel
+                activePageNumber={activePageIndex + 1}
+                fillableFormFieldCount={formFields.filter((f) => f.type === 'text').length}
+                onPlaceSnippetText={handlePlaceAutofillSnippet}
+                onAutofillPdfForms={handleAutofillPdfForms}
+              />
+            }
+            onSigners={() => {
+              setFormsSignersTab('multi-signer');
+              setFormsSignersOpen(true);
+            }}
+            onCertificate={() => {
+              setEnterpriseTab('crypto-seal');
+              setEnterpriseModalOpen(true);
+            }}
+            onInitials={() => setAutoParapheurOpen(true)}
+            blackWhite={Boolean(magic.ultraReadableBw)}
+            onBlackWhite={(on) => setMagic((prev) => ({ ...prev, enabled: on ? true : prev.enabled, ultraReadableBw: on }))}
+            onRotate={() => handleRotatePage(activePageIndex)}
+            onDuplicatePage={() => handleClonePage(activePageIndex)}
+            onDeletePage={() => handleDeletePage(activePageIndex)}
+            onBlank={() => handleInsertBlankPage(activePageIndex)}
+            onMerge={() => mergeFileInputRef.current?.click()}
+            onImage={() => insertImageInputRef.current?.click()}
+            items={activePageAnnotations}
+            itemName={(type) => layerName(language, t, type)}
+            selected={selectedAnnotationObj ?? null}
+            onSelect={setSelectedAnnotationId}
+            onCopyItem={handleDuplicateAnnotation}
+            onEveryPage={handleApplyAnnotationToAllPages}
+            onKeep={(item) => {
+              pushUndo();
+              handleUpdateAnnotation(item.id, { isTemporary: !item.isTemporary });
+            }}
+            onDeleteItem={handleDeleteAnnotation}
+            onClearTemporary={() => {
+              pushUndo();
+              setAnnotations((prev) => prev.filter((a) => !(a.pageId === activePage?.id && a.isTemporary)));
+            }}
+            settings={exportSettings}
+            onSettings={(next, save = true) => {
+              setExportSettings(next);
+              if (save) persistAppSettings({ exportSettings: next });
+            }}
+            canLock={isPdfPasswordProtectionAvailable()}
+            onOffice={() => setOfficeExportOpen(true)}
+            onMoreExport={() => {
+              setSettingsInitialSection('export');
+              setSettingsModalOpen(true);
+            }}
+            onCloseExport={() => setRightInspectorTab('sign')}
+            exportNow={exportFrom}
+            onMoreTools={() => openDeskPage('all')}
+          />
+        )}
+        {!deskLayout && !zenMode && !rightSidebarCollapsed && (
           <aside
             style={{
               paddingTop: isMobileViewport
@@ -12926,21 +13533,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={(e) => {
-                const btn = e.currentTarget;
-                if (btn.dataset.kaonaBusy) return;
-                void confirmWork(btn, async (c) => {
-                  const outcome = await handleExportNow();
-                  if (outcome === 'failed') throw new Error('export');
-                  if (outcome === 'not-written') c?.reset();
-                }, {
-                  busy: t('export.exporting'),
-                  done: t('motion.exported'),
-                  fail: t('motion.failed'),
-                  // handleExportNow plays "done" itself (also used by the keyboard shortcut)
-                  sound: false,
-                }).catch(() => {});
-              }}
+              onClick={(e) => exportFrom(e.currentTarget)}
               disabled={pages.length === 0}
               aria-busy={isExporting}
               className="k-btn k-btn--primary w-full py-2.5 text-xs font-semibold"
@@ -12954,6 +13547,10 @@ export default function App() {
         )}
         </div>
       )}
+          </div>
+          {deskLayout && <div ref={setDeskToolHost} className="desk__tool" />}
+        </div>
+      </div>
 
       <ShortcutsHost language={language} />
       <QuestionHost onOpenChange={setQuestionOpen} />
@@ -12963,7 +13560,7 @@ export default function App() {
         <Suspense fallback={null}>
           <CommandPaletteModal
         isOpen={commandPaletteOpen}
-        actions={commandPaletteActions}
+        actions={deskPaletteActions}
         onClose={() => setCommandPaletteOpen(false)}
       />
         </Suspense>
@@ -13027,7 +13624,60 @@ export default function App() {
       )}
 
       {/* SETTINGS, LANGUAGE & EXPORT COMPRESSION MODAL */}
-      {settingsModalOpen && (
+      {shownToolId === 'settings' && deskToolHost && createPortal(
+        <SettingsPage
+        theme={theme}
+        appearancePrefs={appearancePrefs}
+        lightBackdrop={lightBackdrop}
+        exportSettings={exportSettings}
+        launchAtStartup={launchAtStartup}
+        autoUpdate={autoUpdate}
+        appVersion={appVersion}
+        isWindowsStore={isWindowsStore}
+        isCheckingUpdate={isCheckingUpdate}
+        isInstallingUpdate={isInstallingUpdate}
+        updateProgressPercent={updateProgressPercent}
+        onChangeTheme={(nextTheme) => {
+          const resetCustom: AppearancePreferences = {
+            ...appearancePrefs,
+            customBgColor: null,
+          };
+          setTheme(nextTheme);
+          setAppearancePrefs(resetCustom);
+          persistAppSettings({ theme: nextTheme, appearancePrefs: resetCustom });
+        }}
+        onUpdateAppearancePrefs={handleUpdateAppearancePrefs}
+        onResetAppearance={handleResetAppearance}
+        onToggleLightBackdrop={(nextLb) => {
+          setLightBackdrop(nextLb);
+          persistAppSettings({ lightBackdrop: nextLb });
+        }}
+        onUpdateExportSettings={(next) => {
+          setExportSettings(next);
+          persistAppSettings({ exportSettings: next });
+        }}
+        onToggleAutoUpdate={(nextAu) => {
+          setAutoUpdate(nextAu);
+          persistAppSettings({ autoUpdate: nextAu });
+        }}
+        onToggleLaunchAtStartup={async (next) => {
+          setLaunchAtStartup(next);
+          if (window.kaonaDesktop?.setAutoLaunch) {
+            const res = await window.kaonaDesktop.setAutoLaunch(next).catch(() => null);
+            if (res && typeof res.enabled === 'boolean') {
+              setLaunchAtStartup(res.enabled);
+            }
+          }
+        }}
+        onCheckUpdateNow={() => handleCheckUpdateNow(false)}
+        onInstallUpdateNow={handleInstallUpdateNow}
+        onOpenBugReport={() => setBugReportOpen(true)}
+        update={updateCheckResult}
+        />,
+        deskToolHost
+      )}
+      {settingsModalOpen && shownToolId !== 'settings' && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <SettingsExportModal
         isOpen={settingsModalOpen}
@@ -13097,6 +13747,7 @@ export default function App() {
         onOpenBugReport={() => setBugReportOpen(true)}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* SIGNATURE & INITIALS STUDIO MODAL */}
@@ -13164,6 +13815,7 @@ export default function App() {
 
       {/* VISUAL PAGE ORGANIZER MODAL */}
       {organizerOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <PageOrganizerModal
         isOpen={organizerOpen}
@@ -13185,10 +13837,12 @@ export default function App() {
         onSplitAllPagesToZip={handleSplitAllPagesToZip}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* VISUAL PDF COMPARATOR MODAL (SPLIT A/B, SIDE-BY-SIDE, OVERLAY, PIXEL DIFF) */}
       {compareModalOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <ComparePdfModal
         isOpen={compareModalOpen}
@@ -13200,10 +13854,12 @@ export default function App() {
         onClose={() => setCompareModalOpen(false)}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* PRO UTILITIES MODAL (CONVERTER, OCR/MD, MAGIC SCAN, SECURITY, QR CODE, STAMPS, WATERMARK, METADATA) */}
       {utilitiesOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <UtilitiesModal
         isOpen={utilitiesOpen}
@@ -13261,10 +13917,12 @@ export default function App() {
         onSaveExtractedBytes={(bytes, name, mimeType, ext) => saveBytesToDisk(bytes, name, mimeType, ext)}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* ENTERPRISE SUITE MODAL (PADES VERIFIER, CRYPTO SEAL SHA-256, ACROFORM FILLER, LEGAL BATES) */}
       {enterpriseModalOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <EnterpriseSuiteModal
         isOpen={enterpriseModalOpen}
@@ -13285,10 +13943,12 @@ export default function App() {
         onExportWithLegalBatesNow={handleExportWithLegalBatesNow}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* SMART STUDIO MODAL v1.5 (SMARTPHONE SCAN A4, FONTS & EYEDROPPER, TABLES TO CSV, FACTUR-X & HD IMAGES, RECTO-VERSO CNI, SMART SPLIT & ECO-INK) */}
       {smartStudioOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <SmartStudioModal
         isOpen={smartStudioOpen}
@@ -13360,6 +14020,7 @@ export default function App() {
         onShowToast={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* BROWSER EXTENSION LOADING / FILE PERMISSION OVERLAY */}
@@ -13455,14 +14116,14 @@ export default function App() {
       )}
 
       {/* LAN SEND kaona-lan/1 (paired devices, TLS 1.3 mutual) */}
-      {lanTransferOpen && (
+      {!deskLayout && lanTransferOpen && (
         <Suspense fallback={null}>
           <LanTransferModal isOpen={lanTransferOpen} onClose={() => setLanTransferOpen(false)} />
         </Suspense>
       )}
 
       {/* WIRELESS QR SMARTPHONE BRIDGE MODAL (LAN WI-FI, ZERO CLOUD) */}
-      {qrBridgeOpen && (
+      {!deskLayout && qrBridgeOpen && (
         <Suspense fallback={null}>
           <WirelessQrBridgeModal
         isOpen={qrBridgeOpen}
@@ -13480,6 +14141,7 @@ export default function App() {
 
       {/* UNLIMITED MULTI-FILE BATCH STUDIO MODAL */}
       {batchStudioOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <BatchStudioModal
         isOpen={batchStudioOpen}
@@ -13490,10 +14152,12 @@ export default function App() {
         }}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* LOCAL AI AUDIT, SYNTHESIS & FACT-CHECKING STUDIO MODAL */}
       {aiAuditOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <LocalAiAuditModal
         isOpen={aiAuditOpen}
@@ -13513,10 +14177,12 @@ export default function App() {
         }}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v1.9.0: RECONSTRUCTION & EXPORT TO WORD (.DOCX), LIBREOFFICE (.ODT), RTF, MARKDOWN, HTML & TXT */}
       {officeExportOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <OfficeExportModal
         isOpen={officeExportOpen}
@@ -13528,10 +14194,12 @@ export default function App() {
         onNotify={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v1.9.0: .KEY / .PPTX PRESENTATION STUDIO & VISUAL DECOR (FRAMES, SPACING, GRAIN, FROSTED BLUR) */}
       {presentationDecorOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <PresentationDecorStudioModal
         isOpen={presentationDecorOpen}
@@ -13561,10 +14229,12 @@ export default function App() {
         onNotify={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v1.9.0: SMART MULTI-PAGE AUTO-PARAPHEUR (COLLISION AVOIDANCE) & OFFICIAL DATER STAMP */}
       {autoParapheurOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <AutoParapheurModal
         isOpen={autoParapheurOpen}
@@ -13582,10 +14252,12 @@ export default function App() {
         onNotify={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v1.9.0: INTERACTIVE ACROFORM BUILDER + MULTI-SIGNER PREPARATION & CONSOLIDATION STUDIO */}
       {formsSignersOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <FormsAndSignersModal
         isOpen={formsSignersOpen}
@@ -13614,6 +14286,7 @@ export default function App() {
         onNotify={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v1.9.0: FULLSCREEN PRESENTATION & MEETING REVIEW STAGE (LASER POINTER, SPOTLIGHT, WHITEBOARD PEN) */}
@@ -13638,6 +14311,7 @@ export default function App() {
 
       {/* v2.0.0: PRESENTATION & VIDEO EXPORT STUDIO (.PPTX NATIVE OPENXML + 60FPS ANIMATED .WEBM CAPSULE) */}
       {presExportOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <PresentationExportModal
         isOpen={presExportOpen}
@@ -13654,10 +14328,12 @@ export default function App() {
         onNotify={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v2.0.0: READY-MADE A4 & 16:9 TEMPLATE GALLERY PRE-WIRED WITH SMART AUTOFILL VAULT */}
       {templateGalleryOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <TemplateGalleryModal
         isOpen={templateGalleryOpen}
@@ -13668,10 +14344,12 @@ export default function App() {
         onNotify={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v2.0.0: 1-CLICK LOCAL AI / GDPR SMART AUTO-REDACT STUDIO (REVERSIBLE OR IRREVERSIBLE FLATTEN + PURGE) */}
       {autoRedactOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <SmartAutoRedactModal
         isOpen={autoRedactOpen}
@@ -13690,10 +14368,12 @@ export default function App() {
         onNotify={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v2.1.0: WYSIWYG PRINT PREVIEW & SYSTEM PRINT STUDIO (CTRL+P) */}
       {printModalOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <PrintPreviewModal
         isOpen={printModalOpen}
@@ -13708,6 +14388,7 @@ export default function App() {
         onNotify={(msg) => showToast(msg)}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v2.1.0: UNSAVED CHANGES CONFIRMATION GUARD MODAL (CLOSE DIRTY TAB OR WINDOW) */}
@@ -13985,14 +14666,12 @@ export default function App() {
 
       {/* Capture effect, then the native scanner result: name, optional OCR, Open / Save to… */}
       {scanFx && (
-        <ScanCaptureFx
+        <ScanBloomFx
           base64={scanFx.pages[0].base64}
           width={scanFx.pages[0].width}
           height={scanFx.pages[0].height}
-          onDone={() => {
-            setScanSession(scanFx);
-            setScanFx(null);
-          }}
+          onCovered={() => setScanSession(scanFx)}
+          onDone={() => setScanFx(null)}
         />
       )}
       {scanSession && (
@@ -14008,7 +14687,8 @@ export default function App() {
       )}
 
       {/* v2.2.0: MULTI-PAGE SEARCHABLE PDF OCR STUDIO (INVISIBLE ISO 32000-1 3 Tr VECTOR TEXT LAYER) */}
-      {searchableOcrOpen && (
+      {searchableOcrOpen && !deskLayout && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <SearchableOcrModal
         isOpen={searchableOcrOpen}
@@ -14026,6 +14706,7 @@ export default function App() {
         onNotify={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v2.2.0: INSTANT PASSWORD PROMPT MODAL WHEN OPENING AN ENCRYPTED PDF */}
@@ -14058,6 +14739,7 @@ export default function App() {
 
       {/* v2.3.0: ANTI-USURPATION OFFICIAL WATERMARK & SUPPORTING DOSSIER STUDIO (<= 2 MB) */}
       {antiUsurpationOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <AntiUsurpationModal
         isOpen={antiUsurpationOpen}
@@ -14075,10 +14757,12 @@ export default function App() {
         onNotify={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v2.3.0: LOCAL ACCOUNTING INVOICE BATCH PARSER, RENAMER & CSV/EXCEL EXPORTER */}
       {invoiceAccountingOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <InvoiceAccountingModal
         isOpen={invoiceAccountingOpen}
@@ -14091,10 +14775,12 @@ export default function App() {
         onNotify={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* v2.4.2: HARDWARE PHOTO & VIDEO COMPRESSOR (NATIVE iOS AVFOUNDATION/IMAGEIO + WEB) */}
       {mediaCompressorOpen && (
+        <AsPage place={deskToolPlace}>
         <Suspense fallback={null}>
           <MediaCompressorModal
         isOpen={mediaCompressorOpen}
@@ -14109,6 +14795,7 @@ export default function App() {
         onNotify={showToast}
       />
         </Suspense>
+        </AsPage>
       )}
 
       {/* Phone tools reached from the Tools and Explore tabs */}

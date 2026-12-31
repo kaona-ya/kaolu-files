@@ -8,7 +8,7 @@ import { tx } from '../i18n/phrases.ts';
 /**
  * Document scanner bridge (iOS: VisionKit; Android: ML Kit Document Scanner).
  * The native side returns the scanned pages as downscaled JPEGs; the PDF is assembled here with
- * pdf-lib, every page fitted to the A4 width, then optionally made searchable with the local OCR.
+ * pdf-lib, every page fitted to the A4 width (a receipt to the width of its roll), then optionally made searchable with the local OCR.
  */
 
 export interface ScannedPage {
@@ -100,15 +100,17 @@ export function sanitizeScanFileName(raw: string): string {
   return name;
 }
 
-/** Builds the PDF: one page per scan, fitted to the A4 width (height follows the image ratio). */
-export async function buildPdfFromScannedPages(pages: ScannedPage[], title: string): Promise<Uint8Array> {
+/** Width of the usual receipt roll, 80 mm. */
+export const RECEIPT_WIDTH_PT = 226.77;
+
+/** Builds the PDF: one page per scan, fitted to `width` (height follows the image ratio). */
+export async function buildPdfFromScannedPages(pages: ScannedPage[], title: string, width: number = A4_WIDTH_PT): Promise<Uint8Array> {
   if (!pages.length) throw new Error(tx`Aucune page scannée.`);
   // updateMetadata: false, or pdf-lib overwrites Producer/Creator with its own on save
   const pdf = await PDFDocument.create({ updateMetadata: false });
   for (const page of pages) {
     const jpg = await pdf.embedJpg(base64ToBytes(page.base64));
-    const width = A4_WIDTH_PT;
-    const height = (A4_WIDTH_PT * jpg.height) / Math.max(1, jpg.width);
+    const height = (width * jpg.height) / Math.max(1, jpg.width);
     const pdfPage = pdf.addPage([width, height]);
     pdfPage.drawImage(jpg, { x: 0, y: 0, width, height });
   }

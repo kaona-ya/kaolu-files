@@ -379,7 +379,7 @@ export const EnterpriseSuiteModal: React.FC<EnterpriseSuiteModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="grid grid-cols-3 sm:flex border-b border-white/10 bg-black/30 px-2 sm:px-4 pt-2 gap-1 sm:gap-1.5 shrink-0">
+        <div data-tool-tabs className="grid grid-cols-3 sm:flex border-b border-white/10 bg-black/30 px-2 sm:px-4 pt-2 gap-1 sm:gap-1.5 shrink-0">
           {[
             {
               id: 'crypto-seal',

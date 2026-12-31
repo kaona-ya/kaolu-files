@@ -98,6 +98,10 @@
   background: var(--kg-hover);
   color: var(--kg-fg);
 }
+/* In the corner of the window: same centre as its rounding, or the red would stick out of it. */
+html[data-round='1'] .k-wc__btn--close {
+  border-start-end-radius: calc(var(--ku-win-r) - var(--kg-wc-inset));
+}
 .k-wc__btn--close:hover {
   background: var(--kg-wc-close-hover);
   color: var(--kg-wc-close-ink);
@@ -1355,8 +1359,9 @@ button {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--kg-tint) 35%, transparent);
 }
 
-/* Block buttons: the line box is trimmed to the letter shapes, so the label is centred on its pill */
-button:not(.k-btn):not(.k-liquid):not(.k-aura):not(.k-seg > button):not(:has(> div)) {
+/* Block buttons: the line box is trimmed to the letter shapes, so the label is centred on its pill.
+   Not the name of an item: it is cut at the end of its line, and the trim would cut the tail of its letters too. */
+button:not(.k-btn):not(.k-liquid):not(.k-aura):not(.k-seg > button):not(:has(> div)):not(.desk-its__n) {
   text-box: trim-both cap alphabetic;
 }
 

@@ -12,6 +12,7 @@ import { APP_NAME, BRAND, BRAND_NAME } from './brand.mjs';
 
 const require = createRequire(import.meta.url);
 const asar = require('@electron/asar');
+const { windowsKeys } = require('../electron/file-menu.cjs');
 const ResEdit = require('resedit');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -246,7 +247,7 @@ async function main() {
     icon: iconIco,
     'version-string': {
       ProductName: APP_NAME,
-      FileDescription: `${APP_NAME} Studio`,
+      FileDescription: APP_NAME,
       CompanyName: 'Kaonaya',
       LegalCopyright: 'Copyright © 2026 Lucas Moreau (Kaonaya)',
       OriginalFilename: `${APP_NAME}.exe`,
@@ -627,6 +628,7 @@ ${uninstallLines}
   DeleteRegKey HKCU "Software\\Classes\\KaonaPDF.Markdown"
   DeleteRegKey HKCU "Software\\Classes\\KaonaPDF.Document"
   DeleteRegKey HKCU "Software\\Classes\\KaonaPDF.Keynote"
+${eachLine(windowsKeys(), (key) => `  DeleteRegKey HKCU "${key.replace('HKEY_CURRENT_USER\\', '')}"`)}
 ${eachLine(URL_SCHEMES, (scheme) => `  DeleteRegKey HKCU "Software\\Classes\\${scheme}"`)}
 ${eachLine(EARLIER_SETUPS, (name) => `  DeleteRegKey HKCU "Software\\Classes\\Applications\\${name}.exe"`)}
   DeleteRegKey HKCU "Software\\Classes\\Applications\\${APP_NAME}.exe"

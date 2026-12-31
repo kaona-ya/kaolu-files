@@ -122,6 +122,6 @@ test('palette : un mot accentué retrouve son action', async () => {
 
 test('toute signature posée arrive dans la partie visible de la page', () => {
   const app = fs.readFileSync(path.join(dir, '../App.tsx'), 'utf8');
-  assert.equal(app.match(/visibleMiddleOfActivePage\(\) \?\?/g).length, 4);
+  assert.equal(app.match(/visibleMiddleOfActivePage\(\) \?\?/g).length, 5);
   assert.doesNotMatch(app, /\r?\n\s*(?:sig|item)\.category === 'initials' \? 0\.84/);
 });

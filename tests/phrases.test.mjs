@@ -101,7 +101,7 @@ test('French stays French, the other languages get English, plurals follow the n
 });
 
 test('tool windows share the frame that handles Escape, Tab and focus', () => {
-  const own = /ArchiveModal|BookMeta|Cleanup|ConvertModal|DiskMap|Duplicates|HashCheck|PhotoMeta|PresentationStage|RenameModal|TagEditor/;
+  const own = /ArchiveModal|BookMeta|Cleanup|DiskMap|Duplicates|HashCheck|PhotoMeta|PresentationStage|TagEditor/;
   const without = files.filter(
     (f) => /Modal\.tsx$/.test(f) && !own.test(f) && /fixed inset-0/.test(fs.readFileSync(f, 'utf8')) &&
       !/<DialogOverlay onDismiss=/.test(fs.readFileSync(f, 'utf8'))

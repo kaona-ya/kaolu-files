@@ -17,7 +17,7 @@ import {
 } from '../core/userShortcuts';
 
 /** Settings > Shortcuts: every shortcut of the app, with a reset on each row. */
-export const ShortcutsSettingsSection: React.FC = () => {
+export const ShortcutsSettingsSection: React.FC<{ bare?: boolean }> = ({ bare }) => {
   const { language } = useI18n();
   useSyncExternalStore(subscribe, getVersion);
   const tr = (key: Parameters<typeof shortcutString>[1], vars?: Record<string, string>) =>
@@ -27,8 +27,8 @@ export const ShortcutsSettingsSection: React.FC = () => {
   const rows = getCatalog().filter((c) => c.shortcut || all[c.id]);
 
   return (
-    <div className="border-t border-white/10 pt-5 space-y-3">
-      <div className="flex items-center gap-2">
+    <div className={bare ? 'space-y-3' : 'border-t border-white/10 pt-5 space-y-3'}>
+      <div className={bare ? 'hidden' : 'flex items-center gap-2'}>
         <Keyboard className="h-4 w-4 text-[var(--k-accent)]" aria-hidden="true" />
         <span className="block text-xs font-semibold uppercase tracking-wider text-[var(--k-dim)]">
           {tr('section')}

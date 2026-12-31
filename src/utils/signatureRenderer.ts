@@ -1,4 +1,5 @@
 import { BRAND_NAME } from '../config/brand.ts';
+import { loadFontFor } from './textBox';
 /**
  * High-DPI Signature, Initials, Stamp & Image Background Removal Engine for Kaolu Files
  */
@@ -64,13 +65,10 @@ export async function renderLetteredSignature(options: {
   const { text, fontCss, color, slantDeg = -4, withFlourish = false } = options;
   const cleanText = text.trim() || `${BRAND_NAME} Sign`;
 
-  try {
-    if (document.fonts && document.fonts.ready) {
-      await document.fonts.ready;
-    }
-  } catch {
-    // ignore font loading wait errors
-  }
+  // Adaptive font size for longer names
+  const baseFontSize = cleanText.length > 20 ? 96 : cleanText.length > 14 ? 116 : 134;
+  const font = `${baseFontSize}px ${fontCss}`;
+  await loadFontFor(font, cleanText);
 
   const canvas = document.createElement('canvas');
   canvas.width = 1200;
@@ -84,9 +82,7 @@ export async function renderLetteredSignature(options: {
     ctx.transform(1, 0, Math.tan(rad), 1, 0, 0);
   }
 
-  // Adaptive font size for longer names
-  const baseFontSize = cleanText.length > 20 ? 96 : cleanText.length > 14 ? 116 : 134;
-  ctx.font = `${baseFontSize}px ${fontCss}`;
+  ctx.font = font;
   ctx.fillStyle = color;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -203,6 +199,10 @@ export async function processUploadedSignatureImage(
   });
 }
 
+/** The stamp is drawn at once, without waiting: the font of its small line is loaded beforehand. */
+const STAMP_LINE_FONT = "'JetBrains Mono', monospace";
+if (typeof document !== 'undefined') void loadFontFor(`700 22px ${STAMP_LINE_FONT}`, 'A0');
+
 /**
  * Renders a rubber stamp badge (e.g. APPROVED, DIGITALLY SIGNED, CONFIDENTIAL) to a transparent PNG.
  */
@@ -254,7 +254,7 @@ export function renderStampBadge(options: {
   if (hasSub) {
     const dateStr = includeDate ? new Date().toISOString().slice(0, 10) : '';
     const bottomLine = [subtext.trim().toUpperCase(), dateStr].filter(Boolean).join(' • ');
-    write(bottomLine, 22, (at) => `700 ${at}px 'JetBrains Mono', monospace`, canvas.height / 2 + 42);
+    write(bottomLine, 22, (at) => `700 ${at}px ${STAMP_LINE_FONT}`, canvas.height / 2 + 42);
   }
 
   ctx.restore();

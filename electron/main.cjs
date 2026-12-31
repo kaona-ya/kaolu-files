@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, powerMonitor, safeStorage, nativeImage, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, powerMonitor, safeStorage, nativeImage, globalShortcut, screen, clipboard, ShareMenu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -57,6 +57,9 @@ const { createDriveConsent } = require('./library-consent.cjs');
 const qrBridge = require('./qr-bridge.cjs');
 const lanInterfaces = require('./lan/interfaces.cjs');
 const lanMain = require('./lan-main.cjs');
+const { registerSharing, sweepShares } = require('./sharing.cjs');
+const fileMenu = require('./file-menu.cjs');
+const { menuLabels } = require('./sharing-strings.cjs');
 const { nativeString, nativeLocale } = require('./native-strings.cjs');
 const backgroundMode = require('./background-mode.cjs');
 const { createGlobalShortcuts } = require('./global-shortcuts.cjs');
@@ -156,7 +159,8 @@ function readSupportedFile(filePath, shouldApprove = false) {
 
 function extractSupportedFilesFromArgv(argv, shouldApprove = true) {
   const results = [];
-  if (!Array.isArray(argv)) return results;
+  // An action of the right-click menu goes to its page, not to a tab.
+  if (!Array.isArray(argv) || fileMenu.readMenuCommand(argv)) return results;
 
   for (let i = 1; i < argv.length; i++) {
     const arg = String(argv[i] || '').trim().replace(/^"+|"+$/g, '');
@@ -595,6 +599,7 @@ function createWindow({ startHidden = false } = {}) {
     }
   });
   mainWindow.on('closed', () => {
+    sharing.closeShelf();
     closeGuard.reset({ page: true });
     mainWindow = null;
   });
@@ -1200,6 +1205,8 @@ ipcMain.handle('kaona:set-ui-locale', async (_event, locale) => {
   if (/^[a-z]{2}(?:[-_][A-Za-z]{2,4})?$/.test(code) && code !== uiLocale) {
     uiLocale = code;
     rebuildTrayMenu();
+    sharing.localeChanged();
+    applyFileMenu();
   }
   return { ok: true };
 });
@@ -1334,7 +1341,7 @@ function verifyUpdateSignature(offer, signatureHex) {
   }
 }
 
-// "<installer>.sig" next to the installer, on the same allowed HTTPS host, no redirects.
+// "<installer>.sig" next to the installer, on an allowed HTTPS host, no redirects.
 function fetchUpdateSignature(installerUrl) {
   return new Promise((resolve) => {
     let sigUrl;
@@ -1345,7 +1352,7 @@ function fetchUpdateSignature(installerUrl) {
     } catch {
       return resolve('');
     }
-    if (!isTrustedDownloadUrl(sigUrl, SERVICES.api)) return resolve('');
+    if (!isTrustedDownloadUrl(sigUrl, SERVICES.updateSources)) return resolve('');
     const req = https.get(sigUrl, { timeout: 8000 }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
@@ -1412,7 +1419,7 @@ ipcMain.handle('kaona:check-update', async () => {
     // Digest of the installer: `signature: "sha256:<hex>"` (the convention the Kaolu update API
     // already uses for non-Tauri apps such as Kaolu Capture).
     const sha256Match = /^sha256:([a-f0-9]{64})$/i.exec(String(data.signature || '').trim());
-    if (!installerExtension(url, apiBase, process.platform)) {
+    if (!installerExtension(url, SERVICES.updateSources, process.platform)) {
       lastUpdateRefusal = 'address';
     } else if (sha256Match) {
       const offer = { version: data.version, url, algo: 'sha256', digest: sha256Match[1].toLowerCase() };
@@ -1461,7 +1468,7 @@ ipcMain.handle('kaona:install-update', async () => {
     };
   }
 
-  const ext = installerExtension(offer.url, SERVICES.api, process.platform);
+  const ext = installerExtension(offer.url, SERVICES.updateSources, process.platform);
   const appImage = ext === '.AppImage' ? appImageUpdate.runningAppImage() : '';
   if (appImage && !appImageUpdate.canReplace(appImage)) {
     return {
@@ -1745,8 +1752,16 @@ ipcMain.handle('kaona:library-roots', async () => {
   };
 });
 
-ipcMain.handle('kaona:library-add-folder', async () => {
+ipcMain.handle('kaona:library-add-folder', async (_event, payload = {}) => {
   if (!mainWindow) return { canceled: true };
+  // The folder shown in Files: already inside the places the Library may read.
+  if (typeof payload.dirPath === 'string') {
+    const shown = await resolveLibraryPath(payload.dirPath);
+    if (!shown || !fs.statSync(shown).isDirectory()) return { canceled: false, error: 'not-allowed' };
+    const kept = getLibraryFoldersFile();
+    libraryFs.writeAddedFolders(kept, [...libraryFs.readAddedFolders(kept), shown]);
+    return { canceled: false, folder: { id: `folder:${shown}`, kind: 'folder', name: path.basename(shown) || shown, path: shown } };
+  }
   const result = await dialog.showOpenDialog(mainWindow, {
     title: APP_NAME,
     properties: ['openDirectory'],
@@ -1763,6 +1778,30 @@ ipcMain.handle('kaona:library-add-folder', async () => {
     canceled: false,
     folder: { id: `folder:${chosen}`, kind: 'folder', name: path.basename(chosen) || chosen, path: chosen },
   };
+});
+
+// Files chosen in the system dialog for a tool that works on files in place (rename, tags, convert…).
+// The tool's own handlers check each path again.
+ipcMain.handle('kaona:library-pick-files', async (_event, payload = {}) => {
+  if (!mainWindow) return { canceled: true };
+  const extensions = Array.isArray(payload.extensions)
+    ? payload.extensions.filter((x) => typeof x === 'string' && /^[a-z0-9]{1,8}$/i.test(x)).slice(0, 60)
+    : [];
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: APP_NAME,
+    properties: ['openFile', 'multiSelections'],
+    ...(extensions.length ? { filters: [{ name: APP_NAME, extensions }] } : {}),
+  });
+  if (result.canceled || !result.filePaths?.length) return { canceled: true };
+  const entries = [];
+  for (const chosen of result.filePaths) {
+    const file = path.resolve(chosen);
+    if (libraryFs.hasUnsafeSyntax(file, { allowUnc: true })) continue;
+    const stat = await fs.promises.stat(file).catch(() => null);
+    if (!stat?.isFile()) continue;
+    entries.push({ name: path.basename(file), path: file, isDirectory: false, size: stat.size, modified: stat.mtimeMs, ext: libraryFs.extOf(path.basename(file)) });
+  }
+  return { canceled: false, entries };
 });
 
 ipcMain.handle('kaona:library-remove-folder', async (_event, folderPath) => {
@@ -1804,6 +1843,17 @@ ipcMain.handle('kaona:library-read', async (_event, filePath) => {
     return libraryFs.readDocumentPayload(resolved, SUPPORTED_EXT_REGEX);
   } catch {
     return null;
+  }
+});
+
+// Bytes of a file chosen in Files, for the pages that work on copies (Merge, Compress, Protect).
+ipcMain.handle('kaona:library-read-file', async (_event, filePath) => {
+  const resolved = await driveConsent.resolve(filePath);
+  if (!resolved) return { ok: false, error: 'not-allowed' };
+  try {
+    return libraryFs.readToolFile(resolved);
+  } catch {
+    return { ok: false, error: 'unreadable' };
   }
 });
 
@@ -3073,6 +3123,9 @@ ipcMain.handle('kaona:convert-run', async (event, payload = {}) => {
   if (!found) return { ok: false, error: 'no-ffmpeg', results: [] };
   const ffmpeg = found.path;
   const items = Array.isArray(payload.items) ? payload.items.slice(0, 2000) : [];
+  // Another folder than the one of each file: only one chosen in the system dialog.
+  const outDir = typeof payload.dirPath === 'string' ? path.resolve(payload.dirPath) : undefined;
+  if (outDir && !approvedBatchOutputDirs.has(outDir)) return { ok: false, error: 'not-allowed', results: [] };
   const encoders = await convertLib.readEncoders(ffmpeg, found.source === 'custom' ? lookup.sha256 : '');
   convertState.canceled = false;
   const results = [];
@@ -3091,8 +3144,8 @@ ipcMain.handle('kaona:convert-run', async (event, payload = {}) => {
       const send = (fraction) =>
         !event.sender.isDestroyed() && event.sender.send('kaona:convert-progress', { index: i, total: items.length, fraction });
       send(0);
-      const res = await convertLib.convertFile(resolved, item.preset, { ffmpeg, encoders, onProgress: send, control: convertState.control });
-      results.push({ path: item.path, ok: true, outPath: res.outPath });
+      const res = await convertLib.convertFile(resolved, item.preset, { ffmpeg, encoders, options: item.options, outDir, onProgress: send, control: convertState.control });
+      results.push({ path: item.path, ok: true, outPath: res.outPath, bytes: fs.statSync(res.outPath).size });
     } catch (err) {
       results.push({ path: item.path, ok: false, error: (err && err.code) || 'failed' });
     } finally {
@@ -3100,6 +3153,22 @@ ipcMain.handle('kaona:convert-run', async (event, payload = {}) => {
     }
   }
   return { ok: true, results };
+});
+
+// Documents are converted in the page; their new file goes next to the original, under a free name.
+const DOCUMENT_OUTPUTS = new Set(['pdf', 'docx', 'odt', 'rtf', 'md', 'html', 'txt', 'jpg', 'png']);
+ipcMain.handle('kaona:convert-write', async (_event, payload = {}) => {
+  try {
+    const source = await driveConsent.resolve(payload.sourcePath);
+    if (!source || !DOCUMENT_OUTPUTS.has(payload.ext)) return { ok: false, error: 'not-allowed' };
+    const dir = typeof payload.dirPath === 'string' ? path.resolve(payload.dirPath) : path.dirname(source);
+    if (payload.dirPath && !approvedBatchOutputDirs.has(dir)) return { ok: false, error: 'not-allowed' };
+    const page = Number.isInteger(payload.page) && payload.page > 0 ? ` ${payload.page}` : '';
+    const name = `${path.basename(source, path.extname(source))}${page}.${payload.ext}`;
+    return { ok: true, filePath: writeNewFile(path.join(dir, name), Buffer.from(payload.buffer)) };
+  } catch {
+    return { ok: false, error: 'failed' };
+  }
 });
 
 ipcMain.handle('kaona:install-trusted-cert', async (_event, payload) => {
@@ -3776,11 +3845,96 @@ const lanController = lanMain.registerLan({
   dialog,
   shell,
   safeStorage,
-  clipboard: require('electron').clipboard,
+  clipboard,
   getMainWindow: () => mainWindow,
   isProtected: (p) => protectedPaths.isProtectedPath(p, protectedEnv()),
   getLocale: () => trayLocale(),
+  outgoing: () => sharing.outgoingPaths(),
 });
+
+// Drop Shelf, files to send, QR code link, cloud folders (electron/sharing.cjs)
+const sharing = registerSharing({
+  app,
+  ipcMain,
+  dialog,
+  shell,
+  screen,
+  nativeImage,
+  clipboard,
+  BrowserWindow,
+  ShareMenu,
+  secureWebPreferences: windowSecurity.secureWebPreferences,
+  getMainWindow: () => mainWindow,
+  showMainWindow,
+  isUnsafe: isUnsafePath,
+  sameKey: documentKey,
+  resolveLibraryPath,
+  isProtected: (p) => protectedPaths.isProtectedPath(p, protectedEnv()),
+  getLocale: () => trayLocale(),
+});
+
+// ---- Right-click menu of the file manager (electron/file-menu.cjs) ----
+const fileMenuFile = () => path.join(app.getPath('userData'), 'file-menu.json');
+const fileMenuSupported = () => (process.platform === 'win32' && !process.windowsStore) || process.platform === 'darwin';
+
+/** { actions, written }: what the person chose, and what the system has now. */
+function readFileMenu() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(fileMenuFile(), 'utf8'));
+    return { actions: fileMenu.cleanActions(saved.actions), written: String(saved.written || '') };
+  } catch {
+    return { actions: process.platform === 'win32' ? [...fileMenu.ACTIONS] : [], written: '' };
+  }
+}
+
+/** Writes the menu when the choice, the language or the place of the app changed. */
+function applyFileMenu(actions = readFileMenu().actions) {
+  if (!fileMenuSupported()) return;
+  const { written } = readFileMenu();
+  const labels = menuLabels(trayLocale());
+  const wanted = JSON.stringify([app.getVersion(), process.execPath, actions, labels]);
+  let done = written;
+  // Only the installed app is in the menu: a source checkout writes nothing on the system.
+  if (app.isPackaged && written !== wanted) {
+    try {
+      if (process.platform === 'win32') {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaona-files-reg-'));
+        try {
+          const file = path.join(dir, 'menu.reg');
+          fs.writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(fileMenu.windowsRegFile({ exePath: process.execPath, actions, labels }), 'utf16le')]));
+          execFileSync('reg.exe', ['import', file], { stdio: 'ignore', windowsHide: true });
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+      } else {
+        const services = path.join(os.homedir(), 'Library', 'Services');
+        for (const name of fileMenu.MAC_FOLDERS) fs.rmSync(path.join(services, name), { recursive: true, force: true });
+        for (const { folder, files } of fileMenu.macQuickActions({ bundleId: 'fr.lucasmoreau.kaona.pdf', actions, labels })) {
+          for (const { name, text } of files) {
+            fs.mkdirSync(path.dirname(path.join(services, folder, name)), { recursive: true });
+            fs.writeFileSync(path.join(services, folder, name), text);
+          }
+        }
+      }
+      done = wanted;
+    } catch (err) {
+      console.error('File menu not written:', err && err.code);
+    }
+  }
+  try {
+    fs.writeFileSync(fileMenuFile(), JSON.stringify({ actions, written: done }));
+  } catch {
+    // tried again at the next start
+  }
+}
+
+ipcMain.handle('kaona:file-menu-get', async () => ({ supported: fileMenuSupported(), all: fileMenu.ACTIONS, actions: readFileMenu().actions }));
+ipcMain.handle('kaona:file-menu-set', async (_event, actions) => {
+  applyFileMenu(fileMenu.cleanActions(actions));
+  return { supported: fileMenuSupported(), all: fileMenu.ACTIONS, actions: readFileMenu().actions };
+});
+
+const menuBatch = fileMenu.createBatch({ onReady: (action, paths) => sharing.runMenuAction(action, paths) });
 
 let extensionHandoffServer = null;
 
@@ -4065,6 +4219,7 @@ app.on('before-quit', (event) => {
   if (kaonaAccount) kaonaAccount.dispose();
   stopQrBridgeServer();
   lanController.shutdown().catch(() => {});
+  sharing.shutdown();
   if (extensionHandoffServer) {
     try {
       extensionHandoffServer.close();
@@ -4081,6 +4236,11 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', (_event, commandLine) => {
+    const asked = fileMenu.readMenuCommand(commandLine);
+    if (asked) {
+      menuBatch.push(asked.action, asked.paths);
+      return;
+    }
     const hadWindow = Boolean(mainWindow && !mainWindow.isDestroyed());
     const openedFiles = extractSupportedFilesFromArgv(commandLine);
     // A window created just now has no page yet: it reads the queue once loaded.
@@ -4125,12 +4285,15 @@ if (!gotSingleInstanceLock) {
     }
     // macOS and Linux: the system shuts down or logs out.
     powerMonitor.on('shutdown', () => closeGuard.sessionEnding());
+    // The computer may wake up on another network: the QR code link does not follow it.
+    powerMonitor.on('suspend', () => sharing.stopLink());
     // The signal sent to every program when a Linux or macOS session ends.
     process.on('SIGTERM', () => {
       closeGuard.sessionEnding();
       app.quit();
     });
     purgeZipCopies();
+    sweepShares(app.getPath('temp'));
     if (process.platform === 'win32') {
       app.setAppUserModelId('fr.lucasmoreau.kaona.pdf');
       registerWindowsFileAssociations();
@@ -4143,6 +4306,8 @@ if (!gotSingleInstanceLock) {
       console.error('Extension handoff server failed to start:', err);
     });
 
+    const asked = fileMenu.readMenuCommand(process.argv);
+    if (asked) menuBatch.push(asked.action, asked.paths);
     const initialFiles = extractSupportedFilesFromArgv(process.argv);
     if (initialFiles.length > 0) {
       pendingStartupFiles.push(...initialFiles);
@@ -4152,11 +4317,15 @@ if (!gotSingleInstanceLock) {
     zipLib.sweepTempCopies(app.getPath('temp')).catch(() => {});
 
     backgroundPrefs = backgroundMode.loadPrefs(app.getPath('userData'));
+    // Files left on the Drop Shelf: the shelf shows, the window stays out of the way.
     createWindow({
-      startHidden: backgroundMode.shouldStartHidden(backgroundPrefs, {
-        openingFiles: pendingStartupFiles.length > 0,
-      }),
+      startHidden:
+        (asked && asked.action === 'shelf') ||
+        backgroundMode.shouldStartHidden(backgroundPrefs, {
+          openingFiles: pendingStartupFiles.length > 0 || Boolean(asked),
+        }),
     });
+    applyFileMenu();
     setupTray();
     setupKaonaAccount();
 

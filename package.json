@@ -2,9 +2,9 @@
   "name": "kaona-pdf",
   "desktopName": "kaolu-files.desktop",
   "private": true,
-  "version": "2.11.1",
+  "version": "2.12.1",
   "license": "FSL-1.1-ALv2",
-  "description": "Kaolu Files — PDF, eBook (EPUB), Slides & Markdown Studio: Read, OCR, Sign (PAdES), Anti-Usurpation, Split View & Accounting (Windows, macOS, Ubuntu, iOS, Android & Chrome Extension)",
+  "description": "Kaolu Files",
   "author": {
     "name": "Lucas Moreau (Kaonaya)"
   },
@@ -113,7 +113,7 @@
       "displayName": "Kaolu Files",
       "publisher": "CN=Kaonaya",
       "publisherDisplayName": "Kaonaya",
-      "backgroundColor": "#958b3c",
+      "backgroundColor": "transparent",
       "languages": [
         "en-US",
         "fr-FR"

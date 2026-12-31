@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { Bug, CheckCircle2, AlertCircle, Send, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { SERVICES } from '../config/services';
+import { askToShare, mayShare } from '../utils/dataConsent';
 import { DialogOverlay } from './DialogOverlay';
 
 export type BugReportCategory = 'bug' | 'crash' | 'ui' | 'performance' | 'other';
@@ -56,17 +57,20 @@ export const BugReportModal: React.FC<BugReportModalProps> = ({
 
     setIsSending(true);
     try {
+      const contactShared = contact.trim() !== '' && (await askToShare('personallyIdentifyingInfo'));
+      const technicalShared = await mayShare('technicalAndInteraction');
       const payload = {
         app: 'kaona-files',
         version: appVersion || __KAONA_APP_VERSION__,
-        platform:
-          platformLabel ||
-          (typeof navigator !== 'undefined' ? navigator.platform || navigator.userAgent : 'desktop'),
+        platform: !technicalShared
+          ? 'not-shared'
+          : platformLabel ||
+            (typeof navigator !== 'undefined' ? navigator.platform || navigator.userAgent : 'desktop'),
         locale: language,
         category,
         message: message.trim().slice(0, 2000),
-        contact: contact.trim().slice(0, 180) || undefined,
-        diagnostics: {
+        contact: contactShared ? contact.trim().slice(0, 180) : undefined,
+        diagnostics: !technicalShared ? undefined : {
           viewport:
             typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : undefined,
           timestamp: new Date().toISOString(),

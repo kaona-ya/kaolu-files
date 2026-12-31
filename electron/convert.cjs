@@ -44,6 +44,79 @@ function presetArgs(presetId, encoders = null) {
   return variant ? [...variant.args, ...(preset.tail || [])] : null;
 }
 
+// The only values an option may take; anything else falls back to the preset as it is.
+const CHOICES = {
+  kbps: [128, 192, 256, 320],
+  lines: [540, 720, 1080],
+  videoQuality: ['small', 'balanced', 'high'],
+  side: [1280, 1920, 2560],
+};
+const pick = (list, value) => (list.includes(value) ? value : null);
+
+/** The options of a conversion, read from the page and brought back to known values. */
+function cleanOptions(raw) {
+  const o = raw && typeof raw === 'object' ? raw : {};
+  const quality = Number(o.imageQuality);
+  return {
+    kbps: pick(CHOICES.kbps, o.kbps),
+    sameVolume: o.sameVolume === true,
+    keepTags: o.keepTags !== false,
+    lines: pick(CHOICES.lines, o.lines),
+    videoQuality: pick(CHOICES.videoQuality, o.videoQuality),
+    sound: o.sound !== false,
+    side: pick(CHOICES.side, o.side),
+    imageQuality: Number.isFinite(quality) && quality > 0 ? Math.round(Math.max(30, Math.min(95, quality))) : null,
+  };
+}
+
+const LOSSY_AUDIO = new Set(['mp3', 'm4a', 'opus']);
+const COVER_OUTPUTS = new Set(['mp3', 'm4a', 'flac']);
+const VIDEO_QUALITY = { libx264: { small: '27', balanced: '23', high: '19' }, h264_mf: { small: '50', balanced: '68', high: '85' } };
+
+/** Replaces the value of `flag`, or adds the pair at the end. */
+function setArg(args, flag, value) {
+  const at = args.indexOf(flag);
+  if (at < 0) return [...args, flag, value];
+  return [...args.slice(0, at + 1), value, ...args.slice(at + 2)];
+}
+
+/**
+ * The arguments of a preset with the options chosen on the page. `probe` tells whether a song has
+ * a cover, which then follows it. Without options the arguments are those of the preset.
+ */
+function tunedArgs(presetId, encoders, options, { kind = null, pixels = 0 } = {}) {
+  let args = presetArgs(presetId, encoders);
+  if (!args || !options) return args;
+  const o = cleanOptions(options);
+  const preset = PRESETS[presetId];
+  if (preset.kind === 'audio') {
+    if (o.kbps && LOSSY_AUDIO.has(presetId)) {
+      const at = args.indexOf('-q:a');
+      if (at >= 0) args = [...args.slice(0, at), ...args.slice(at + 2)];
+      args = setArg(args, '-b:a', `${o.kbps}k`);
+    }
+    if (o.sameVolume) args = [...args, '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11', '-ar', '48000'];
+    if (kind === 'audio' && o.keepTags && pixels > 0 && COVER_OUTPUTS.has(presetId)) {
+      args = ['-map', '0:a:0', '-map', '0:v:0', '-c:v', 'copy', '-disposition:v:0', 'attached_pic', ...args.filter((a) => a !== '-vn')];
+    }
+    if (!o.keepTags) args = [...args, '-map_metadata', '-1'];
+  }
+  if (preset.kind === 'video') {
+    const encoder = args[args.indexOf('-c:v') + 1];
+    if (o.videoQuality) args = setArg(args, encoder === 'libx264' ? '-crf' : '-quality', VIDEO_QUALITY[encoder][o.videoQuality]);
+    if (o.lines) args = [...args, '-vf', `scale=-2:trunc(min(${o.lines}\\,ih)/2)*2`];
+    if (!o.sound) args = [...args, '-an'];
+  }
+  if (preset.kind === 'image') {
+    if (o.side) args = [...args, '-vf', `scale=w=min(${o.side}\\,iw):h=min(${o.side}\\,ih):force_original_aspect_ratio=decrease`];
+    if (o.imageQuality && presetId === 'webp') args = setArg(args, '-quality', String(o.imageQuality));
+    // JPEG scale of ffmpeg: 2 is the best, 31 the smallest.
+    if (o.imageQuality && presetId === 'jpg') args = setArg(args, '-q:v', String(Math.round(2 + ((95 - o.imageQuality) / 65) * 14)));
+    args = [...args, '-map_metadata', '-1'];
+  }
+  return args;
+}
+
 /** Presets this ffmpeg can produce. */
 function availablePresets(encoders = null) {
   return Object.keys(PRESETS).filter((id) => presetArgs(id, encoders));
@@ -201,8 +274,7 @@ function bundledFfmpegNotice(opts = {}) {
 }
 
 /** A free output path next to the input: "name.ext", then "name (2).ext"… */
-async function freeOutputPath(input, ext) {
-  const dir = path.dirname(input);
+async function freeOutputPath(input, ext, dir = path.dirname(input)) {
   const stem = path.basename(input, path.extname(input));
   for (let i = 1; i < 1000; i += 1) {
     const candidate = path.join(dir, `${stem}${i === 1 ? '' : ` (${i})`}.${ext}`);
@@ -324,7 +396,9 @@ function buildArgs({ input, out, kind, presetList, caps = {}, threads = 2 }) {
   args.push('-protocol_whitelist', 'file');
   if (caps.formatWhitelist && DEMUXERS[kind]) args.push('-format_whitelist', DEMUXERS[kind].join(','));
   if (caps.maxPixels) args.push('-max_pixels', String(LIMITS.maxPixels));
-  args.push('-threads', String(threads), '-i', fileArg(input), '-map_metadata', '0', ...presetList, '-threads', String(threads), fileArg(out));
+  // Given twice, the two values add up: a preset that drops the tags must be the only one to speak.
+  const tags = presetList.includes('-map_metadata') ? [] : ['-map_metadata', '0'];
+  args.push('-threads', String(threads), '-i', fileArg(input), ...tags, ...presetList, '-threads', String(threads), fileArg(out));
   return args;
 }
 
@@ -395,14 +469,13 @@ function runDeadlineMs(duration) {
 }
 
 /**
- * Converts one file. Returns { outPath }. opts: { ffmpeg, encoders, onProgress(0..1), control: { cancel } }.
+ * Converts one file. Returns { outPath }. opts: { ffmpeg, encoders, options, outDir, onProgress(0..1), control: { cancel } }.
  * On failure or cancel, a partial output is removed.
  */
-async function convertFile(input, presetId, { ffmpeg, encoders = null, onProgress, control } = {}) {
+async function convertFile(input, presetId, { ffmpeg, encoders = null, options = null, outDir, onProgress, control } = {}) {
   const preset = PRESETS[presetId];
   if (!preset) throw coded('bad-preset');
-  const presetList = presetArgs(presetId, encoders);
-  if (!presetList) throw coded('no-encoder');
+  if (!presetArgs(presetId, encoders)) throw coded('no-encoder');
   if (!ffmpeg) throw coded('no-ffmpeg');
   const kind = kindOf(input);
   if (!kind) throw coded('unsupported-input');
@@ -411,7 +484,8 @@ async function convertFile(input, presetId, { ffmpeg, encoders = null, onProgres
   const st = await fs.promises.stat(input);
   const probe = await probeInput(ffmpeg, input, kind, caps);
   checkLimits({ bytes: st.size, duration: probe.duration, pixels: probe.pixels });
-  const out = await freeOutputPath(input, preset.ext);
+  const presetList = tunedArgs(presetId, encoders, options, { kind, pixels: probe.pixels });
+  const out = await freeOutputPath(input, preset.ext, outDir);
   if (!out) throw coded('exists');
   // The output name is taken exclusively first ('wx'): ffmpeg then writes over this empty file
   // only, and a failure removes a file this call created, never someone else's.
@@ -499,4 +573,4 @@ function runFfmpeg(ffmpeg, input, presetList, out, { onProgress, control, stallM
   });
 }
 
-module.exports = { hashProgram, checkFfmpegChoice, PRESETS, presetArgs, availablePresets, parseEncoders, readEncoders, targetsFor, findFfmpeg, locateFfmpeg, isFfmpegName, isNetworkPath, isConcatScript, bundledFfmpegNotice, freeOutputPath, convertFile, parseTime, stopAll, runFfmpeg, buildArgs, parseCaps, parseProbe, checkLimits, runDeadlineMs, fileArg, kindOf, LIMITS, DEMUXERS };
+module.exports = { cleanOptions, tunedArgs, hashProgram, checkFfmpegChoice, PRESETS, presetArgs, availablePresets, parseEncoders, readEncoders, targetsFor, findFfmpeg, locateFfmpeg, isFfmpegName, isNetworkPath, isConcatScript, bundledFfmpegNotice, freeOutputPath, convertFile, parseTime, stopAll, runFfmpeg, buildArgs, parseCaps, parseProbe, checkLimits, runDeadlineMs, fileArg, kindOf, LIMITS, DEMUXERS };

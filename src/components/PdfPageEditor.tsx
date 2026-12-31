@@ -351,9 +351,11 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
     const onUp = () => setCropInteraction(null);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
   }, [cropInteraction, canvasCssSize]);
 
@@ -466,13 +468,43 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
       setInteraction(null);
     };
 
+    // Le navigateur a pris le geste pour faire défiler : l'élément reprend sa place.
+    const handlePointerCancel = () => {
+      const patch: Partial<PageAnnotation> = { x: interaction.origX, y: interaction.origY };
+      if (interaction.mode !== 'move') {
+        patch.width = interaction.origW;
+        patch.height = interaction.origH;
+      }
+      if (interaction.origStartPoint) patch.startPoint = interaction.origStartPoint;
+      if (interaction.origEndPoint) patch.endPoint = interaction.origEndPoint;
+      onUpdateAnnotation(interaction.annId, patch);
+      setInteraction(null);
+    };
+
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerCancel);
     };
   }, [interaction, canvasCssSize, onUpdateAnnotation]);
+
+  // Safari sur iPhone fait défiler malgré touch-action : on retient la page nous-mêmes.
+  // L'écoute est permanente, car Safari ignore celle qu'on ajoute en cours de geste.
+  const holdPageRef = useRef(false);
+  const draggingRef = useRef(false);
+  draggingRef.current = interaction !== null;
+  useEffect(() => {
+    const el = overlayRef.current;
+    if (!el) return;
+    const onTouchMove = (e: TouchEvent) => {
+      if (holdPageRef.current && draggingRef.current && e.touches.length === 1 && e.cancelable) e.preventDefault();
+    };
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    return () => el.removeEventListener('touchmove', onTouchMove);
+  }, []);
 
   const getNormalizedPointFromClient = (clientX: number, clientY: number) => {
     const rect = overlayRef.current!.getBoundingClientRect();
@@ -1277,6 +1309,9 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
       {/* Interactive Annotation Layer */}
       <div
         ref={overlayRef}
+        onPointerDownCapture={(e) => {
+          holdPageRef.current = !!(e.target as Element).closest('[data-annotation-selected]');
+        }}
         onPointerDown={handleOverlayPointerDown}
         onPointerMove={handleOverlayPointerMove}
         onPointerUp={handleOverlayPointerUp}
@@ -1976,6 +2011,7 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
           return (
             <div
               key={ann.id}
+              data-annotation-selected={isSelected || undefined}
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectAnnotation(ann.id);
@@ -2004,6 +2040,8 @@ export const PdfPageEditor: React.FC<PdfPageEditorProps> = ({
                 width: `${widthPx}px`,
                 height: `${heightPx}px`,
                 opacity: ann.opacity ?? 1,
+                // Sélectionné, il suit le doigt ; sinon, la page défile.
+                touchAction: isSelected && activeTool !== 'pan' ? 'none' : undefined,
               }}
               className={`group absolute transition-shadow ${
                 isSelected

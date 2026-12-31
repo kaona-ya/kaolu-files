@@ -320,6 +320,19 @@ function canThumbnail(filePath) {
   return THUMBNAIL_EXT.has(extOf(path.basename(String(filePath))));
 }
 
+/** Files a page of the window can take from the Library, and the largest one it is given at once. */
+const TOOL_FILE_EXT = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'heic', 'heif', 'mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', '3gp', 'docx', 'odt', 'xlsx', 'csv', 'tsv', 'html', 'htm', 'md', 'markdown', 'txt', 'key', 'pptx', 'epub', 'fb2', 'cbz']);
+const MAX_TOOL_FILE_BYTES = 512 * 1024 * 1024;
+
+/** Reads a file for a page (path already resolved inside a root): never a type outside the list. */
+function readToolFile(resolved) {
+  if (!TOOL_FILE_EXT.has(extOf(path.basename(resolved)))) return { ok: false, error: 'type' };
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) return { ok: false, error: 'type' };
+  if (stat.size > MAX_TOOL_FILE_BYTES) return { ok: false, error: 'too-large' };
+  return { ok: true, name: path.basename(resolved), bytes: new Uint8Array(fs.readFileSync(resolved)) };
+}
+
 /** Reads a supported document found through the Library (path already resolved inside a root). */
 function readDocumentPayload(resolved, supportedExtRegex) {
   if (!supportedExtRegex.test(resolved)) return null;
@@ -349,6 +362,8 @@ function documentPayload(name, bytes, supportedExtRegex) {
 }
 
 module.exports = {
+  MAX_TOOL_FILE_BYTES,
+  readToolFile,
   DEFAULT_LIST_LIMIT,
   isUncPath,
   readDocumentPayload,

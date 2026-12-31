@@ -109,7 +109,7 @@ test('Windows: a junction is seen as a link, so scans do not follow it', { skip:
 });
 
 test('the duplicates window ticks nothing by itself', () => {
-  const src = fs.readFileSync(new URL('../src/components/DuplicatesModal.tsx', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../src/desk/DuplicatesPage.tsx', import.meta.url), 'utf8');
   const scan = src.slice(src.indexOf('const scan = useCallback'), src.indexOf('useEffect('));
   assert.ok(!/selectionFor\(/.test(scan), 'no rule is applied when the scan ends');
   assert.match(scan, /setSelection\(new Set\(\)\)/);

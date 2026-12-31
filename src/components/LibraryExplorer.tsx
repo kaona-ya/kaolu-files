@@ -1,63 +1,62 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
-  Archive,
   BookOpen,
-  ChevronRight,
+  Check,
+  ChevronDown,
   Copy,
   Download,
-  Eye,
+  Ellipsis,
   File as FileIcon,
   FileText,
+  Files,
   Film,
+  Fingerprint,
   Folder,
   FolderOpen,
   FolderPlus,
-  Fingerprint,
-  Globe,
-  Settings2,
   HardDrive,
   Home,
   Image as ImageIcon,
   LayoutGrid,
-  MapPinOff,
   List as ListIcon,
   Loader2,
+  MapPinOff,
+  Minimize2,
   Monitor,
   Music,
+  PanelRight,
   PenLine,
   PieChart,
   RefreshCw,
   Repeat,
   Search,
-  Sparkles,
+  Send,
+  Settings2,
+  ShieldCheck,
+  Star,
   Tags,
-  Undo2,
   X,
 } from 'lucide-react';
 import { ArchiveModal } from './ArchiveModal';
-import { ConvertModal, convertString, convertTargets } from './ConvertModal';
-import { HashCheckModal, hashString } from './HashCheckModal';
-import { BookMetaModal } from './BookMetaModal';
+import { familyOf } from '../desk/convertPlan';
+import { DeskMenu, type DeskMenuItem } from '../desk/DeskMenu';
+import type { DeskIcon } from '../desk/deskModel';
+import { deskText, type DeskKey } from '../desk/deskStrings';
+import { Facts, Seg } from '../desk/parts';
 import { bookString } from '../i18n/bookStrings';
-import { DiskMapModal } from './DiskMapModal';
-import { CleanupModal } from './CleanupModal';
-import { cleanupString } from '../i18n/cleanupStrings';
-import { diskString } from '../i18n/diskStrings';
-import { DuplicatesModal } from './DuplicatesModal';
-import { zipString } from '../i18n/zipStrings';
-import { PhotoMetaModal } from './PhotoMetaModal';
-import { dupString } from '../i18n/dupStrings';
-import { RenameModal } from './RenameModal';
+import { hashString } from './HashCheckModal';
 import { photoMetaString } from '../i18n/photoMetaStrings';
-import { TagEditorModal } from './TagEditorModal';
 import { renameString } from '../i18n/renameStrings';
 import { searchString, type SearchStringKey } from '../i18n/searchStrings';
 import { tagString } from '../i18n/tagStrings';
+import { zipString } from '../i18n/zipStrings';
 import { TAGGABLE_EXT } from '../utils/audioTagModel';
 import { useI18n } from '../i18n/I18nContext';
+import { dragFilesOut } from '../desk/sharing';
 import { libraryString, type LibraryStringKey } from '../i18n/libraryStrings';
 import type { LibraryEntry, LibraryIndexStatus, LibraryRoot } from '../types/pdf';
 import {
@@ -79,9 +78,21 @@ interface LibraryExplorerProps {
   /** Opens a document read from inside an archive. */
   onOpenPayload?: (payload: unknown) => void;
   showToast?: (message: string) => void;
-  /** Opens one clean-up function straight away (sidebar entries); `nonce` makes each request distinct. */
-  launch?: { action: 'disk' | 'duplicates' | 'free'; nonce: number } | null;
+  /** Takes the chosen files to a tool of the window. */
+  onTool: (tool: ExplorerTool, entries: LibraryEntry[], existingByDir?: Map<string, string[]>) => void;
+  /** Maps a folder or looks for duplicates in it. */
+  onFolderTool: (tool: 'disk' | 'dup', folder: string) => void;
+  /** Changes when a tool wrote files: the folder is read again. */
+  reloadNonce?: number;
 }
+
+export type ExplorerTool = 'merge' | 'compress' | 'convert' | 'protect' | 'send' | 'rename' | 'photo' | 'tags' | 'books' | 'zip' | 'fingerprint';
+
+/** What each tool takes from Files; the others take every file. */
+const PAGE_EXT = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'bmp']);
+const HEAVY_EXT = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'heic', 'mp4', 'mov', 'm4v', 'webm', 'mp3', 'm4a', 'wav', 'aac', 'ogg', 'flac']);
+
+type SearchPlace = 'here' | 'deep' | 'all';
 
 type Roots = {
   home: LibraryRoot;
@@ -110,7 +121,7 @@ function savePrefs(prefs: Record<string, unknown>) {
   }
 }
 
-const STANDARD_ICON: Record<string, React.ComponentType<{ className?: string }>> = {
+const STANDARD_ICON: Record<string, DeskIcon> = {
   desktop: Monitor,
   documents: FileText,
   downloads: Download,
@@ -133,7 +144,7 @@ function iconFor(entry: LibraryEntry) {
   return FileIcon;
 }
 
-export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, onOpenPayload, showToast, launch }) => {
+export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, onOpenPayload, onTool, onFolderTool, reloadNonce, showToast }) => {
   const { language, localeBcp47 } = useI18n();
   const L = useCallback(
     (key: LibraryStringKey, vars?: Record<string, string | number>) => libraryString(language, key, vars),
@@ -155,6 +166,7 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
   const [everywhere, setEverywhere] = useState(false);
   const [indexStatus, setIndexStatus] = useState<LibraryIndexStatus | null>(null);
   const [indexTotal, setIndexTotal] = useState(0);
+  const [deep, setDeep] = useState(false);
   const [showScope, setShowScope] = useState(false);
   const [scope, setScope] = useState<{ always: string[]; drives: Array<{ path: string; name: string; enabled: boolean }>; skipped: string[] } | null>(null);
   const indexSeq = useRef(0);
@@ -212,6 +224,7 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
       setFilter('');
       setSearchResults(null);
       setEverywhere(false);
+      setDeep(false);
       savePrefs({ lastDir: res.dirPath });
       if (pushHistory) {
         setHistory((h) => {
@@ -256,12 +269,17 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
     setSearching(false);
     setSearchResults(res.ok ? { entries: res.entries || [], truncated: Boolean(res.truncated) } : { entries: [], truncated: false });
   }, [api, dirPath, filter]);
+  const runSearchRef = useRef(runSearch);
+  runSearchRef.current = runSearch;
 
   useEffect(() => {
     if (everywhere) return;
     setSearchResults(null);
     setSearching(false);
-  }, [filter, everywhere]);
+    if (!deep || !filter.trim()) return;
+    const t = setTimeout(() => runSearchRef.current(), 260);
+    return () => clearTimeout(t);
+  }, [filter, everywhere, deep]);
 
   const S = useCallback(
     (key: SearchStringKey, vars?: Record<string, string | number>) => searchString(language, key, vars),
@@ -309,15 +327,13 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
     return off;
   }, [everywhere, api]);
 
-  const toggleEverywhere = () => {
+  const where: SearchPlace = everywhere ? 'all' : deep ? 'deep' : 'here';
+  const searchIn = (place: SearchPlace) => {
     setSelection(new Set());
     setShowScope(false);
-    if (everywhere) {
-      setEverywhere(false);
-      setSearchResults(null);
-    } else {
-      setEverywhere(true);
-    }
+    setDeep(place === 'deep');
+    setEverywhere(place === 'all');
+    if (place !== 'all') setSearchResults(null);
   };
 
   const openScope = async () => {
@@ -352,72 +368,8 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
   const orderedPaths = useMemo(() => visible.map((e) => e.path), [visible]);
   const selectedEntries = useMemo(() => visible.filter((e) => selection.has(e.path)), [visible, selection]);
   const focused = selectedEntries.length === 1 ? selectedEntries[0] : null;
-  // Audio files for the tag editor: the selected ones, or every one in view when none is selected.
-  const tagPaths = useMemo(() => {
-    const pool = selectedEntries.length > 0 ? selectedEntries : visible;
-    return pool.filter((e) => !e.isDirectory && TAGGABLE_EXT.has(e.ext)).map((e) => e.path);
-  }, [selectedEntries, visible]);
-  const [tagEditorPaths, setTagEditorPaths] = useState<string[] | null>(null);
-  const hasTags = Boolean(window.kaonaDesktop?.tags);
-  // Batch rename: the selected items (folders too), or every file in view when none is selected.
-  const renameEntries = useMemo(
-    () => (selectedEntries.length > 0 ? selectedEntries : visible.filter((e) => !e.isDirectory)),
-    [selectedEntries, visible]
-  );
-  const [renameOpen, setRenameOpen] = useState<LibraryEntry[] | null>(null);
-  // Photo privacy: the selected photos, or every photo in view when none is selected.
-  const photoPaths = useMemo(() => {
-    const pool = selectedEntries.length > 0 ? selectedEntries : visible;
-    return pool.filter((e) => !e.isDirectory && PHOTO_META_EXT.has(e.ext)).map((e) => e.path);
-  }, [selectedEntries, visible]);
-  const [photoMetaPaths, setPhotoMetaPaths] = useState<string[] | null>(null);
-  const [dupDir, setDupDir] = useState<string | null>(null);
-  const [usageDir, setUsageDir] = useState<string | null>(null);
-  // Books: the selected EPUBs, or every EPUB in view when none is selected.
-  const bookPaths = useMemo(() => {
-    const pool = selectedEntries.length > 0 ? selectedEntries : visible;
-    return pool.filter((e) => !e.isDirectory && e.ext === 'epub').map((e) => e.path);
-  }, [selectedEntries, visible]);
-  const [bookEditorPaths, setBookEditorPaths] = useState<string[] | null>(null);
-  const [hashPath, setHashPath] = useState<string | null>(null);
-  // Converter: the selected files that ffmpeg can turn into something else.
-  const convertPaths = useMemo(
-    () => selectedEntries.filter((e) => !e.isDirectory && convertTargets(e.ext).length > 0).map((e) => e.path),
-    [selectedEntries]
-  );
-  const [convertOpen, setConvertOpen] = useState<string[] | null>(null);
-  const canConvert = typeof api?.convert === 'function' && convertPaths.length > 0;
-  const canHash = typeof api?.hashFile === 'function' && selectedEntries.length === 1 && !selectedEntries[0].isDirectory;
-  const hasBooks = Boolean(window.kaonaDesktop?.books);
-  const [cleanupOpen, setCleanupOpen] = useState(false);
-  // Free up space: Windows places only (temp, browser caches…), see electron/cleanup.cjs.
-  // Hidden in the Store package (roots.cleanup is false there).
-  const canCleanup = typeof api?.cleanupScan === 'function' && roots?.cleanup === true && /Windows/i.test(navigator.userAgent);
-  const [archive, setArchive] = useState<{ mode: 'view'; path: string } | { mode: 'create'; paths: string[] } | null>(null);
-  const canZip = typeof api?.zipCreate === 'function' && selectedEntries.length > 0;
-  const canFindDuplicates = typeof api?.duplicates === 'function' && Boolean(dirPath) && !searchResults;
-  // A request from the sidebar waits for the folder (or the roots) to be known, then opens its function once.
-  const handledLaunch = useRef(0);
-  useEffect(() => {
-    if (!launch || launch.nonce === handledLaunch.current) return;
-    if (launch.action === 'free') {
-      if (!roots) return;
-      handledLaunch.current = launch.nonce;
-      if (canCleanup) setCleanupOpen(true);
-      return;
-    }
-    const target = dirPath || roots?.home.path || null;
-    if (!target) return;
-    handledLaunch.current = launch.nonce;
-    if (launch.action === 'disk' && typeof api?.usageScan === 'function') setUsageDir(target);
-    if (launch.action === 'duplicates' && typeof api?.duplicates === 'function') setDupDir(target);
-  }, [launch, dirPath, roots, canCleanup, api]);
-  const hasPhotoMeta = Boolean(window.kaonaDesktop?.photos);
-  const [lastRenameCount, setLastRenameCount] = useState(0);
-  const hasRename = Boolean(api?.rename);
-  useEffect(() => {
-    api?.renameLast?.().then((r) => setLastRenameCount(r.count));
-  }, [api]);
+  const [menu, setMenu] = useState<{ kind: 'folder' | 'more' | 'files'; x: number; y: number } | null>(null);
+  const [archive, setArchive] = useState<string | null>(null);
   const existingByDir = useMemo(
     () => (dirPath && !searchResults ? new Map([[dirPath, entries.map((e) => e.name)]]) : undefined),
     [dirPath, entries, searchResults]
@@ -454,20 +406,11 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
     else if (dirPath) loadDir(dirPath, false);
   }, [everywhere, api, runIndexSearch, searchResults, runSearch, dirPath, loadDir]);
 
-  const undoRename = async () => {
-    if (!api) return;
-    const res = await api.renameUndo();
-    if (res.canceled) return;
-    if (res.ok) {
-      showToast?.(renameString(language, 'undone'));
-      setLastRenameCount(0);
-    } else if (res.conflicts?.length) {
-      showToast?.(`${renameString(language, 'failed')} (${res.conflicts.length})`);
-    } else {
-      showToast?.(renameString(language, 'failed'));
-    }
-    reloadAfterChange();
-  };
+  const reloadRef = useRef(reloadAfterChange);
+  reloadRef.current = reloadAfterChange;
+  useEffect(() => {
+    if (reloadNonce) reloadRef.current();
+  }, [reloadNonce]);
 
   const openEntry = useCallback(
     async (entry: LibraryEntry) => {
@@ -476,7 +419,7 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
         return;
       }
       if (entry.ext === 'zip' && api?.zipList) {
-        setArchive({ mode: 'view', path: entry.path });
+        setArchive(entry.path);
         return;
       }
       if (['7z', 'rar', 'tar', 'gz', 'tgz', 'bz2', 'xz'].includes(entry.ext)) {
@@ -534,6 +477,10 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
         setAnchor(target);
       }
       listRef.current?.querySelector(`[data-idx="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'ContextMenu' && selectedEntries.length > 0) {
+      e.preventDefault();
+      const at = listRef.current?.querySelector('[aria-selected="true"]')?.getBoundingClientRect();
+      if (at) setMenu({ kind: 'files', x: at.left + 40, y: at.bottom });
     } else if (e.key === 'Enter' && focused) {
       e.preventDefault();
       openEntry(focused);
@@ -564,6 +511,10 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
     await refreshRoots();
     loadDir(res.folder.path);
   };
+  const keepFolder = async (folder: string) => {
+    const res = await api?.addFolder(folder);
+    if (res?.folder) await refreshRoots();
+  };
 
   const removeFolder = async (root: LibraryRoot) => {
     if (!api) return;
@@ -581,16 +532,67 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
 
   if (!api) return null;
 
+  const T = (key: DeskKey, vars?: Record<string, string>) => deskText(language, key, vars);
   const crumbs = dirPath ? buildBreadcrumb(dirPath, currentRoot, rootLabel(currentRoot)) : [];
-  const navItem = (active: boolean) =>
-    `w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-start transition ${
-      active ? 'bg-white/10 text-white' : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
-    }`;
+  const folderName = crumbs[crumbs.length - 1]?.label ?? '';
   const isActive = (p: string) => Boolean(dirPath && dirPath.toLowerCase() === p.toLowerCase());
 
-  const sortHeader = (key: LibrarySortKey, label: string, className: string) => (
+  // ── What the chosen files can become ──
+  const files = selectedEntries.filter((e) => !e.isDirectory);
+  const only = (set: Set<string> | ReadonlySet<string>) => files.filter((e) => set.has(e.ext));
+  const run = (tool: ExplorerTool, entries: LibraryEntry[]) => () => onTool(tool, entries, tool === 'rename' ? existingByDir : undefined);
+  const act = (id: ExplorerTool, label: string, icon: DeskIcon, entries: LibraryEntry[], least = 1): DeskMenuItem[] =>
+    entries.length >= least ? [{ id, label, icon, run: run(id, entries) }] : [];
+  const mainActions = [
+    ...act('merge', T('merge'), Files, only(PAGE_EXT), 2),
+    ...act('compress', T('compress'), Minimize2, only(HEAVY_EXT)),
+    ...act('convert', T('convert'), Repeat, files.filter((e) => familyOf(e.ext))),
+    ...act('protect', T('protect'), ShieldCheck, only(PAGE_EXT)),
+    ...(window.kaonaDesktop?.lan ? act('send', T('send'), Send, files) : []),
+  ];
+  const moreActions = [
+    ...act('rename', renameString(language, 'button'), PenLine, selectedEntries),
+    ...(window.kaonaDesktop?.photos ? act('photo', photoMetaString(language, 'button'), MapPinOff, only(PHOTO_META_EXT)) : []),
+    ...(window.kaonaDesktop?.tags ? act('tags', tagString(language, 'button'), Tags, only(TAGGABLE_EXT)) : []),
+    ...(window.kaonaDesktop?.books ? act('books', bookString(language, 'button'), BookOpen, files.filter((e) => e.ext === 'epub')) : []),
+    ...act('zip', T('t.zip'), Archive, selectedEntries),
+    ...(files.length === 1 && selectedEntries.length === 1 ? act('fingerprint', hashString(language, 'button'), Fingerprint, files) : []),
+  ];
+  const fileMenu: DeskMenuItem[] = [
+    ...(focused
+      ? [
+          { id: 'open', label: L('open'), icon: FolderOpen, run: () => void openEntry(focused) },
+          { id: 'reveal', label: L('reveal'), icon: Folder, run: () => void api.reveal(focused.path) },
+        ]
+      : []),
+    ...mainActions,
+    ...moreActions,
+  ];
+  const folderMenu: DeskMenuItem[] = [
+    ...crumbs.slice(0, -1).map((c) => ({ id: c.path, label: c.label, icon: Folder, run: () => void loadDir(c.path) })),
+    { id: 'refresh', label: L('refresh'), icon: RefreshCw, run: () => void (dirPath && loadDir(dirPath, false)) },
+    ...(dirPath ? [{ id: 'map', label: T('mapHere'), icon: PieChart, run: () => onFolderTool('disk', dirPath) }] : []),
+    ...(dirPath ? [{ id: 'dup', label: T('dupHere'), icon: Copy, run: () => onFolderTool('dup', dirPath) }] : []),
+    ...(dirPath && visible.some((e) => !e.isDirectory)
+      ? [{ id: 'rename', label: renameString(language, 'button'), icon: PenLine, run: () => onTool('rename', visible.filter((e) => !e.isDirectory), existingByDir) }]
+      : []),
+    ...(dirPath && !allRoots.some((r) => r.path.toLowerCase() === dirPath.toLowerCase()) ? [{ id: 'keep', label: T('keepHere'), icon: Star, run: () => void keepFolder(dirPath) }] : []),
+  ];
+
+  const under = (e: React.MouseEvent, kind: 'folder' | 'more') => {
+    const box = e.currentTarget.getBoundingClientRect();
+    setMenu({ kind, x: document.documentElement.dir === 'rtl' ? box.right : box.left, y: box.bottom + 6 });
+  };
+  const place = (path: string, Icon: DeskIcon, label: string, tip?: string) => (
+    <button type="button" className="ku-row" aria-current={isActive(path) ? 'true' : undefined} onClick={() => loadDir(path)} title={tip}>
+      <Icon size={16} strokeWidth={1.7} />
+      <span>{label}</span>
+    </button>
+  );
+  const sortHeader = (key: LibrarySortKey, label: string) => (
     <button
       type="button"
+      className="desk-fx__sort"
       onClick={() => {
         if (sortKey === key) setSortDesc((d) => !d);
         else {
@@ -598,582 +600,340 @@ export const LibraryExplorer: React.FC<LibraryExplorerProps> = ({ onOpenPath, on
           setSortDesc(false);
         }
       }}
-      className={`${className} -my-1 py-1 text-start hover:text-white truncate`}
     >
       {label}
       {sortKey === key ? (sortDesc ? ' ↓' : ' ↑') : ''}
     </button>
   );
+  const toggleOne = (path: string) => {
+    const next = new Set(selection);
+    if (!next.delete(path)) next.add(path);
+    setSelection(next);
+    setAnchor(path);
+  };
+  const togglePreview = () =>
+    setShowPreview((v) => {
+      savePrefs({ preview: !v });
+      return !v;
+    });
+  const rowProps = (entry: LibraryEntry, i: number) => ({
+    'data-idx': i,
+    role: 'option',
+    'aria-selected': selection.has(entry.path),
+    onClick: (e: React.MouseEvent) => onRowClick(e, entry),
+    onDoubleClick: () => void openEntry(entry),
+    draggable: true,
+    onDragStart: (e: React.DragEvent) => {
+      e.preventDefault();
+      void dragFilesOut(selection.has(entry.path) ? visible.filter((x) => selection.has(x.path)).map((x) => x.path) : [entry.path]);
+    },
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault();
+      if (!selection.has(entry.path)) {
+        setSelection(new Set([entry.path]));
+        setAnchor(entry.path);
+      }
+      setMenu({ kind: 'files', x: e.clientX, y: e.clientY });
+    },
+  });
+  const tick = (entry: LibraryEntry) => (
+    <button
+      type="button"
+      tabIndex={-1}
+      className="desk-tick"
+      aria-label={entry.name}
+      aria-pressed={selection.has(entry.path)}
+      onClick={(e) => {
+        e.stopPropagation();
+        toggleOne(entry.path);
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <Check size={12} strokeWidth={3} />
+    </button>
+  );
+  const asking = where === 'all' || Boolean(filter.trim());
+  const total = files.reduce((sum, e) => sum + (e.size || 0), 0);
 
   return (
-    <div className="flex-1 min-h-0 flex overflow-hidden" data-testid="library-explorer">
-      {/* Places */}
-      <nav className="w-[196px] shrink-0 border-r border-white/8 overflow-y-auto px-2 py-3 space-y-3">
-        {roots && (
-          <>
-            <div className="space-y-0.5">
-              <div className="px-2.5 pb-1 text-[10px] uppercase tracking-wider text-white/40">{L('places')}</div>
-              <button type="button" className={navItem(isActive(roots.home.path))} onClick={() => loadDir(roots.home.path)}>
-                <Home className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                <span className="truncate">{L('home')}</span>
-              </button>
-              {roots.standard.map((s) => {
-                const Icon = STANDARD_ICON[s.key || ''] || Folder;
-                return (
-                  <button key={s.id} type="button" className={navItem(isActive(s.path))} onClick={() => loadDir(s.path)}>
-                    <Icon className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                    <span className="truncate">{L((s.key || 'documents') as LibraryStringKey)}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="space-y-0.5">
-              <div className="px-2.5 pb-1 text-[10px] uppercase tracking-wider text-white/40">{L('drives')}</div>
-              {roots.drives.map((d) => (
-                <button key={d.id} type="button" className={navItem(isActive(d.path))} onClick={() => loadDir(d.path)} title={d.path}>
-                  <HardDrive className="h-3.5 w-3.5 text-white/60 shrink-0" />
-                  <span className="truncate">{d.name}</span>
-                </button>
-              ))}
-            </div>
-            <div className="space-y-0.5">
-              <div className="px-2.5 pb-1 text-[10px] uppercase tracking-wider text-white/40">{L('folders')}</div>
-              {roots.added.map((f) => (
-                <div key={f.id} className="group flex items-center">
-                  <button type="button" className={navItem(isActive(f.path))} onClick={() => loadDir(f.path)} title={f.path}>
-                    <FolderOpen className="h-3.5 w-3.5 text-[var(--k-accent)] shrink-0" />
-                    <span className="truncate">{f.name}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => removeFolder(f)}
-                    className="opacity-0 group-hover:opacity-100 p-1 text-white/50 hover:text-white"
-                    title={L('removeFolder')}
-                    aria-label={L('removeFolder')}
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-              <button type="button" className={navItem(false)} onClick={addFolder}>
-                <FolderPlus className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{L('addFolder')}</span>
-              </button>
-            </div>
-          </>
-        )}
-      </nav>
-
-      {/* Main column */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Toolbar */}
-        <div className="flex items-center gap-1.5 px-3 py-2 border-b border-white/8">
-          <button type="button" className="k-btn k-btn k-btn--icon--ghost p-1.5" onClick={goBack} disabled={history.index <= 0} title={L('back')} aria-label={L('back')}>
-            <ArrowLeft className="rtl-flip h-3.5 w-3.5" />
+    <div className={`desk-page desk-fx${showPreview ? ' has-aside' : ''}`} data-testid="library-explorer">
+      <main className="ku-main desk-page__main">
+        <header className="desk-page__hd desk-fx__hd">
+          <button type="button" className="ku-btn desk-quiet is-icon" onClick={goBack} disabled={history.index <= 0} data-ku-tip={L('back')} aria-label={L('back')}>
+            <ArrowLeft size={16} className="rtl-flip" />
           </button>
-          <button type="button" className="k-btn k-btn k-btn--icon--ghost p-1.5" onClick={goForward} disabled={history.index >= history.stack.length - 1} title={L('forward')} aria-label={L('forward')}>
-            <ArrowRight className="rtl-flip h-3.5 w-3.5" />
+          <button type="button" className="ku-btn desk-quiet is-icon" onClick={goForward} disabled={history.index >= history.stack.length - 1} data-ku-tip={L('forward')} aria-label={L('forward')}>
+            <ArrowRight size={16} className="rtl-flip" />
           </button>
-          <button type="button" className="k-btn k-btn k-btn--icon--ghost p-1.5" onClick={() => up && loadDir(up)} disabled={!up} title={L('up')} aria-label={L('up')}>
-            <ArrowUp className="h-3.5 w-3.5" />
+          <button type="button" className="ku-btn desk-quiet is-icon" onClick={() => up && loadDir(up)} disabled={!up} data-ku-tip={L('up')} aria-label={L('up')}>
+            <ArrowUp size={16} />
           </button>
-          <button type="button" className="k-btn k-btn--ghost p-1.5" onClick={() => dirPath && loadDir(dirPath, false)} title={L('refresh')} aria-label={L('refresh')}>
-            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-          </button>
-
-          <div className="flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto text-xs text-white/75 px-1" aria-label="breadcrumb">
-            {crumbs.map((c, i) => (
-              <React.Fragment key={c.path}>
-                {i > 0 && <ChevronRight className="rtl-flip h-3 w-3 shrink-0 text-white/30" />}
-                <button
-                  type="button"
-                  onClick={() => loadDir(c.path)}
-                  className={`shrink-0 max-w-[180px] truncate px-1.5 py-0.5 rounded hover:bg-white/10 ${i === crumbs.length - 1 ? 'text-white font-semibold' : ''}`}
-                  title={c.path}
-                >
-                  {c.label}
-                </button>
-              </React.Fragment>
-            ))}
-          </div>
-
-          <div className="relative w-[220px] shrink-0">
-            <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-white/40" />
+          <h1>
+            <button type="button" className="ku-btn desk-quiet desk-fx__name" aria-haspopup="menu" aria-expanded={menu?.kind === 'folder'} title={dirPath ?? undefined} onClick={(e) => under(e, 'folder')}>
+              <span>{folderName}</span>
+              {loading ? <Loader2 size={15} className="animate-spin" /> : <ChevronDown size={15} />}
+            </button>
+          </h1>
+          <label className="desk-search desk-fx__search">
+            <Search size={15} strokeWidth={1.8} />
             <input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !everywhere) runSearch();
                 if (e.key === 'Escape') setFilter('');
               }}
-              placeholder={everywhere ? S('placeholder') : L('filter')}
+              placeholder={T('search')}
+              aria-label={T('search')}
               data-testid="library-filter"
-              className="w-full h-8 rounded-lg bg-black/30 border border-white/10 pl-8 pr-7 text-xs text-white placeholder:text-white/35 focus:outline-none focus:border-[var(--k-accent)]/60"
             />
+            {searching && <Loader2 size={14} className="animate-spin" />}
             {filter && (
-              <button type="button" onClick={() => setFilter('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-white/40 hover:text-white" aria-label="clear">
-                <X className="h-3 w-3" />
+              <button type="button" onClick={() => setFilter('')} aria-label={T('remove')}>
+                <X size={14} />
               </button>
             )}
+          </label>
+          <div className="desk-fx__view">
+            <Seg
+              label={L('listView')}
+              value={view}
+              options={[
+                { id: 'list', label: L('listView'), icon: <ListIcon size={15} /> },
+                { id: 'grid', label: L('gridView'), icon: <LayoutGrid size={15} /> },
+              ]}
+              onChange={(id) => {
+                setView(id);
+                savePrefs({ view: id });
+              }}
+            />
           </div>
-          {typeof api.indexSearch === "function" && (
-            <button
-              type="button"
-              className={`k-btn ${everywhere ? 'k-btn--primary' : 'k-btn--ghost'} py-1.5 px-2.5 text-xs shrink-0`}
-              onClick={toggleEverywhere}
-              title={everywhere ? S('backToFolder') : S('everywhere')}
-              aria-pressed={everywhere}
-              data-testid="search-everywhere"
-            >
-              <Globe className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">{everywhere ? S('backToFolder') : S('everywhere')}</span>
-            </button>
-          )}
-          {!everywhere && filter.trim() && !searchResults && (
-            <button type="button" className="k-btn k-btn--soft py-1.5 px-2.5 text-xs shrink-0" onClick={runSearch} disabled={searching}>
-              {searching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
-              <span>{searching ? L('searching') : L('searchSub')}</span>
-            </button>
-          )}
+          <button type="button" className="ku-btn desk-quiet is-icon" aria-pressed={showPreview} onClick={togglePreview} data-ku-tip={T('details')} aria-label={T('details')}>
+            <PanelRight size={16} className="rtl-flip" />
+          </button>
+        </header>
 
-          <div className="flex items-center gap-1.5 shrink-0 ml-1">
-            <div className="k-seg k-seg--sm k-seg--icons" role="group">
-              <span className="k-seg__th" />
-              <button
-                type="button"
-                onClick={() => { setView('list'); savePrefs({ view: 'list' }); }}
-                title={L('listView')}
-                aria-label={L('listView')}
-                aria-pressed={view === 'list'}
-              >
-                <ListIcon className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => { setView('grid'); savePrefs({ view: 'grid' }); }}
-                title={L('gridView')}
-                aria-label={L('gridView')}
-                aria-pressed={view === 'grid'}
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <button
-              type="button"
-              className={`k-btn k-btn k-btn--icon--ghost p-1.5 ${showPreview ? 'is-active' : ''}`}
-              onClick={() => setShowPreview((v) => { savePrefs({ preview: !v }); return !v; })}
-              title={L('preview')}
-              aria-label={L('preview')}
-            >
-              <Eye className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {everywhere && (
-          <div className="relative flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 border-b border-white/8 text-[11px] text-white/50" data-testid="index-status">
-            {indexStatus?.building ? (
-              <span className="flex items-center gap-1.5 text-white/70">
-                <Loader2 className="h-3 w-3 animate-spin" />
-                {indexStatus.count === 0 ? S('firstBuild') : S('building', { count: indexStatus.progress.toLocaleString(localeBcp47) })}
-              </span>
-            ) : indexStatus ? (
-              <span>
-                {S('indexed', { count: indexStatus.count.toLocaleString(localeBcp47) })}
-                {indexStatus.builtAt ? ` · ${S('updated', { ago: relTime(indexStatus.builtAt) })}` : ''}
-              </span>
-            ) : null}
-            {filter.trim() && searchResults && (
-              <span className="text-white/70">
-                {S('results', { count: indexTotal.toLocaleString(localeBcp47) })}
-                {indexTotal > searchResults.entries.length
-                  ? ` (${S('best', { shown: searchResults.entries.length, total: indexTotal.toLocaleString(localeBcp47) })})`
-                  : ''}
-              </span>
+        {asking && (
+          <div className="desk-fx__where" data-testid="index-status">
+            <Seg<SearchPlace>
+              label={T('search')}
+              value={where}
+              options={[
+                { id: 'here', label: T('inHere') },
+                { id: 'deep', label: T('inDeep') },
+                ...(typeof api.indexSearch === 'function' ? [{ id: 'all' as const, label: T('inAll') }] : []),
+              ]}
+              onChange={searchIn}
+            />
+            {where === 'all' ? (
+              <>
+                <span className="desk-fx__say">
+                  {indexStatus?.building
+                    ? indexStatus.count === 0
+                      ? S('firstBuild')
+                      : S('building', { count: indexStatus.progress.toLocaleString(localeBcp47) })
+                    : filter.trim() && searchResults
+                      ? `${S('results', { count: indexTotal.toLocaleString(localeBcp47) })}${
+                          indexTotal > searchResults.entries.length ? ` (${S('best', { shown: searchResults.entries.length, total: indexTotal.toLocaleString(localeBcp47) })})` : ''
+                        }`
+                      : indexStatus
+                        ? `${S('indexed', { count: indexStatus.count.toLocaleString(localeBcp47) })}${indexStatus.builtAt ? `, ${S('updated', { ago: relTime(indexStatus.builtAt) })}` : ''}`
+                        : ''}
+                </span>
+                <button type="button" className="ku-btn desk-quiet is-icon" onClick={async () => setIndexStatus(await api.indexRebuild())} disabled={indexStatus?.building} data-ku-tip={S('rebuild')} aria-label={S('rebuild')}>
+                  <RefreshCw size={15} />
+                </button>
+                <button type="button" className="ku-btn desk-quiet is-icon" onClick={openScope} aria-expanded={showScope} data-ku-tip={S('scope')} aria-label={S('scope')}>
+                  <Settings2 size={15} />
+                </button>
+              </>
+            ) : (
+              searchResults && <span className="desk-fx__say">{L('results', { count: searchResults.entries.length })}</span>
             )}
-            <button
-              type="button"
-              className="hover:text-white hover:underline underline-offset-2"
-              onClick={async () => setIndexStatus(await api.indexRebuild())}
-              disabled={indexStatus?.building}
-            >
-              {S('rebuild')}
-            </button>
-            <button type="button" className="flex items-center gap-1 hover:text-white" onClick={openScope} aria-expanded={showScope}>
-              <Settings2 className="h-3 w-3" />
-              {S('scope')}
-            </button>
-            <span className="text-white/35 hidden lg:inline">{S('tips')}</span>
             {showScope && scope && (
-              <div className="absolute z-30 top-full left-4 mt-1 w-[360px] rounded-xl border border-white/10 bg-[var(--k-modal-bg)] shadow-xl p-3 space-y-2 text-xs text-white/75">
-                <div className="text-white/55">{S('always')}</div>
-                <ul className="text-[11px] text-white/45 space-y-0.5 max-h-[96px] overflow-y-auto">
+              <div className="desk-card desk-fx__scope">
+                <b>{S('always')}</b>
+                <ul>
                   {scope.always.map((p) => (
-                    <li key={p} className="truncate" title={p}>
+                    <li key={p} title={p}>
                       {p}
                     </li>
                   ))}
                 </ul>
-                <div className="text-white/55 pt-1">{S('drives')}</div>
-                <div className="grid grid-cols-3 gap-1">
+                <b>{S('drives')}</b>
+                <div className="desk-fx__drives">
                   {scope.drives.map((d) => (
-                    <label key={d.path} className="flex items-center gap-1.5">
+                    <label key={d.path}>
                       <input type="checkbox" checked={d.enabled} onChange={(e) => toggleDrive(d.path, e.target.checked)} />
                       {d.name}
                     </label>
                   ))}
                 </div>
-                <div className="text-[10px] text-white/40">{S('skipped', { list: scope.skipped.join(', ') })}</div>
-                <div className="text-[10px] text-white/40">{S('localOnly')}</div>
+                <p>{S('skipped', { list: scope.skipped.join(', ') })}</p>
+                <p>{S('localOnly')}</p>
+                <p>{S('tips')}</p>
               </div>
             )}
           </div>
         )}
 
-        {/* Action bar: what can be done with the selection (or the files in view) */}
+        <div className="desk-fx__body">
+          <nav className="desk-fx__places" aria-label={L('places')}>
+            {roots && (
+              <>
+                <h2>{L('places')}</h2>
+                {place(roots.home.path, Home, L('home'))}
+                {roots.standard.map((s) => (
+                  <React.Fragment key={s.id}>{place(s.path, STANDARD_ICON[s.key || ''] || Folder, L((s.key || 'documents') as LibraryStringKey))}</React.Fragment>
+                ))}
+                <h2>{L('drives')}</h2>
+                {roots.drives.map((d) => (
+                  <React.Fragment key={d.id}>{place(d.path, HardDrive, d.name ?? d.path, d.path)}</React.Fragment>
+                ))}
+                <h2>{L('folders')}</h2>
+                {roots.added.map((f) => (
+                  <div key={f.id} className="desk-doc">
+                    {place(f.path, FolderOpen, f.name ?? f.path, f.path)}
+                    <button type="button" className="desk-doc__x" onClick={() => removeFolder(f)} data-ku-tip={L('removeFolder')} aria-label={L('removeFolder')}>
+                      <X size={14} />
+                    </button>
+                  </div>
+                ))}
+                <button type="button" className="ku-row" onClick={addFolder}>
+                  <FolderPlus size={16} strokeWidth={1.7} />
+                  <span>{L('addFolder')}</span>
+                </button>
+              </>
+            )}
+          </nav>
 
-        {((hasTags && tagPaths.length > 0) ||
-          (hasRename && (renameEntries.length > 0 || lastRenameCount > 0)) ||
-          (hasPhotoMeta && photoPaths.length > 0) ||
-          canFindDuplicates ||
-          canZip ||
-          canHash ||
-          canConvert ||
-          (hasBooks && bookPaths.length > 0)) && (
-          <div className="flex items-center gap-1.5 px-3 py-1.5 border-b border-white/8 overflow-x-auto" data-testid="library-actions">
-            <span className="text-[11px] text-white/40 pr-1 shrink-0">
-              {selectedEntries.length > 0 ? L('selected', { count: selectedEntries.length }) : L('items', { count: visible.length })}
-            </span>
-            {hasTags && tagPaths.length > 0 && (
-              <button
-                type="button"
-                className="k-btn k-btn--soft py-1.5 px-2.5 text-xs shrink-0"
-                onClick={() => setTagEditorPaths(tagPaths)}
-                title={`${tagString(language, 'button')} (${tagPaths.length})`}
-              >
-                <Tags className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                <span>{tagString(language, 'button')} ({tagPaths.length})</span>
-              </button>
+          <div className="desk-fx__main">
+            {view === 'list' && (
+              <div className="desk-fx__row desk-fx__cols">
+                <span />
+                {sortHeader('name', L('colName'))}
+                {sortHeader('size', L('colSize'))}
+                {sortHeader('modified', L('colModified'))}
+                {sortHeader('type', L('colType'))}
+              </div>
             )}
-
-            {hasRename && renameEntries.length > 0 && (
-              <button
-                type="button"
-                className="k-btn k-btn--soft py-1.5 px-2.5 text-xs shrink-0"
-                onClick={() => setRenameOpen(renameEntries)}
-                title={`${renameString(language, 'button')} (${renameEntries.length})`}
-              >
-                <PenLine className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                <span>{renameString(language, 'button')} ({renameEntries.length})</span>
-              </button>
-            )}
-            {hasPhotoMeta && photoPaths.length > 0 && (
-              <button
-                type="button"
-                className="k-btn k-btn--soft py-1.5 px-2.5 text-xs shrink-0"
-                onClick={() => setPhotoMetaPaths(photoPaths)}
-                title={`${photoMetaString(language, 'button')} (${photoPaths.length})`}
-              >
-                <MapPinOff className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-                <span>{photoMetaString(language, 'button')} ({photoPaths.length})</span>
-              </button>
-            )}
-            {hasBooks && bookPaths.length > 0 && (
-            <button
-              type="button"
-              className="k-btn k-btn--soft py-1.5 px-2.5 text-xs shrink-0"
-              onClick={() => setBookEditorPaths(bookPaths)}
-              data-testid="book-info"
+            <div
+              ref={listRef}
+              tabIndex={0}
+              onKeyDown={onKeyDown}
+              onClick={(e) => e.target === e.currentTarget && setSelection(new Set())}
+              className="desk-fx__list"
+              role="listbox"
+              aria-multiselectable="true"
+              aria-label={folderName}
             >
-              <BookOpen className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-              <span>{bookString(language, 'button')} ({bookPaths.length})</span>
-            </button>
-          )}
-          {canConvert && (
-            <button
-              type="button"
-              className="k-btn k-btn--soft py-1.5 px-2.5 text-xs shrink-0"
-              onClick={() => setConvertOpen(convertPaths)}
-              data-testid="convert"
-            >
-              <Repeat className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-              <span>{convertString(language, 'button')} ({convertPaths.length})</span>
-            </button>
-          )}
-          {canHash && (
-            <button
-              type="button"
-              className="k-btn k-btn--soft py-1.5 px-2.5 text-xs shrink-0"
-              onClick={() => setHashPath(selectedEntries[0].path)}
-              data-testid="hash-check"
-            >
-              <Fingerprint className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-              <span>{hashString(language, 'button')}</span>
-            </button>
-          )}
-          {canZip && (
-            <button
-              type="button"
-              className="k-btn k-btn--soft py-1.5 px-2.5 text-xs shrink-0"
-              onClick={() => setArchive({ mode: 'create', paths: selectedEntries.map((e) => e.path) })}
-              data-testid="compress-zip"
-            >
-              <Archive className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-              <span>{zipString(language, 'compress')} ({selectedEntries.length})</span>
-            </button>
-          )}
-          {canFindDuplicates && typeof api?.usageScan === 'function' && (
-            <button
-              type="button"
-              className="k-btn k-btn--soft py-1.5 px-2.5 text-xs shrink-0"
-              onClick={() => setUsageDir(dirPath)}
-              data-testid="disk-map"
-            >
-              <PieChart className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-              <span>{diskString(language, 'button')}</span>
-            </button>
-          )}
-          {canCleanup && (
-            <button
-              type="button"
-              className="k-btn k-btn--soft py-1.5 px-2.5 text-xs shrink-0"
-              onClick={() => setCleanupOpen(true)}
-              data-testid="free-space"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-              <span>{cleanupString(language, 'button')}</span>
-            </button>
-          )}
-          {canFindDuplicates && (
-            <button
-              type="button"
-              className="k-btn k-btn--soft py-1.5 px-2.5 text-xs shrink-0"
-              onClick={() => setDupDir(dirPath)}
-              data-testid="find-duplicates"
-            >
-              <Copy className="h-3.5 w-3.5 text-[var(--k-accent)]" />
-              <span>{dupString(language, 'button')}</span>
-            </button>
-          )}
-          {hasRename && lastRenameCount > 0 && (
-              <button
-                type="button"
-                className="k-btn k-btn k-btn--icon--ghost p-1.5 shrink-0"
-                onClick={undoRename}
-                title={renameString(language, 'undo', { count: lastRenameCount })}
-                aria-label={renameString(language, 'undo', { count: lastRenameCount })}
-              >
-                <Undo2 className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-        )}
-
-        <div className="flex-1 min-h-0 flex">
-          {/* Listing */}
-          <div
-            ref={listRef}
-            tabIndex={0}
-            onKeyDown={onKeyDown}
-            className="flex-1 min-w-0 overflow-y-auto focus:outline-none"
-            role="listbox"
-            aria-multiselectable="true"
-          >
-            {error && <div className="p-6 text-sm text-amber-200/90">{error}</div>}
-            {!error && view === 'list' && (
-              <div className="text-xs">
-                <div className="sticky top-0 z-10 grid grid-cols-[minmax(0,1fr)_90px_140px_70px] gap-3 px-4 py-1.5 bg-[var(--k-bg-raised)]/95 border-b border-white/8 text-white/45">
-                  {sortHeader('name', L('colName'), '')}
-                  {sortHeader('size', L('colSize'), 'text-right')}
-                  {sortHeader('modified', L('colModified'), '')}
-                  {sortHeader('type', L('colType'), '')}
-                </div>
-                {visible.map((entry, i) => {
+              {error && <p className="desk-fx__none">{error}</p>}
+              {!error &&
+                view === 'list' &&
+                visible.map((entry, i) => {
                   const Icon = iconFor(entry);
-                  const selected = selection.has(entry.path);
                   return (
-                    <div
-                      key={entry.path}
-                      data-idx={i}
-                      role="option"
-                      aria-selected={selected}
-                      onClick={(e) => onRowClick(e, entry)}
-                      onDoubleClick={() => openEntry(entry)}
-                      className={`grid grid-cols-[minmax(0,1fr)_90px_140px_70px] gap-3 px-4 py-1.5 cursor-default select-none ${
-                        selected ? 'bg-[rgba(var(--k-accent-rgb),0.18)] text-white' : 'text-white/80 hover:bg-white/[0.04]'
-                      }`}
-                      title={searchResults ? entry.path : undefined}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <Icon className={`h-4 w-4 shrink-0 ${entry.isDirectory ? 'text-[var(--k-accent)]' : 'text-white/55'}`} />
-                        {searchResults ? (
-                          <span className="min-w-0 flex flex-col">
-                            <span className="truncate">{entry.name}</span>
-                            <span className="truncate text-[10px] text-white/40">{folderOf(entry.path)}</span>
-                          </span>
-                        ) : (
-                          <span className="truncate">{entry.name}</span>
-                        )}
+                    <div key={entry.path} {...rowProps(entry, i)} className="desk-fx__row" title={searchResults ? entry.path : undefined}>
+                      {tick(entry)}
+                      <span className="desk-fx__file">
+                        <Icon size={17} strokeWidth={1.6} />
+                        <span>
+                          {entry.name}
+                          {searchResults && <small>{folderOf(entry.path)}</small>}
+                        </span>
                       </span>
-                      <span className="text-right text-white/50 tabular-nums">{entry.isDirectory ? '' : formatBytes(entry.size)}</span>
-                      <span className="text-white/50 tabular-nums truncate">{entry.modified ? dateFmt.format(entry.modified) : ''}</span>
-                      <span className="text-white/45 uppercase truncate">{entry.isDirectory ? L('folder') : entry.ext}</span>
+                      <span className="n">{entry.isDirectory ? '' : formatBytes(entry.size)}</span>
+                      <span className="n">{entry.modified ? dateFmt.format(entry.modified) : ''}</span>
+                      <span className="n">{entry.isDirectory ? L('folder') : entry.ext.toUpperCase()}</span>
                     </div>
                   );
                 })}
-              </div>
-            )}
-            {!error && view === 'grid' && (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(118px,1fr))] gap-2 p-3">
-                {visible.map((entry, i) => {
-                  const Icon = iconFor(entry);
-                  const selected = selection.has(entry.path);
-                  const thumb = thumbs[entry.path];
-                  return (
-                    <div
-                      key={entry.path}
-                      data-idx={i}
-                      role="option"
-                      aria-selected={selected}
-                      onClick={(e) => onRowClick(e, entry)}
-                      onDoubleClick={() => openEntry(entry)}
-                      className={`flex flex-col items-center gap-1.5 p-2 rounded-xl cursor-default select-none ${
-                        selected ? 'bg-[rgba(var(--k-accent-rgb),0.18)]' : 'hover:bg-white/[0.05]'
-                      }`}
-                    >
-                      <div className="h-[84px] w-full flex items-center justify-center">
-                        {thumb ? (
-                          <img src={thumb} alt="" className="max-h-full max-w-full object-contain rounded" draggable={false} />
-                        ) : (
-                          <Icon className={`h-10 w-10 ${entry.isDirectory ? 'text-[var(--k-accent)]' : 'text-white/45'}`} />
-                        )}
+              {!error && view === 'grid' && (
+                <div className="desk-fx__grid">
+                  {visible.map((entry, i) => {
+                    const thumb = thumbs[entry.path];
+                    return (
+                      <div key={entry.path} {...rowProps(entry, i)} className="desk-fx__tile" title={entry.name}>
+                        {tick(entry)}
+                        <div>
+                          {thumb ? <img src={thumb} alt="" draggable={false} /> : React.createElement(iconFor(entry), { size: 34, strokeWidth: 1.3 })}
+                        </div>
+                        <span>{entry.name}</span>
                       </div>
-                      <span className="w-full text-center text-[11px] text-white/80 line-clamp-2 break-all">{entry.name}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {!error && !loading && visible.length === 0 && (
-              <div className="p-8 text-center text-sm text-white/45">
-                {everywhere ? (filter.trim() && !searching ? S('noResult') : '') : filter ? L('noMatch') : L('empty')}
-              </div>
-            )}
-          </div>
-
-          {/* Preview */}
-          {showPreview && (
-            <aside className="w-[260px] shrink-0 border-l border-white/8 p-4 overflow-y-auto text-xs">
-              {focused ? (
-                <div className="space-y-3">
-                  <div className="h-[180px] rounded-xl bg-black/30 border border-white/8 flex items-center justify-center overflow-hidden">
-                    {thumbs[focused.path] ? (
-                      <img src={thumbs[focused.path]!} alt="" className="max-h-full max-w-full object-contain" draggable={false} />
-                    ) : (
-                      React.createElement(iconFor(focused), {
-                        className: `h-14 w-14 ${focused.isDirectory ? 'text-[var(--k-accent)]' : 'text-white/40'}`,
-                      })
-                    )}
-                  </div>
-                  <div className="text-sm font-semibold text-white break-words">{focused.name}</div>
-                  <dl className="space-y-1 text-white/60">
-                    {!focused.isDirectory && (
-                      <div className="flex justify-between gap-2"><dt>{L('colSize')}</dt><dd className="tabular-nums text-white/80">{formatBytes(focused.size)}</dd></div>
-                    )}
-                    {focused.modified && (
-                      <div className="flex justify-between gap-2"><dt>{L('colModified')}</dt><dd className="tabular-nums text-white/80">{dateFmt.format(focused.modified)}</dd></div>
-                    )}
-                    <div className="flex justify-between gap-2"><dt>{L('colType')}</dt><dd className="uppercase text-white/80">{focused.isDirectory ? L('folder') : focused.ext || '—'}</dd></div>
-                  </dl>
-                  <div className="text-[11px] text-white/40 break-all">{focused.path}</div>
-                  <div className="flex flex-col gap-1.5">
-                    <button type="button" className="k-btn k-btn--primary justify-center py-2 text-xs" onClick={() => openEntry(focused)}>
-                      {L('open')}
-                    </button>
-                    <button type="button" className="k-btn k-btn--ghost justify-center py-2 text-xs" onClick={() => api.reveal(focused.path)}>
-                      {L('reveal')}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="text-white/40 text-center pt-10">
-                  {selectedEntries.length > 1 ? L('selected', { count: selectedEntries.length }) : ''}
+                    );
+                  })}
                 </div>
               )}
-            </aside>
-          )}
+              {!error && !loading && visible.length === 0 && (
+                <p className="desk-fx__none">{everywhere ? (filter.trim() && !searching ? S('noResult') : S('tips')) : filter ? L('noMatch') : L('empty')}</p>
+              )}
+              {(truncated || searchResults?.truncated) && (
+                <p className="desk-fx__none">{L('truncated', { count: searchResults ? searchResults.entries.length : entries.length })}</p>
+              )}
+            </div>
+            {selection.size > 0 && (
+              <div className="desk-bar" data-testid="library-actions">
+                <button type="button" className="ku-btn desk-quiet" onClick={() => setSelection(new Set())} data-ku-tip={T('clearSel')} data-ku-tip-side="top">
+                  {L('selected', { count: selection.size })}
+                </button>
+                {mainActions.map(({ id, label, icon: Icon, run: go }) => (
+                  <button key={id} type="button" className="ku-btn desk-quiet" data-act={id} onClick={go}>
+                    <Icon size={15} strokeWidth={1.7} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+                {moreActions.length > 0 && (
+                  <button type="button" className="ku-btn desk-quiet is-icon" aria-haspopup="menu" aria-expanded={menu?.kind === 'more'} aria-label={T('more')} data-ku-tip={T('more')} data-ku-tip-side="top" onClick={(e) => under(e, 'more')}>
+                    <Ellipsis size={16} />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
+      </main>
 
-        {tagEditorPaths && (
-          <TagEditorModal
-            paths={tagEditorPaths}
-            onClose={() => setTagEditorPaths(null)}
-            onSaved={() => dirPath && !searchResults && loadDir(dirPath, false)}
-            showToast={showToast}
-          />
-        )}
-
-        {archive?.mode === 'view' && (
-          <ArchiveModal
-            mode="view"
-            archivePath={archive.path}
-            onClose={() => setArchive(null)}
-            onDone={reloadAfterChange}
-            onOpenPayload={onOpenPayload}
-            showToast={showToast}
-          />
-        )}
-        {archive?.mode === 'create' && (
-          <ArchiveModal mode="create" paths={archive.paths} onClose={() => setArchive(null)} onDone={reloadAfterChange} showToast={showToast} />
-        )}
-
-        {convertOpen && <ConvertModal paths={convertOpen} onClose={() => setConvertOpen(null)} onDone={reloadAfterChange} showToast={showToast} />}
-
-        {hashPath && <HashCheckModal filePath={hashPath} onClose={() => setHashPath(null)} showToast={showToast} />}
-
-        {bookEditorPaths && (
-          <BookMetaModal paths={bookEditorPaths} onClose={() => setBookEditorPaths(null)} onSaved={reloadAfterChange} showToast={showToast} />
-        )}
-
-        {cleanupOpen && <CleanupModal onClose={() => setCleanupOpen(false)} showToast={showToast} />}
-        {usageDir && <DiskMapModal dirPath={usageDir} onClose={() => setUsageDir(null)} onDone={reloadAfterChange} showToast={showToast} />}
-
-        {dupDir && (
-          <DuplicatesModal dirPath={dupDir} onClose={() => setDupDir(null)} onDone={reloadAfterChange} showToast={showToast} />
-        )}
-
-        {photoMetaPaths && (
-          <PhotoMetaModal
-            paths={photoMetaPaths}
-            onClose={() => setPhotoMetaPaths(null)}
-            onDone={reloadAfterChange}
-            showToast={showToast}
-          />
-        )}
-
-        {renameOpen && (
-          <RenameModal
-            entries={renameOpen}
-            existingByDir={existingByDir}
-            onClose={() => setRenameOpen(null)}
-            onRenamed={(count) => {
-              if (count > 0) setLastRenameCount(count);
-              reloadAfterChange();
-            }}
-            showToast={showToast}
-          />
-        )}
-
-        {/* Status bar */}
-        <div className="flex items-center gap-3 px-4 py-1.5 border-t border-white/8 text-[11px] text-white/45">
-          <span>{L('items', { count: visible.length })}</span>
-          {selection.size > 0 && <span>{L('selected', { count: selection.size })}</span>}
-          {searchResults && !everywhere && <span>{L('results', { count: searchResults.entries.length })}</span>}
-          {(truncated || searchResults?.truncated) && (
-            <span className="text-amber-200/80">{L('truncated', { count: searchResults ? searchResults.entries.length : entries.length })}</span>
+      {showPreview && (
+        <aside className="ku-aside desk-page__aside desk-fx__details">
+          <div className="desk-page__in">
+            {focused ? (
+              <>
+                <div className="desk-fx__thumb">
+                  {thumbs[focused.path] ? <img src={thumbs[focused.path]!} alt="" draggable={false} /> : React.createElement(iconFor(focused), { size: 44, strokeWidth: 1.2 })}
+                </div>
+                <h2>{focused.name}</h2>
+                <Facts
+                  rows={[
+                    ...(focused.isDirectory ? [] : ([[L('colSize'), formatBytes(focused.size)]] as Array<[string, string]>)),
+                    ...(focused.modified ? ([[L('colModified'), dateFmt.format(focused.modified)]] as Array<[string, string]>) : []),
+                    [L('colType'), focused.isDirectory ? L('folder') : focused.ext.toUpperCase() || '—'],
+                  ]}
+                />
+                <p className="desk-fx__path">{focused.path}</p>
+              </>
+            ) : (
+              <>
+                <h2>{selection.size > 0 ? L('selected', { count: selection.size }) : folderName}</h2>
+                <p className="desk-muted">{selection.size > 0 ? T('inTotal', { size: formatBytes(total) }) : `${L('items', { count: visible.length })}. ${T('pickHint')}`}</p>
+              </>
+            )}
+          </div>
+          {focused && (
+            <div className="desk-page__ft desk-stack is-tight">
+              <button type="button" className="ku-btn" onClick={() => api.reveal(focused.path)}>
+                {L('reveal')}
+              </button>
+              <button type="button" className="ku-btn ku-btn--accent" onClick={() => openEntry(focused)}>
+                {L('open')}
+              </button>
+            </div>
           )}
-        </div>
-      </div>
+        </aside>
+      )}
+
+      {menu && <DeskMenu x={menu.x} y={menu.y} items={menu.kind === 'folder' ? folderMenu : menu.kind === 'more' ? moreActions : fileMenu} onClose={() => setMenu(null)} />}
+      {archive && (
+        <ArchiveModal mode="view" archivePath={archive} onClose={() => setArchive(null)} onDone={reloadAfterChange} onOpenPayload={onOpenPayload} showToast={showToast} />
+      )}
     </div>
   );
 };

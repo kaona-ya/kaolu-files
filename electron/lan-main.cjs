@@ -51,7 +51,7 @@ const groupCode = (code) => code.replace(/(\d{3})(?=\d)/g, '$1 ');
  * deps: { app, ipcMain, dialog, shell, safeStorage, clipboard?, getMainWindow, isProtected(dir) }
  * Returns { shutdown() } for before-quit.
  */
-function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getMainWindow, isProtected, getLocale = () => 'fr' }) {
+function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getMainWindow, isProtected, getLocale = () => 'fr', outgoing = () => [] }) {
   // La langue de la fenêtre, lue à chaque boîte.
   const locale = () => nativeLocale(getLocale());
   const say = (key, vars) => nativeString(locale(), key, vars);
@@ -237,6 +237,54 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
     if (visibleTimer.unref) visibleTimer.unref();
   }
 
+  /** Visible again for the whole time, as long as the Send page is open. */
+  async function renewVisible() {
+    if (visibleUntil && visibleUntil - Date.now() > VISIBLE_MS / 2) return;
+    if (advertiser) advertiser.stop('renewed');
+    advertiser = null;
+    clearTimeout(visibleTimer);
+    await startVisible();
+  }
+
+  // ---- Send page: who can see this computer ----------------------------------------------------
+  // "all": a new device may also ask to pair; both people still compare the code in a system dialog.
+  let codeWindowEnds = 0;
+  async function nearby({ open, who }) {
+    const mine = node && node.pairingOpen() && codeWindowEnds > Date.now();
+    if (!open || who !== 'all') {
+      if (mine) node.closePairing();
+      codeWindowEnds = 0;
+    }
+    if (who === 'off') {
+      if (visibleUntil) stopVisible('stopped');
+      return;
+    }
+    if (!open) return; // still visible until the ten minutes are over
+    await renewVisible();
+    if (who === 'all' && !node.pairingOpen() && codeWindowEnds <= Date.now()) codeWindowEnds = node.openPairing('code').expiresAt;
+  }
+
+  /** Devices that answer now: the paired ones by their key, the others by address only. */
+  async function around() {
+    const n = await getNode();
+    const ips = lanInterfaces.listListenAddresses().map((t) => t.ip);
+    if (!ips.length) return { ok: false, error: 'no-lan' };
+    const own = new Set(n.addresses.map((a) => `${a.host}:${a.port}`));
+    const found = (await mdns.browse({ ips, ms: 1800 })).filter((a) => !own.has(`${a.host}:${a.port}`)).slice(0, 24);
+    const known = new Set();
+    const near = [];
+    await Promise.all(
+      n.peers.list().flatMap((p) =>
+        found.map(async (a) => {
+          if (!(await n.ping(p.id, [a]))) return;
+          known.add(a);
+          if (!near.some((x) => x.id === p.id)) near.push({ id: p.id, address: `${a.host}:${a.port}` });
+        })
+      )
+    );
+    return { ok: true, near, others: found.filter((a) => !known.has(a)).map((a) => `${a.host}:${a.port}`) };
+  }
+
   // ---- share links: the sender ---------------------------------------------------------------
   function stopShareAdvert() {
     if (shareAdvertiser) shareAdvertiser.stop('share-ended');
@@ -345,6 +393,13 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
     return status();
   });
 
+  handle('kaona:lan-nearby', async ({ open, who }) => {
+    await nearby({ open: open === true, who: ['pair', 'all'].includes(who) ? who : 'off' });
+    return status();
+  });
+
+  handle('kaona:lan-around', () => around());
+
   handle('kaona:lan-pair-start', async ({ mode }) => {
     const n = await ensureListening();
     const w = n.openPairing(mode === 'code' ? 'code' : 'qr');
@@ -383,18 +438,19 @@ function registerLan({ app, ipcMain, dialog, shell, safeStorage, clipboard, getM
     return { ok: true, addresses: found.map((a) => `${a.host}:${a.port}`) };
   });
 
-  handle('kaona:lan-send', async ({ peerId, kind, address }) => {
+  handle('kaona:lan-send', async ({ peerId, kind, address, items }) => {
     const n = await getNode();
     const peer = n.peers.get(String(peerId || ''));
     if (!peer) return { ok: false, error: 'not-paired' };
-    const w = front();
+    const w = items === true ? null : front();
     const opts = {
       title: say('sendTo', { name: peer.nickname }),
       properties: kind === 'folder' ? ['openDirectory'] : ['openFile', 'multiSelections'],
       buttonLabel: say('send'),
     };
-    const pick = await (w ? dialog.showOpenDialog(w, opts) : dialog.showOpenDialog(opts));
-    if (pick.canceled || !pick.filePaths || !pick.filePaths.length) return { ok: false, error: 'canceled' };
+    // the list of the Send page, or a picker
+    const pick = items === true ? { filePaths: outgoing() } : await (w ? dialog.showOpenDialog(w, opts) : dialog.showOpenDialog(opts));
+    if (pick.canceled || !pick.filePaths || !pick.filePaths.length) return { ok: false, error: items === true ? 'nothing-to-send' : 'canceled' };
     // candidate addresses: typed by the person, last known, then mDNS. None is trusted: the
     // peer's key decides.
     const candidates = [];

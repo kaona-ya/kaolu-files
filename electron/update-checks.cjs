@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 
-// Installers and their .sig are only downloaded from here, on the host of the update service.
+// Installers and their .sig are only downloaded from here, on a host of the update service.
 const DOWNLOAD_PATH_PREFIX = '/v1/updates/pdf/files/';
 const RELEASE_VERSION_RE = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 const FILE_NAME_RE = /^[A-Za-z0-9._-]+$/;
@@ -19,30 +19,40 @@ function isReleaseVersion(version) {
   return typeof version === 'string' && RELEASE_VERSION_RE.test(version);
 }
 
-/** The file name of https://<host of apiBase>/v1/updates/pdf/files/<name>, "" for any other address. */
-function downloadName(rawUrl, apiBase) {
-  let url;
-  let api;
+function hostOf(address) {
   try {
-    url = new URL(String(rawUrl || ''));
-    api = new URL(String(apiBase || ''));
+    return new URL(String(address || '')).hostname;
   } catch {
     return '';
   }
-  if (url.protocol !== 'https:' || url.hostname !== api.hostname) return '';
+}
+
+/**
+ * The file name of https://<host of a source>/v1/updates/pdf/files/<name>, "" for any other
+ * address. `sources`: the addresses of the update service (services.cjs, updateSources).
+ */
+function downloadName(rawUrl, sources) {
+  let url;
+  try {
+    url = new URL(String(rawUrl || ''));
+  } catch {
+    return '';
+  }
+  if (url.protocol !== 'https:' || !url.hostname) return '';
+  if (!sources.some((source) => hostOf(source) === url.hostname)) return '';
   if (url.port || url.username || url.password || url.search || url.hash) return '';
   if (!url.pathname.startsWith(DOWNLOAD_PATH_PREFIX)) return '';
   const name = url.pathname.slice(DOWNLOAD_PATH_PREFIX.length);
   return FILE_NAME_RE.test(name) && !name.includes('..') ? name : '';
 }
 
-function isTrustedDownloadUrl(rawUrl, apiBase) {
-  return downloadName(rawUrl, apiBase) !== '';
+function isTrustedDownloadUrl(rawUrl, sources) {
+  return downloadName(rawUrl, sources) !== '';
 }
 
 /** The installer extension of this platform that the file name ends with, "" otherwise. */
-function installerExtension(rawUrl, apiBase, platform) {
-  const name = downloadName(rawUrl, apiBase).toLowerCase();
+function installerExtension(rawUrl, sources, platform) {
+  const name = downloadName(rawUrl, sources).toLowerCase();
   const found = (INSTALLER_EXTENSIONS[platform] || []).find((ext) => name.endsWith(ext.toLowerCase()));
   return found || '';
 }

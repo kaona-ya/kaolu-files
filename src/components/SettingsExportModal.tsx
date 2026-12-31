@@ -83,7 +83,10 @@ import { apiHost, SERVICES } from '../config/services';
 import { MOBILE_TAB_BAR_CLEARANCE } from './mobile/MobileTabBar';
 import { createPortal } from 'react-dom';
 import { mobileString } from '../i18n/mobileStrings';
+import { hasNativeDocumentScanner } from '../utils/documentScanner';
+import { ScanEffectSettings } from './ScanEffectSettings';
 import { tx } from '../i18n/phrases';
+import { COMPRESSION_PRESETS } from '../utils/exportPresets';
 import { DialogOverlay } from './DialogOverlay';
 import { shortcutLabel } from '../utils/shortcutLabel';
 
@@ -133,42 +136,6 @@ interface SettingsExportModalProps {
   onOpenBugReport?: () => void;
 }
 
-const COMPRESSION_PRESETS: Array<{
-  id: CompressionPreset;
-  title: string;
-  subtitle: string;
-  dpi: number;
-  quality: number;
-}> = [
-  {
-    id: 'lossless',
-    get title() { return tx`Sans perte • Impression Pro (300 DPI)`; },
-    get subtitle() { return tx`Flux vectoriels originaux + signatures 3× haute définition`; },
-    dpi: 3,
-    quality: 0.96,
-  },
-  {
-    id: 'balanced',
-    get title() { return tx`Équilibré • Bureau Standard (150 DPI)`; },
-    get subtitle() { return tx`Flux PDF optimisés, netteté parfaite, poids maîtrisé`; },
-    dpi: 2,
-    quality: 0.84,
-  },
-  {
-    id: 'compact',
-    title: 'Compact • Email & Web (110 DPI)',
-    get subtitle() { return tx`Aplatit et compresse les pages pour réduire fortement la taille`; },
-    dpi: 1.5,
-    quality: 0.72,
-  },
-  {
-    id: 'extreme',
-    get title() { return tx`Ultra-Compressé • Pièce jointe légère (80 DPI)`; },
-    get subtitle() { return tx`Compression maximale pour les portails limités en Mo`; },
-    dpi: 1.05,
-    quality: 0.5,
-  },
-];
 
 export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
   isOpen,
@@ -1174,6 +1141,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                   ) : null
                 }
               />
+              {hasNativeDocumentScanner() && <ScanEffectSettings language={language} />}
               <ShortcutsSettingsSection />
 
               {/* BROWSER EXTENSION (CHROME · BRAVE · EDGE · FIREFOX) TUTORIAL & LOCAL GATEWAY */}
@@ -1448,7 +1416,7 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                     estimatedBytes <= exportSettings.targetMaxSizeMb * 1024 * 1024 && (
                       <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
                         <KaonaDrawnCheck className="inline h-3 w-3 mr-1 -mt-0.5" animate={false} />
-                        Garanti ≤ {exportSettings.targetMaxSizeMb} Mo
+                        {tx`Garanti ≤ ${exportSettings.targetMaxSizeMb} Mo`}
                       </span>
                     )}
                 </div>
@@ -1456,11 +1424,11 @@ export const SettingsExportModal: React.FC<SettingsExportModalProps> = ({
                 <div className="flex flex-wrap gap-2 pt-0.5">
                   {[
                     { label: tx`Aucune limite`, value: undefined },
-                    { label: '≤ 1 Mo', value: 1 },
+                    { label: tx`≤ ${1} Mo`, value: 1 },
                     { label: tx`≤ 2 Mo (Impôts / CAF)`, value: 2 },
-                    { label: '≤ 4 Mo', value: 4 },
-                    { label: '≤ 5 Mo (DossierFacile)', value: 5 },
-                    { label: '≤ 10 Mo', value: 10 },
+                    { label: tx`≤ ${4} Mo`, value: 4 },
+                    { label: tx`≤ ${5} Mo (DossierFacile)`, value: 5 },
+                    { label: tx`≤ ${10} Mo`, value: 10 },
                   ].map((opt) => {
                     const active =
                       (exportSettings.targetMaxSizeMb ?? undefined) === opt.value;

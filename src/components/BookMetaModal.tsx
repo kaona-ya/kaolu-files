@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { AlertCircle, BookOpen, Image as ImageIcon, Loader2, Save, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { FileToolFrame, useDeskPage } from '../desk/pageHost';
 import { bookString, type BookStringKey } from '../i18n/bookStrings';
 import type { BookFields, BookPatch } from '../types/pdf';
 
@@ -38,6 +38,7 @@ const toValue = (key: FieldKey, text: string): string | string[] =>
 /** EPUB metadata, one book or several at once. */
 export const BookMetaModal: React.FC<BookMetaModalProps> = ({ paths, onClose, onSaved, showToast }) => {
   const { language } = useI18n();
+  const page = useDeskPage();
   const B = useCallback((key: BookStringKey, vars?: Record<string, string | number>) => bookString(language, key, vars), [language]);
   const api = window.kaonaDesktop?.books;
   const [infos, setInfos] = useState<Info[] | null>(null);
@@ -71,7 +72,7 @@ export const BookMetaModal: React.FC<BookMetaModalProps> = ({ paths, onClose, on
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !progress) onClose();
+      if (!page && e.key === 'Escape' && !progress) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -115,14 +116,14 @@ export const BookMetaModal: React.FC<BookMetaModalProps> = ({ paths, onClose, on
   if (!api) return null;
   const changed = Object.keys(edits).length + (cover ? 1 : 0);
 
-  return createPortal(
-    <div className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-6" role="dialog" aria-modal="true" aria-label={B('title')}>
+  return (
+    <FileToolFrame aria-label={B('title')}>
       <div className="k-glass w-full max-w-[1080px] h-[min(820px,92vh)] rounded-2xl border border-white/10 bg-[#0d1018] flex flex-col overflow-hidden">
         <div className="flex items-center gap-3 px-5 py-3 border-b border-white/8">
           <BookOpen className="h-4 w-4 text-[var(--k-accent)]" />
           <div className="text-sm font-semibold text-white">{B('title')}</div>
           <div className="text-xs text-white/45">{B('books', { count: paths.length })}</div>
-          <button type="button" onClick={onClose} disabled={Boolean(progress)} className="ml-auto k-btn k-btn k-btn--icon--ghost p-1.5" aria-label={B('close')} title={B('close')}>
+          <button type="button" data-dialog-close onClick={onClose} disabled={Boolean(progress)} className="ml-auto k-btn k-btn k-btn--icon--ghost p-1.5" aria-label={B('close')} title={B('close')}>
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -201,7 +202,6 @@ export const BookMetaModal: React.FC<BookMetaModalProps> = ({ paths, onClose, on
           </button>
         </div>
       </div>
-    </div>,
-    document.body
+    </FileToolFrame>
   );
 };

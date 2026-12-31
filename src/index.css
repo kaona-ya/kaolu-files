@@ -1137,3 +1137,40 @@ html[data-theme]:not([data-theme='light']) .kselect {
     display: none;
   }
 }
+
+/* The scan effect « Bloom » is drawn over the finished scan, which shows through as the paper opens */
+.k-scanbloom {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+/* Without the effect, the finished scan fades in */
+.k-scanready {
+  animation: k-scanready 250ms ease both;
+}
+@keyframes k-scanready {
+  from { opacity: 0; }
+}
+.k-scanpick {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  background: rgba(var(--k-accent-rgb), 0.06);
+  box-shadow: inset 0 0 0 1px var(--k-border);
+}
+.k-scanpick > button {
+  min-height: 38px;
+  padding: 0 13px;
+  border-radius: 9px;
+  color: var(--k-fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.k-scanpick > button[aria-checked='true'] {
+  background: rgba(var(--k-accent-rgb), 0.16);
+  color: var(--k-fg);
+}

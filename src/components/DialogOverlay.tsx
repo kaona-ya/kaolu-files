@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
+import { guardPage, ToolPage, useDeskPage } from '../desk/pageHost';
 import { leaveString } from '../i18n/leaveStrings';
 import { createTypedText, dialogExit, isTypingField } from '../utils/typedText';
 
@@ -28,11 +29,16 @@ interface DialogOverlayProps extends React.HTMLAttributes<HTMLDivElement> {
  * Fond d'une fenêtre : annoncée comme dialogue, fermée par Échap (dans un champ, la première
  * pression quitte le champ), sans perdre un travail en cours. Tab reste à l'intérieur,
  * et le focus revient à l'élément de départ à la fermeture.
+ * Dans la fenêtre d'un ordinateur, un outil est une page (voir `desk/pageHost`) : ni fond, ni Échap,
+ * ni clic dehors ; la même question précède le départ vers une autre page.
  */
 export const DialogOverlay: React.FC<DialogOverlayProps> = ({ onDismiss, unsaved = false, children, ...rest }) => {
   const ref = useRef<HTMLDivElement | null>(null);
   const dismiss = useRef(onDismiss);
-  const modal = Boolean(onDismiss);
+  const place = useDeskPage();
+  const page = Boolean(place && onDismiss);
+  const modal = Boolean(onDismiss) && !page;
+  const leaving = useRef<(() => void) | null>(null);
   const [typed] = useState(createTypedText);
   const [asking, setAsking] = useState(false);
   const atRisk = () => unsaved || (!ref.current?.hasAttribute('data-kept') && typed.any());
@@ -93,7 +99,32 @@ export const DialogOverlay: React.FC<DialogOverlayProps> = ({ onDismiss, unsaved
     };
   }, [modal, typed]);
 
+  useEffect(() => {
+    const box = ref.current;
+    if (!page || !box) return;
+    const watch = (e: Event) => {
+      const el = e.target as HTMLInputElement;
+      if (!isTypingField(el) || el.closest('[data-kept]')) return;
+      if (e.type === 'input') typed.after(el);
+      else typed.before(el);
+    };
+    const watched = ['focusin', 'beforeinput', 'input'];
+    watched.forEach((name) => box.addEventListener(name, watch, true));
+    const off = guardPage({
+      atRisk: () => risk.current(),
+      ask: (then) => {
+        leaving.current = then;
+        setAsking(true);
+      },
+    });
+    return () => {
+      off();
+      watched.forEach((name) => box.removeEventListener(name, watch, true));
+    };
+  }, [page, typed]);
+
   const stay = () => {
+    leaving.current = null;
     setAsking(false);
     ref.current?.focus({ preventScroll: true });
   };
@@ -101,11 +132,30 @@ export const DialogOverlay: React.FC<DialogOverlayProps> = ({ onDismiss, unsaved
   const askFirst = (e: React.MouseEvent<HTMLDivElement>) => {
     const el = e.target as HTMLElement;
     const cross = el.closest('[data-dialog-close]');
-    const leaving = cross ? cross.closest('[role="dialog"]') === ref.current : el === ref.current && rest.onClick;
-    if (!leaving || dialogExit(atRisk()) !== 'ask') return;
+    const going = cross ? cross.closest('[role="dialog"]') === ref.current : el === ref.current && rest.onClick;
+    if (!going || dialogExit(atRisk()) !== 'ask') return;
     e.stopPropagation();
     setAsking(true);
   };
+
+  if (page && place) {
+    return (
+      <ToolPage place={place} ref={ref as React.Ref<HTMLElement>}>
+        {children}
+        {asking && (
+          <LeaveQuestion
+            onStay={stay}
+            onLeave={() => {
+              const then = leaving.current;
+              leaving.current = null;
+              dismiss.current?.();
+              then?.();
+            }}
+          />
+        )}
+      </ToolPage>
+    );
+  }
 
   return (
     <div

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Copy, Fingerprint, Loader2, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { FileToolFrame, useDeskPage } from '../desk/pageHost';
 import type { AppLanguageCode } from '../i18n/translations';
 import { formatBytes } from '../utils/libraryModel';
 import { HashCompare } from './HashCompare';
@@ -49,6 +49,7 @@ interface Props {
 /** SHA-256 of one file, computed here and compared with an expected value: nothing leaves the computer. */
 export const HashCheckModal: React.FC<Props> = ({ filePath, onClose, showToast }) => {
   const { language } = useI18n();
+  const page = useDeskPage();
   const H = useCallback((k: Key, v?: Record<string, string | number>) => hashString(language, k, v), [language]);
   const api = window.kaonaDesktop?.library;
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
@@ -67,20 +68,20 @@ export const HashCheckModal: React.FC<Props> = ({ filePath, onClose, showToast }
   }, [api, filePath]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => !page && e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
   if (!api) return null;
   const name = filePath.split(/[\\/]/).pop();
-  return createPortal(
-    <div className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-6" role="dialog" aria-modal="true" aria-label={H('title')}>
+  return (
+    <FileToolFrame aria-label={H('title')}>
       <div className="k-glass w-full max-w-[560px] rounded-2xl border border-white/10 bg-[#0d1018] overflow-hidden">
         <div className="flex items-center gap-3 px-5 py-3 border-b border-white/8">
           <Fingerprint className="h-4 w-4 text-[var(--k-accent)]" />
           <div className="text-sm font-semibold text-white truncate">{H('title')}</div>
-          <button type="button" onClick={onClose} className="ml-auto k-btn k-btn k-btn--icon--ghost p-1.5" aria-label={H('close')} title={H('close')}>
+          <button type="button" data-dialog-close onClick={onClose} className="ml-auto k-btn k-btn k-btn--icon--ghost p-1.5" aria-label={H('close')} title={H('close')}>
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -114,7 +115,6 @@ export const HashCheckModal: React.FC<Props> = ({ filePath, onClose, showToast }
           <p className="text-[11px] text-white/45 leading-snug">{H('privacy')}</p>
         </div>
       </div>
-    </div>,
-    document.body
+    </FileToolFrame>
   );
 };

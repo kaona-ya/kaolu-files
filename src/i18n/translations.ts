@@ -5186,7 +5186,7 @@ const RU_STRINGS: Partial<Record<TranslationKey, string>> = {
 };
 
 const AR_STRINGS: Partial<Record<TranslationKey, string>> = {
-  'app.untitled': 'استوديو كاونا',
+  'app.untitled': `استوديو ${BRAND_NAME}`,
   'app.commandPalette': 'البحث عن الأدوات والإجراءات',
   'app.commandPaletteShort': 'الأوامر',
   'app.voiceReader': 'قراءة صوتية',

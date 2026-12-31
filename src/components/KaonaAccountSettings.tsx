@@ -20,11 +20,27 @@ const ERROR_KEYS: Record<NonNullable<KaonaAccountState['browserSignInError']>, A
 
 const sectionLabel = 'block text-xs font-semibold uppercase tracking-wider text-[var(--k-dim)]';
 
+/** The sign-in code, one circle per character, as in every app of the suite. */
+function CodeCircles({ code }: { code: string }) {
+  const chars = [...code.replace(/[\s-]/g, '')];
+  return (
+    <div className={`ku-code is-full select-all${chars.length > 6 ? ' ku-code--long' : ''}`} dir="ltr" aria-live="polite" aria-label={code}>
+      <span className="ku-code__cells" aria-hidden="true">
+        {chars.map((c, i) => (
+          <span key={i} className="ku-code__cell">
+            <i style={{ animationDelay: `${i * 40}ms` }}>{c}</i>
+          </span>
+        ))}
+      </span>
+    </div>
+  );
+}
+
 /**
  * Kaolu Account: sign in with the browser, the code on screen while
  * waiting, sign-out that closes the session on the server. The tokens never reach this window.
  */
-export const KaonaAccountSection: React.FC = () => {
+export const KaonaAccountSection: React.FC<{ bare?: boolean }> = ({ bare }) => {
   const { language } = useI18n();
   const A = useCallback(
     (key: AccountStringKey, vars?: Record<string, string | number>) => accountString(language, key, vars),
@@ -78,9 +94,9 @@ export const KaonaAccountSection: React.FC = () => {
   const adminView = isAdminView(state.isAdmin, previewNonAdmin);
 
   return (
-    <div className="border-t border-white/10 pt-5 space-y-3">
-      <label className={sectionLabel}>{A('accountTitle')}</label>
-      <div className="k-glass-card p-4 space-y-3">
+    <div className={bare ? 'desk-account' : 'border-t border-white/10 pt-5 space-y-3'} data-setting="account">
+      <label className={bare ? undefined : sectionLabel}>{A('accountTitle')}</label>
+      <div className={bare ? undefined : 'k-glass-card p-4 space-y-3'}>
         {state.signedIn ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -132,13 +148,7 @@ export const KaonaAccountSection: React.FC = () => {
           <div className="space-y-3">
             <div className="text-xs font-semibold text-white">{A('waitingTitle')}</div>
             <div className="text-[11px] text-[var(--k-dim)]">{A('waitingCode')}</div>
-            <div
-              className="font-mono text-2xl font-semibold tracking-[0.25em] text-white select-all"
-              dir="ltr"
-              aria-live="polite"
-            >
-              {waiting.code}
-            </div>
+            <CodeCircles code={waiting.code} />
             {waiting.browserOpened === false && (
               <div className="text-[11px] text-amber-200/90">{A('waitingManual', { page: waiting.page })}</div>
             )}
@@ -192,8 +202,8 @@ export const KaonaAccountSection: React.FC = () => {
   );
 };
 
-/** Start minimized, keep in the background, hide from the Dock / taskbar when minimized. */
-export const BackgroundSection: React.FC<{ launchRow?: React.ReactNode }> = ({ launchRow }) => {
+/** Start minimized, keep in the background, hide from the Dock / taskbar when minimized: the lines this computer has. */
+export function useBackgroundRows(): { bgTitle: string; rows: Array<{ key: keyof BackgroundPrefs; title: string; desc: string; on: boolean; set: (on: boolean) => void }> } | null {
   const { language } = useI18n();
   const A = useCallback((key: AccountStringKey) => accountString(language, key), [language]);
   const desktop = window.kaonaDesktop;
@@ -241,23 +251,31 @@ export const BackgroundSection: React.FC<{ launchRow?: React.ReactNode }> = ({ l
   ];
   // Linux: no hiding without a tray that is sure to show; start minimized stays.
   const rows = supportsBackground ? allRows : allRows.slice(0, 1);
+  return {
+    bgTitle: A('bgTitle'),
+    rows: rows.map((row) => ({ key: row.key, title: A(row.title), desc: A(row.desc), on: prefs[row.key], set: (on) => void update({ [row.key]: on } as Partial<BackgroundPrefs>) })),
+  };
+}
 
+export const BackgroundSection: React.FC<{ launchRow?: React.ReactNode }> = ({ launchRow }) => {
+  const background = useBackgroundRows();
+  if (!background) return null;
   return (
     <div className="border-t border-white/10 pt-5 space-y-3">
-      <label className={sectionLabel}>{A('bgTitle')}</label>
+      <label className={sectionLabel}>{background.bgTitle}</label>
       <div className="k-glass-card p-4 space-y-2.5">
         {launchRow}
-        {rows.map((row) => (
+        {background.rows.map((row) => (
           <label key={row.key} className="flex items-start gap-2.5 text-xs text-white/90 cursor-pointer">
             <KaonaToggle
-              checked={prefs[row.key]}
-              onChange={(on) => update({ [row.key]: on } as Partial<BackgroundPrefs>)}
-              label={A(row.title)}
+              checked={row.on}
+              onChange={row.set}
+              label={row.title}
               className="mt-0.5"
             />
             <div>
-              <div className="font-medium">{A(row.title)}</div>
-              <div className="text-[11px] text-[var(--k-dim)]">{A(row.desc)}</div>
+              <div className="font-medium">{row.title}</div>
+              <div className="text-[11px] text-[var(--k-dim)]">{row.desc}</div>
             </div>
           </label>
         ))}

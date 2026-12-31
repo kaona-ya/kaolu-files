@@ -9,8 +9,10 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { isReleaseVersion, isTrustedDownloadUrl, installerExtension, fileSha256, startVerified } = require('../electron/update-checks.cjs');
+const { loadServices } = require('../electron/services.cjs');
 
 const API = 'https://api.example.com';
+const SOURCES = [API];
 const FILES = `${API}/v1/updates/pdf/files`;
 
 test('a release version is strictly x.y.z', () => {
@@ -21,9 +23,9 @@ test('a release version is strictly x.y.z', () => {
 });
 
 test('downloads come from the update service only, under its files folder, with a plain name', () => {
-  assert.equal(isTrustedDownloadUrl(`${FILES}/KaoluFiles_2.11.0_windows-x86_64.exe`, API), true);
-  assert.equal(isTrustedDownloadUrl(`${FILES}/KaonaFiles_2.7.0_windows-x86_64.exe.sig`, API), true);
-  assert.equal(isTrustedDownloadUrl('https://API.EXAMPLE.COM:443/v1/updates/pdf/files/a.exe', `${API}/`), true);
+  assert.equal(isTrustedDownloadUrl(`${FILES}/KaoluFiles_2.11.0_windows-x86_64.exe`, SOURCES), true);
+  assert.equal(isTrustedDownloadUrl(`${FILES}/KaonaFiles_2.7.0_windows-x86_64.exe.sig`, SOURCES), true);
+  assert.equal(isTrustedDownloadUrl('https://API.EXAMPLE.COM:443/v1/updates/pdf/files/a.exe', [`${API}/`]), true);
   for (const bad of [
     'http://api.example.com/v1/updates/pdf/files/a.exe',
     'https://dl.api.example.com/v1/updates/pdf/files/a.exe',
@@ -46,13 +48,13 @@ test('downloads come from the update service only, under its files folder, with 
     'not an address',
     '',
   ]) {
-    assert.equal(isTrustedDownloadUrl(bad, API), false, bad);
+    assert.equal(isTrustedDownloadUrl(bad, SOURCES), false, bad);
   }
-  assert.equal(isTrustedDownloadUrl(`${FILES}/a.exe`, ''), false, 'no service configured');
+  assert.equal(isTrustedDownloadUrl(`${FILES}/a.exe`, []), false, 'no service configured');
 });
 
 test('only the installers of the current platform', () => {
-  const ext = (name, platform) => installerExtension(`${FILES}/${name}`, API, platform);
+  const ext = (name, platform) => installerExtension(`${FILES}/${name}`, SOURCES, platform);
   assert.equal(ext('a.exe', 'win32'), '.exe');
   assert.equal(ext('a.EXE', 'win32'), '.exe');
   assert.equal(ext('a.dmg', 'darwin'), '.dmg');
@@ -72,7 +74,32 @@ test('only the installers of the current platform', () => {
   ]) {
     assert.equal(ext(name, platform), '', `${name} on ${platform}`);
   }
-  assert.equal(installerExtension('https://other.example.net/v1/updates/pdf/files/a.exe', API, 'win32'), '');
+  assert.equal(installerExtension('https://other.example.net/v1/updates/pdf/files/a.exe', SOURCES, 'win32'), '');
+});
+
+test('a service with two addresses: files from either one, and from nowhere else', () => {
+  const { updateSources } = loadServices({
+    env: { KAONA_API: API, KAONA_UPDATE_FILES_URL: 'https://files.example.com' },
+    file: '/nonexistent/services.json',
+  });
+  const at = (host) => `https://${host}/v1/updates/pdf/files/a.exe`;
+  for (const host of ['api.example.com', 'files.example.com']) {
+    assert.equal(installerExtension(at(host), updateSources, 'win32'), '.exe', host);
+    assert.equal(isTrustedDownloadUrl(`${at(host)}.sig`, updateSources), true, host);
+  }
+  for (const host of ['example.com', 'other.example.com', 'files.example.com.example.net', 'files.example.com:8443']) {
+    assert.equal(isTrustedDownloadUrl(at(host), updateSources), false, host);
+  }
+  assert.equal(isTrustedDownloadUrl('http://files.example.com/v1/updates/pdf/files/a.exe', updateSources), false);
+  assert.equal(isTrustedDownloadUrl('https://files.example.com/a.exe', updateSources), false);
+  assert.equal(isTrustedDownloadUrl(at('files.example.com'), SOURCES), false, 'not configured: refused');
+  assert.equal(isTrustedDownloadUrl(at('api.example.com'), ['', undefined, 'not an address']), false);
+});
+
+test('the desktop app checks its downloads against both addresses', () => {
+  const main = fs.readFileSync(new URL('../electron/main.cjs', import.meta.url), 'utf8');
+  assert.equal((main.match(/(isTrustedDownloadUrl|installerExtension)\([^)]*SERVICES\.updateSources/g) || []).length, 3);
+  assert.doesNotMatch(main, /(isTrustedDownloadUrl|installerExtension)\([^)]*(SERVICES\.api|apiBase)/);
 });
 
 test('the file is read back and only started with the expected digest', (t) => {

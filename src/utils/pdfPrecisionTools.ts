@@ -14,6 +14,7 @@ import { getPdfjsProxy } from './pdfEngine';
 import { shownTextContent } from './shownPages';
 import type { LetterOf, PdfTextItem } from './letterPlaces';
 import { detectLocalLlmRuntime } from './pdfLocalAuditEngine';
+import { mayShare } from './dataConsent';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 1. SMARTPHONE PHOTO → PERFECT A4 SCAN (4-CORNER PERSPECTIVE + CONTRAST & B&W)
@@ -1276,7 +1277,7 @@ export async function translateTextHybrid(
   // 1. Prioritize Local Offline LLM (Ollama on :11434 or LM Studio on :1234) — 100% Private
   try {
     const runtime = await detectLocalLlmRuntime();
-    if (runtime.available && runtime.preferredModel) {
+    if (runtime.available && (await mayShare('websiteContent')) && runtime.preferredModel) {
       if (runtime.provider === 'ollama') {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 12000);

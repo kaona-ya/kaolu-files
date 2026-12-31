@@ -1,4 +1,5 @@
-// Addresses of the online services (KAONA_API, KAONA_SITE, KAONA_BUG_RELAY), read from
+// Addresses of the online services (KAONA_API, KAONA_UPDATE_FILES_URL, KAONA_SITE,
+// KAONA_BUG_RELAY; see .env.example), read from
 // electron/services.local.json, which the build writes from the local environment file
 // (scripts/write-services-config.mjs). Outside the installed app, the environment comes first.
 // Nothing has a default: a missing value switches the matching feature off.
@@ -7,7 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const LOCAL_FILE = path.join(__dirname, "services.local.json");
-const KEYS = ["KAONA_API", "KAONA_SITE", "KAONA_BUG_RELAY"];
+const KEYS = ["KAONA_API", "KAONA_UPDATE_FILES_URL", "KAONA_SITE", "KAONA_BUG_RELAY"];
 
 function readLocalFile(file) {
   try {
@@ -37,9 +38,14 @@ function loadServices({ env = process.env, file = LOCAL_FILE, packaged = false }
   const local = readLocalFile(file);
   const overrides = packaged ? {} : env;
   const pick = (key) => (overrides[key] !== undefined && overrides[key] !== "" ? overrides[key] : local[key]);
+  const api = cleanUrl(pick("KAONA_API"));
+  const updateFiles = cleanUrl(pick("KAONA_UPDATE_FILES_URL"));
   const site = cleanUrl(pick("KAONA_SITE"));
   return {
-    api: cleanUrl(pick("KAONA_API")),
+    api,
+    // Installers and their .sig come from the server itself or from the address its answers give
+    // them, and from nowhere else.
+    updateSources: api ? [...new Set([api, updateFiles])].filter(Boolean) : [],
     site,
     // "host/path" of the sign-in approval page, shown to the user; "" without a site.
     approvePage: site ? `${site.replace(/^https?:\/\//i, "")}/id/approve` : "",

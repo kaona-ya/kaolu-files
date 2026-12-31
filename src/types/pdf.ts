@@ -916,7 +916,12 @@ export interface DesktopLibraryApi {
     drives: LibraryRoot[];
     added: LibraryRoot[];
   }>;
-  addFolder: () => Promise<{ canceled: boolean; folder?: LibraryRoot; error?: string }>;
+  /** Asks for a folder, or keeps the one given (already inside the places shown). */
+  addFolder: (dirPath?: string) => Promise<{ canceled: boolean; folder?: LibraryRoot; error?: string }>;
+  /** Bytes of a file for a page that works on copies. */
+  readFile?: (filePath: string) => Promise<{ ok: boolean; name?: string; bytes?: Uint8Array; error?: 'too-large' | 'type' | 'not-allowed' | 'unreadable' }>;
+  /** Files chosen in the system dialog, for a tool that works on them in place. */
+  pickFiles?: (extensions?: string[]) => Promise<{ canceled: boolean; entries?: LibraryEntry[] }>;
   removeFolder: (folderPath: string) => Promise<{ ok: boolean }>;
   list: (dirPath: string, options?: { showHidden?: boolean }) => Promise<LibraryListResult>;
   search: (dirPath: string, query: string) => Promise<LibraryListResult>;
@@ -946,8 +951,11 @@ export interface DesktopLibraryApi {
   resetFfmpeg: () => Promise<{ ok: boolean; info: ConvertInfo }>;
   openFfmpegNotice: (which: 'license' | 'source') => Promise<{ ok: boolean }>;
   convert: (
-    items: Array<{ path: string; preset: string }>
-  ) => Promise<{ ok: boolean; error?: string; results: Array<{ path: string; ok: boolean; outPath?: string; error?: string }> }>;
+    items: Array<{ path: string; preset: string; options?: Record<string, unknown> }>,
+    dirPath?: string
+  ) => Promise<{ ok: boolean; error?: string; results: Array<{ path: string; ok: boolean; outPath?: string; bytes?: number; error?: string }> }>;
+  /** Writes a converted document next to its original, or in a folder chosen in the system dialog. */
+  convertWrite?: (payload: { sourcePath: string; ext: string; buffer: Uint8Array; page?: number; dirPath?: string }) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   cancelConvert: () => Promise<{ ok: boolean }>;
   onConvertProgress: (cb: (p: { index: number; total: number; fraction: number }) => void) => () => void;
   hashFile: (filePath: string) => Promise<{ ok: boolean; error?: string; sha256?: string; size?: number }>;
@@ -1282,6 +1290,11 @@ export interface LanDesktopApi {
     sent?: number;
     skipped?: number;
   }>;
+  /** The files waiting in the Send page. */
+  sendList: (peerId: string, address?: string) => Promise<{ ok: boolean; error?: string; accepted?: boolean; rejected?: string | null }>;
+  /** Who can see this computer while the Send page is open. */
+  nearby: (open: boolean, who: 'off' | 'pair' | 'all') => Promise<LanStatus>;
+  around: () => Promise<{ ok: boolean; error?: string; near?: Array<{ id: string; address: string }>; others?: string[] }>;
   rename: (peerId: string, nickname: string) => Promise<LanStatus>;
   revoke: (peerId: string) => Promise<LanStatus>;
   setAutoAccept: (peerId: string, enabled: boolean) => Promise<LanStatus>;
@@ -1332,6 +1345,8 @@ declare global {
   interface Window {
     kaonaDesktop?: {
       lan?: LanDesktopApi;
+      sharing?: import('../desk/sharing').SharingApi;
+      fileMenu?: import('../desk/sharing').FileMenuApi;
       account?: KaonaAccountApi;
       getBackgroundPrefs?: () => Promise<{
         ok: boolean;
@@ -1436,6 +1451,7 @@ declare global {
       startQrBridge?: () => Promise<QrBridgeServerInfo>;
       stopQrBridge?: () => Promise<{ ok: boolean }>;
       onQrBridgeEvent?: (cb: (payload: QrBridgeEventPayload) => void) => () => void;
+      pathOfFile?: (file: File) => string;
       chooseOutputDirectory?: () => Promise<{ canceled: boolean; dirPath?: string }>;
       writeFileToDirectory?: (payload: {
         dirPath: string;

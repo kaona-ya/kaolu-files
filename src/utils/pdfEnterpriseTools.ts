@@ -441,7 +441,7 @@ export async function sealPdfWithCryptographicProof(
   /** Le fichier que la personne peut comparer ; `null` s'il n'y en a pas un seul : aucune empreinte n'est donnée. */
   file: FileFingerprint | null
 ): Promise<{ sealedBytes: Uint8Array; auditUuid: string }> {
-  const auditUuid = `KAONA-${Date.now().toString(36).toUpperCase()}-${Math.random()
+  const auditUuid = `KAOLU-${Date.now().toString(36).toUpperCase()}-${Math.random()
     .toString(36)
     .slice(2, 8)
     .toUpperCase()}`;

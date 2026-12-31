@@ -20,7 +20,9 @@ test('un bouton qui coupe son propre texte garde de la place sous les lettres', 
   // La boîte d'un bouton s'arrête au pied des lettres : sans marge intérieure, `truncate` rogne p et g.
   const className = {
     'components/ShortcutsSettingsSection.tsx': /<button\s+type="button"\s+className="([^"]*\btruncate\b[^"]*)"/,
-    'components/LibraryExplorer.tsx': /className=\{`([^`]*text-start hover:text-white truncate)`\}/,
   };
   for (const [file, pattern] of Object.entries(className)) assert.match(read(file).match(pattern)[1], /(?:^| )py-1(?: |$)/, file);
+  const sort = read('desk/desk.css').match(/\n\.desk-fx__sort \{[^}]*\}/)[0];
+  assert.match(sort, /text-overflow: ellipsis/);
+  assert.match(sort, /padding-block: 4px/);
 });

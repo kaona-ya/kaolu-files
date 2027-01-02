@@ -1,95 +1,92 @@
 <p align="center">
-  <img src="public/app-icon.png" alt="Kaolu Files" width="112" height="112">
+  <img src="docs/images/icon.png" alt="" width="104" height="104">
 </p>
 
 <h1 align="center">Kaolu Files</h1>
 
 <p align="center">
-  Lire, signer, annoter, convertir et alléger vos PDF, EPUB et fichiers Markdown, sans rien envoyer en ligne.
+  Read, sign, edit, convert and compress your documents, on your own device.
 </p>
 
 <p align="center">
-  <img alt="Windows | macOS | Linux" src="https://img.shields.io/badge/ordinateur-Windows%20%7C%20macOS%20%7C%20Linux-2b2b2b?style=flat-square">
-  <img alt="iOS | Android" src="https://img.shields.io/badge/mobile-iOS%20%7C%20Android-2b2b2b?style=flat-square">
-  <img alt="Chrome | Brave | Firefox" src="https://img.shields.io/badge/extension-Chrome%20%7C%20Brave%20%7C%20Firefox-2b2b2b?style=flat-square">
-  <img alt="Electron + React" src="https://img.shields.io/badge/stack-Electron%20%2B%20React-2b2b2b?style=flat-square">
-  <a href="LICENSE.md"><img alt="Licence FSL-1.1-ALv2" src="https://img.shields.io/badge/licence-FSL--1.1--ALv2-2b2b2b?style=flat-square"></a>
+  <img alt="platform: Windows | macOS | Linux | Android" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2b2b2b?style=flat-square">
+  <a href="LICENSE.md"><img alt="license: FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-2b2b2b?style=flat-square"></a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/editor.webp" alt="Un contrat de démonstration ouvert dans l'éditeur, avec les pages à gauche et le panneau de signature à droite" width="100%">
+  <a href="https://kaolu.lucasmoreau.fr/files"><b>Download and demo</b></a> ·
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="#français">Français</a>
 </p>
 
-| Accueil : ouvrir, créer, reprendre un fichier récent | Tous les outils |
+![A PDF open in the editor, ready to sign](docs/images/sign.webp)
+
+| Merge files into one PDF | All tools on one page |
 | --- | --- |
-| ![Écran d'accueil avec les fichiers récents](docs/screenshots/home.webp) | ![Page qui réunit tous les outils](docs/screenshots/tools.webp) |
-| **Compression des PDF, photos et vidéos** | |
-| ![Compresseur de PDF, photos et vidéos](docs/screenshots/compress.webp) | |
+| ![Merge files into one PDF](docs/images/merge.webp) | ![All tools on one page](docs/images/tools.webp) |
 
-<sub>Captures prises avec des données de démonstration.</sub>
+<sub>Images with sample data.</sub>
 
----
+## What it does
 
-## Fonctions
+- **Read** PDF, EPUB and Markdown files.
+- **Sign** by hand, with the keyboard, from a picture, or with a certificate (PAdES).
+- **Edit pages:** text, highlights, redaction and forms; merge, split, rotate and reorder.
+- **Turn a scan into text** (OCR in French and English) and export it as Markdown, text or JSON.
+- **Compress** PDFs, photos and videos, and remove location and metadata.
+- **Send a file to a phone** with a QR code, on your local network. No document goes to a server of ours.
 
-- **Lire** des PDF, des livres EPUB et des fichiers Markdown, en continu, page à page ou en livre ouvert.
-- **Signer** à la main, au clavier ou depuis une photo, et signer un PDF avec un certificat (PAdES).
-- **Annoter et éditer** : texte, tampons, surlignage, caviardage, pages à cloner, tourner, fusionner ou découper.
-- **Reconnaître le texte** d'un scan (OCR en français et en anglais) et l'exporter en Markdown, texte ou JSON.
-- **Alléger** les PDF, les photos et les vidéos, en retirant la position GPS et les métadonnées.
-- **Ranger ses fichiers** sur ordinateur : explorateur, recherche par nom, doublons, renommage par lot, place occupée sur le disque.
-- **Envoyer** sur le réseau local, vers une autre copie de l'application ou un téléphone par QR code, et poser des fichiers de côté dans la petite fenêtre Drop Shelf.
-- **Tout garder sur l'appareil** : aucun document n'est envoyé à un serveur du développeur.
+## Install
 
-## Installer
+Everything is on **[kaolu.lucasmoreau.fr/files](https://kaolu.lucasmoreau.fr/files)**.
 
-Les versions publiées sont sur **[kaolu.lucasmoreau.fr/kaolu-files](https://kaolu.lucasmoreau.fr/kaolu-files)**.
-
-### Compiler depuis le code
-
-1. Installez [Node.js](https://nodejs.org) 22 ou plus récent, puis récupérez le code :
-   ```bash
-   git clone https://github.com/kaona-ya/kaolu-files.git
-   cd kaolu-files
-   ```
-2. Installez les dépendances : `npm ci`
-3. Lancez l'appli de bureau : `npm run electron:dev`
-
-## Développement
-
-| Commande | Rôle |
+| System | Where |
 | --- | --- |
-| `npm run dev` | Version web, rechargée à chaque modification |
-| `npm run electron:dev` | Appli de bureau en développement |
+| Windows | Microsoft Store |
+| macOS (Apple silicon), Linux | Download |
+| Android | Beta |
+| Chrome, Brave, Firefox | Extension, to download |
+
+## Build from source
+
+You need Node.js 22 or later.
+
+```bash
+git clone https://github.com/kaona-ya/kaolu-files.git
+cd kaolu-files
+npm ci
+npm run electron:dev
+```
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Web version, reloaded on each change |
 | `npm test` | Tests |
-| `npm run build` | Vérification des types et build de production |
-| `npm run dist:win` · `dist:mac` · `dist:linux` | Installeurs de bureau |
-| `npm run dist:extension` | Extension de navigateur |
-| `npm run mobile:sync` | Projets iOS et Android (Capacitor) |
+| `npm run dist:win` · `dist:mac` · `dist:linux` | Packages for each system |
+| `npm run dist:extension` | Browser extension |
+| `npm run mobile:sync` | Phone projects (Capacitor) |
 
-Avant de commiter, un crochet facultatif lance gitleaks sur ce qui est indexé : `sh scripts/gitleaks-pre-commit.sh --install` (la CI fait le même contrôle de toute façon).
+## License
 
-## Licence
+[Functional Source License 1.1, Apache 2.0 Future License](LICENSE.md) (`FSL-1.1-ALv2`). You may read, build, change and use the code,
+at home or at work, but not to make a competing product. Each version becomes Apache 2.0 two years after its
+release. The Kaolu name and logo are not covered by this license. Other authors' code: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-Kaolu Files est publié sous la **Functional Source License 1.1, avec Apache 2.0 comme licence future** (`FSL-1.1-ALv2`, voir [LICENSE.md](LICENSE.md)). Vous pouvez lire, compiler, modifier et utiliser le code, chez vous comme au travail, mais pas pour un produit ou un service concurrent. Deux ans après sa publication, chaque version passe sous Apache 2.0.
-Le code d'autrui inclus dans le dépôt garde sa licence : voir [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-Les noms et logos « Kaolu » et « Kaona » ne sont pas couverts par cette licence.
-
-Signaler une faille : [SECURITY.md](SECURITY.md). Contribuer : [CONTRIBUTING.md](CONTRIBUTING.md).
+Security issues: [SECURITY.md](SECURITY.md). Bug reports and ideas: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 
-## English
+## Français
 
-**Kaolu Files** reads, signs, annotates, converts and compresses PDF, EPUB and Markdown files, entirely on your device. It runs on Windows, macOS, Linux, iOS, Android and as a browser extension (Chrome, Brave, Firefox).
+**Kaolu Files** : lire, signer, modifier, convertir et alléger vos documents, sur votre appareil.
 
-- Read PDF, EPUB and Markdown; sign by hand, by keyboard or with a certificate (PAdES).
-- Annotate, redact, and reorder, merge or split pages.
-- OCR scans (French and English) and export to Markdown, text or JSON.
-- Compress PDFs, photos and videos, and strip location and metadata.
-- Manage files on desktop: explorer, name search, duplicates, batch rename, disk usage.
-- Send files over the local network, to another copy of the app or to a phone with a QR code, and set files aside in the small Drop Shelf window.
+- Lire des PDF, des EPUB et des fichiers Markdown.
+- Signer à la main, au clavier, depuis une image ou avec un certificat (PAdES).
+- Modifier : texte, surlignage, caviardage, formulaires ; fusionner, découper, tourner et ranger les pages.
+- Rendre son texte à un scan (OCR en français et en anglais), exporté en Markdown, texte ou JSON.
+- Alléger PDF, photos et vidéos, et retirer la position et les métadonnées.
+- Envoyer un fichier au téléphone par QR code, sur le réseau local. Aucun document ne passe par un serveur à nous.
 
-Downloads: [kaolu.lucasmoreau.fr/kaolu-files](https://kaolu.lucasmoreau.fr/kaolu-files). To build from source: `npm ci`, then `npm run electron:dev`.
-
-Licensed under the Functional Source License 1.1, Apache 2.0 Future License (`FSL-1.1-ALv2`). Third-party files keep their own licenses ([THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). The Kaolu and Kaona names and logos are not licensed.
+Téléchargement et démo : **[kaolu.lucasmoreau.fr/files](https://kaolu.lucasmoreau.fr/files)**. 
+Licence [FSL-1.1-ALv2](LICENSE.md) : vous pouvez lire, compiler, modifier et utiliser le code, mais pas pour en faire
+un produit concurrent. Chaque version passe sous Apache 2.0 deux ans après sa sortie.
